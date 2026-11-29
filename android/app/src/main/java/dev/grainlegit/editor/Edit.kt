@@ -1,6 +1,5 @@
 package dev.grainlegit.editor
 
-import androidx.compose.runtime.saveable.Saver
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
@@ -168,8 +167,6 @@ internal data class Edit(
     }
 
     companion object {
-        val saver = Saver<Edit, String>(save = { it.savedSettings() }, restore = ::restore)
-
         fun restore(saved: String): Edit {
             val json = JSONObject(saved)
             val values = json.getJSONObject("values")

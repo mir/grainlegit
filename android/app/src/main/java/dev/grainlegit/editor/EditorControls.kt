@@ -273,11 +273,11 @@ internal fun CropControls(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            EditorAction("Rotate 90°", EditorSymbol.Rotate) { change(geometry.copy(turns = (geometry.turns + 1) % 4)) }
-            EditorAction("Flip horizontally", EditorSymbol.FlipX, selected = geometry.flipH) {
+            EditorIconAction("Rotate 90°", EditorSymbol.Rotate) { change(geometry.copy(turns = (geometry.turns + 1) % 4)) }
+            EditorIconAction("Flip horizontally", EditorSymbol.FlipX, selected = geometry.flipH) {
                 change(geometry.copy(flipH = !geometry.flipH))
             }
-            EditorAction("Flip vertically", EditorSymbol.FlipY, selected = geometry.flipV) {
+            EditorIconAction("Flip vertically", EditorSymbol.FlipY, selected = geometry.flipV) {
                 change(geometry.copy(flipV = !geometry.flipV))
             }
             EditorChip("Constrain", selected = geometry.constrain, onClick = {
@@ -366,7 +366,7 @@ internal fun Glyph(symbol: EditorSymbol, color: Color, modifier: Modifier = Modi
 }
 
 @Composable
-internal fun EditorAction(
+internal fun EditorIconAction(
     label: String, symbol: EditorSymbol, enabled: Boolean = true, selected: Boolean = false, action: () -> Unit,
 ) {
     IconButton(onClick = action, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {

@@ -217,7 +217,7 @@ internal fun GlassSheet(title: String, dismiss: () -> Unit, content: @Composable
                 Box(Modifier.size(36.dp, 4.dp).background(muted.copy(alpha = 0.5f), CircleShape))
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                EditorAction("Close", EditorSymbol.Close, action = dismiss)
+                EditorIconAction("Close", EditorSymbol.Close, action = dismiss)
                 Text(title, color = ink, style = MaterialTheme.typography.titleMedium)
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),

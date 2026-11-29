@@ -10,14 +10,10 @@ import android.content.Intent
 import android.graphics.Color as PixelColor
 import android.graphics.Rect
 import android.util.Log
-import android.graphics.SurfaceTexture
-import android.view.Surface
-import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -25,28 +21,16 @@ import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.drag
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemGestures
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +38,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,18 +50,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ScreenRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -139,8 +118,6 @@ private fun fitImage(
     }
 }
 
-private data class BalanceSample(val point: IntOffset, val color: Color, val gains: List<Float>)
-
 private val decodeDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 @Composable
@@ -150,24 +127,20 @@ internal fun Editor() {
     val scope = rememberCoroutineScope()
     val preferences = remember(context) { context.getSharedPreferences("last-edit", Context.MODE_PRIVATE) }
     var recents by remember(preferences) { mutableStateOf(loadRecentEdits(preferences)) }
-    var uri by rememberSaveable { mutableStateOf<String?>(null) }
-    var seed by rememberSaveable { mutableStateOf(0L) }
-    var edit by rememberSaveable(stateSaver = Edit.saver) { mutableStateOf(Edit()) }
-    var title by remember { mutableStateOf("Photo") }
-    val undo = remember { mutableStateListOf<Edit>() }
-    val redo = remember { mutableStateListOf<Edit>() }
-    var startEdit by remember { mutableStateOf<Edit?>(null) }
-    var panel by rememberSaveable { mutableStateOf(Panel.Adjust) }
-    var tool by rememberSaveable { mutableStateOf(Tool.Exposure) }
-    var cropTool by remember { mutableStateOf(Tool.Straighten) }
-    var crop by remember { mutableStateOf<Geometry?>(null) }
-    var curveDraft by remember { mutableStateOf<List<List<Float>>?>(null) }
-    var curveChannel by remember { mutableStateOf(0) }
-    var picking by remember { mutableStateOf(false) }
-    var samplePoint by remember { mutableStateOf<IntOffset?>(null) }
-    var sample by remember { mutableStateOf<BalanceSample?>(null) }
-    var sheet by remember { mutableStateOf<Sheet?>(null) }
-    var erase by remember { mutableStateOf<EraseState?>(null) }
+    var state by rememberSaveable(stateSaver = EditorState.saver) { mutableStateOf(EditorState()) }
+
+    val uri = state.uri
+    val seed = state.seed
+    val edit = state.edit
+    val cropMode = state.mode as? EditorMode.Crop
+    val crop = cropMode?.geometry
+    val curveMode = state.mode as? EditorMode.Curves
+    val curveDraft = curveMode?.points
+    val balanceMode = state.mode as? EditorMode.Balance
+    val picking = balanceMode != null
+    val samplePoint = balanceMode?.point
+    val sample = balanceMode?.sample
+    val erase = (state.mode as? EditorMode.Erase)?.session
     val eraseEngine = remember(context) { EraseEngine.get(context) }
     val osorAssets = remember(context) { if (OsorAssets.supported) OsorAssets(context.applicationContext) else null }
     var osorInstalled by remember(osorAssets) { mutableStateOf(osorAssets?.installed == true) }
@@ -195,20 +168,13 @@ internal fun Editor() {
     val exportCancel = remember { AtomicBoolean() }
     val exporting = exportJob != null
 
-    fun rememberUndo(previous: Edit) {
-        undo.add(previous)
-        if (undo.size > 60) undo.removeAt(0)
-        redo.clear()
+    fun dispatch(action: EditorAction) {
+        if (action == EditorAction.SelectTool(Tool.WhiteBalance)) photoError = null
+        state = state.reduce(action)
     }
-    fun commit(updated: Edit) {
-        if (updated == edit) return
-        rememberUndo(edit)
-        edit = updated
-    }
-    fun finishEdit() {
-        startEdit?.takeIf { it != edit }?.let(::rememberUndo)
-        startEdit = null
-    }
+
+    fun commit(updated: Edit) = dispatch(EditorAction.CommitEdit(updated))
+    fun dismissSheet() = dispatch(EditorAction.ShowSheet(null))
 
     fun downloadOsor() {
         val assets = osorAssets ?: return
@@ -232,7 +198,8 @@ internal fun Editor() {
     }
 
     fun saveCurrent() {
-        val input = uri ?: return
+        val (input, title, seed, edit) = state
+        if (input == null) return
         if (original?.photo?.uri?.toString() != input) return
         val latest = RecentEdit(input, title, seed, edit)
         val updated = (listOf(latest) + recents.filterNot { it.uri == input }).take(30)
@@ -265,56 +232,26 @@ internal fun Editor() {
     }
 
     fun resetSample() {
-        samplePoint = null
-        sample = null
+        dispatch(EditorAction.SetMode(EditorMode.Balance()))
         photoError = null
     }
 
     fun openPhoto(entry: RecentEdit) {
         saveCurrent()
-        uri = entry.uri
-        seed = entry.seed
-        edit = entry.edit
-        title = entry.title
-        undo.clear()
-        redo.clear()
-        panel = Panel.Adjust
-        tool = Tool.Exposure
+        dispatch(EditorAction.Open(entry))
         exportMessage = null
-    }
-
-    fun dismissSheet() {
-        sheet = null
-    }
-
-    fun selectTool(selected: Tool) {
-        tool = selected
-        when (selected) {
-            Tool.Curves -> {
-                curveChannel = 0
-                curveDraft = edit.curves
-            }
-            Tool.WhiteBalance -> {
-                resetSample()
-                picking = true
-            }
-            else -> Unit
-        }
     }
 
     fun goBack() {
         when {
-            sheet != null -> dismissSheet()
-            erase != null -> erase = null
-            crop != null -> crop = null
-            curveDraft != null -> curveDraft = null
-            picking -> {
-                picking = false
-                resetSample()
+            state.sheet != null -> dismissSheet()
+            state.mode != null -> {
+                if (state.mode is EditorMode.Balance) photoError = null
+                dispatch(EditorAction.SetMode(null))
             }
             !exporting -> {
                 saveCurrent()
-                uri = null
+                dispatch(EditorAction.ClosePhoto)
             }
         }
     }
@@ -370,13 +307,8 @@ internal fun Editor() {
         current = null
         original = null
         zoom = null
-        crop = null
-        erase = null
         comparing = false
-        picking = false
-        curveDraft = null
-        dismissSheet()
-        resetSample()
+        photoError = null
         val input = uri ?: return@LaunchedEffect
         opening = true
         try {
@@ -384,7 +316,7 @@ internal fun Editor() {
                 val photoUri = input.toUri()
                 importPhoto(resolver, photoUri) to resolver.photoTitle(photoUri)
             }
-            title = name
+            dispatch(EditorAction.Rename(name))
             original = imported
             saveCurrent()
         } catch (cancelled: CancellationException) {
@@ -524,7 +456,7 @@ internal fun Editor() {
     }
 
     val visible = if (fullResolution && viewport.width > 0 && viewport.height > 0) {
-        view?.pixelAligned(viewport)?.visibleRegion(photoSize, viewport)
+        view.pixelAligned(viewport).visibleRegion(photoSize, viewport)
     } else null
     val padding = remember(nativeEdit, photoSize, visible != null) {
         if (visible != null && photoSize != null) runCatching {
@@ -552,7 +484,7 @@ internal fun Editor() {
 
     val currentView by rememberUpdatedState(view)
     val currentViewport by rememberUpdatedState(viewport)
-    val currentCrop by rememberUpdatedState(crop)
+    val currentCrop by rememberUpdatedState(cropMode)
     val currentPhoto by rememberUpdatedState(active)
     val selection = remember(cropSourceSize, cropGeometry) {
         if (cropSourceSize != null && cropGeometry != null) GeometryLayout(cropSourceSize, cropGeometry) else null
@@ -684,7 +616,7 @@ internal fun Editor() {
                 if (!cropTouchArea.contains(point)) return@awaitEachGesture
                 val photo = currentCropSize ?: return@awaitEachGesture
                 val window = currentCropWindow ?: return@awaitEachGesture
-                val draft = currentCrop ?: return@awaitEachGesture
+                val mode = currentCrop ?: return@awaitEachGesture
                 val scale = currentView?.scale ?: return@awaitEachGesture
                 val bounds = Size(photo.width * scale, photo.height * scale)
                 val handleRadius = 20.dp.toPx()
@@ -693,16 +625,16 @@ internal fun Editor() {
                 val corner = if (nearX && nearY) Offset(if (point.x < window.center.x) -1f else 1f,
                     if (point.y < window.center.y) -1f else 1f) else null
                 if (corner == null && !window.contains(point)) return@awaitEachGesture
-                val cropDrag = CropDrag(draft, window, bounds, currentViewport.center(), corner)
+                val cropDrag = CropDrag(mode.geometry, window, bounds, currentViewport.center(), corner)
                 var movement = Offset.Zero
                 val start = awaitTouchSlopOrCancellation(down.id) { change, overSlop ->
                     movement = overSlop
                     change.consume()
                 } ?: return@awaitEachGesture
-                crop = cropDrag.move(movement)
+                dispatch(EditorAction.SetCrop(cropDrag.move(movement)))
                 drag(start.id) { event ->
                     movement += event.position - event.previousPosition
-                    crop = cropDrag.move(movement)
+                    dispatch(EditorAction.SetCrop(cropDrag.move(movement)))
                     event.consume()
                 }
             }
@@ -715,7 +647,8 @@ internal fun Editor() {
                 if (pixel.x !in 0f..<photo.layout.output.width.toFloat() || pixel.y !in 0f..<photo.layout.output.height.toFloat()) {
                     return@detectTapGestures
                 }
-                samplePoint = IntOffset(pixel.x.toInt(), pixel.y.toInt())
+                val mode = state.mode as? EditorMode.Balance ?: return@detectTapGestures
+                dispatch(EditorAction.SetMode(mode.copy(point = IntOffset(pixel.x.toInt(), pixel.y.toInt()))))
             }
         }
         zoomEnabled -> Modifier.pointerInput(photoSize, fit) {
@@ -737,10 +670,12 @@ internal fun Editor() {
         if (!picking || active == null) return@LaunchedEffect
         try {
             val region = Rect(point.x, point.y, point.x + 1, point.y + 1).copyExpanded(active.layout.output, 4)
-            sample = withContext(decodeDispatcher) {
+            val measured = withContext(decodeDispatcher) {
                 val bitmap = active.photo.renderOutput(resolver, active.layout, region, active.retouches)
                 try { sampleBalance(bitmap, point) } finally { bitmap.recycle() }
             }
+            val mode = state.mode as? EditorMode.Balance
+            if (mode?.point == point) dispatch(EditorAction.SetMode(mode.copy(sample = measured)))
             photoError = null
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -754,11 +689,11 @@ internal fun Editor() {
         exportCancel.set(false)
         exportMessage = null
         progress = 0f
-        val snapshot = edit
+        val snapshot = state.edit
         val exportEdit = snapshot.nativeSettings()
         val prepareLens = snapshot[Tool.LensGlow] > 0f ||
             (snapshot[Tool.LensAperture] < 2.8f && snapshot[Tool.LensGhosts] > 0f)
-        val exportSeed = seed
+        val exportSeed = state.seed
         exportJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val layout = GeometryLayout(photo.photo.size, snapshot.geometry)
@@ -789,18 +724,13 @@ internal fun Editor() {
         if (uri == null) {
             RecentEdits(recents, { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, ::openPhoto)
         } else {
-            val cropDraft = crop
-            val curves = curveDraft
-            val erasing = erase
-            val editingTool = cropDraft != null || curves != null || picking || erasing != null
-            val sampled = sample?.takeIf { it.point == samplePoint }
             Box(Modifier.fillMaxWidth().weight(1f).background(background)) {
                 Box(Modifier.fillMaxSize().layerBackdrop(photoBackdrop)) { PreviewSurface(renderer) }
                 CompositionLocalProvider(LocalGlassBackdrop provides photoBackdrop) {
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.fillMaxWidth().weight(1f)
                             .onSizeChanged { viewport = it }.then(gestures), contentAlignment = Alignment.Center) {
-                            if (erasing != null) EraseOverlay(erasing, view, viewport, shownEraseWork)
+                            if (erase != null) EraseOverlay(erase, view, viewport, shownEraseWork)
                             if (cropWindow != null && cropPreview != null) {
                                 val photoArea = ScreenRect(viewport.center() - cropPreview.output.center() * fit,
                                     Size(cropPreview.output.width * fit, cropPreview.output.height * fit))
@@ -812,7 +742,7 @@ internal fun Editor() {
                                     SampleTarget(topLeft + Offset(point.x.toFloat(), point.y.toFloat()) * fit)
                                 }
                             }
-                            val status = photoError ?: renderError ?: shownEraseWork?.title ?: erasing?.message
+                            val status = photoError ?: renderError ?: shownEraseWork?.title ?: erase?.message
                                 ?: "Opening photo…".takeIf { opening || (active == null && original != null) }
                             if (status != null) Box(
                                 (if (shownEraseWork != null) {
@@ -821,93 +751,24 @@ internal fun Editor() {
                             ) {
                                 Text(status, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                             }
-                            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().onSizeChanged { toolbarHeight = it.height }) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    GlassIconButton(if (editingTool) "Cancel" else "Recent edits",
-                                        if (editingTool) EditorSymbol.Close else EditorSymbol.Back, enabled = !exporting,
-                                        action = ::goBack)
-                                    if (editingTool) {
-                                        if (erasing != null) {
-                                            GlassIconButton("Undo", EditorSymbol.Undo,
-                                                erasing.busy == null && erasing.liveStroke == null &&
-                                                    (erasing.canUndoSelection || erasing.draft.isNotEmpty()),
-                                                action = erasing::undo)
-                                        }
-                                        val heading = when {
-                                            cropDraft != null -> "Crop"
-                                            erasing != null -> "Erase"
-                                            curves != null -> "Curves"
-                                            else -> "White balance"
-                                        }
-                                        Box(Modifier.weight(1f).padding(start = 4.dp, end = 8.dp)) {
-                                            Text(heading, Modifier.glassCapsule()
-                                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                                                style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    } else {
-                                        GlassButtonGroup {
-                                            GlassGroupButton("Undo", EditorSymbol.Undo, undo.isNotEmpty()) {
-                                                redo.add(edit)
-                                                edit = undo.removeAt(undo.lastIndex)
-                                            }
-                                            GlassGroupButton("Redo", EditorSymbol.Redo, redo.isNotEmpty()) {
-                                                undo.add(edit)
-                                                edit = redo.removeAt(redo.lastIndex)
-                                            }
-                                        }
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                    if (active != null && (!editingTool || erasing != null)) {
-                                        CompareControl(comparing) { comparing = it }
-                                    }
-                                    when {
-                                        exporting -> GlassButton("Cancel export") { exportCancel.set(true); exportJob?.cancel() }
-                                        editingTool -> GlassButton("Apply", prominent = true,
-                                            enabled = (!picking || sampled != null) && erasing?.busy == null, onClick = {
-                                                when {
-                                                    erasing != null -> {
-                                                        commit(edit.copy(retouches = erasing.draft))
-                                                        erase = null
-                                                    }
-                                                    cropDraft != null -> {
-                                                        if (cropDraft != edit.geometry) zoom = null
-                                                        commit(edit.copy(geometry = cropDraft))
-                                                        crop = null
-                                                    }
-                                                    curves != null -> {
-                                                        commit(edit.copy(curves = curves))
-                                                        curveDraft = null
-                                                    }
-                                                    sampled != null -> {
-                                                        commit(edit.copy(balance = sampled.gains))
-                                                        picking = false
-                                                        resetSample()
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        else -> GlassButton("Save copy", enabled = active != null, prominent = true) {
-                                            active?.let(::startExport)
-                                        }
-                                    }
-                                }
-
-                                if (exporting) {
-                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-                                } else if (exportMessage != null) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-                                            .glassPanel(20.dp).padding(start = 16.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(exportMessage.orEmpty(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                        TextButton(onClick = { exportMessage = null }) { Text("Dismiss") }
-                                    }
-                                }
-                            }
+                            EditorToolbar(
+                                Modifier.align(Alignment.TopCenter).onSizeChanged { toolbarHeight = it.height },
+                                state, active != null, comparing, progress.takeIf { exporting }, exportMessage,
+                                dispatch = ::dispatch,
+                                back = ::goBack,
+                                compare = { comparing = it },
+                                apply = {
+                                    if (crop != null && crop != state.edit.geometry) zoom = null
+                                    if (picking) photoError = null
+                                    dispatch(EditorAction.ApplyMode)
+                                },
+                                export = { active?.let(::startExport) },
+                                cancelExport = {
+                                    exportCancel.set(true)
+                                    exportJob?.cancel()
+                                },
+                                dismissExportMessage = { exportMessage = null },
+                            )
                         }
                         Spacer(Modifier.fillMaxWidth().layout { measurable, constraints ->
                             val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, controlsInset))
@@ -917,69 +778,29 @@ internal fun Editor() {
 
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .onSizeChanged { controlsInset = it.height + it.height % 2 }) {
-                        when {
-                            erasing != null -> {
-                                EraseControls(erasing, modelControls = {
-                                    if (osorAssets != null && !osorInstalled) {
-                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            when {
-                                                osorDownload != null -> {
-                                                    Text("OSOR $osorProgress%", color = muted, style = MaterialTheme.typography.labelMedium)
-                                                    LinearProgressIndicator(progress = { osorProgress / 100f }, modifier = Modifier.weight(1f))
-                                                    TextButton(onClick = { osorDownload?.cancel() }) { Text("Cancel") }
-                                                }
-                                                else -> TextButton(onClick = { osorLicenseOpen = true }) {
-                                                    Text(if (osorDownloadError == null) "Download OSOR · 4.3 GiB" else "Retry OSOR download")
-                                                }
-                                            }
-                                        }
-                                        osorDownloadError?.let { error ->
-                                            Text(error, color = muted, style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
-                                }) { eraseRemove() }
-                            }
-                            cropDraft != null -> CropControls(cropDraft, cropTool, { cropTool = it }, { crop = it }) { sheet = Sheet.Ratio }
-                            curves != null -> CurveControls(curves, curveChannel, { curveChannel = it }, { curveDraft = it }) {
-                                curveDraft = curves.mapIndexed { index, curve -> if (index == curveChannel) neutralCurve else curve }
-                            }
-                            picking -> GlassDock { Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (sampled != null) "Tap another area to resample" else "Tap a neutral area in the photo",
-                                    Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.bodySmall)
-                                if (sampled != null) {
-                                    Box(Modifier.size(36.dp, 24.dp).background(sampled.color, RoundedCornerShape(6.dp)))
-                                    TextButton(onClick = ::resetSample) { Text("Reset") }
+                        EditorToolDock(
+                            state, active != null, autoGrain, ::dispatch, ::resetSample,
+                            newEraseSession = {
+                                val shown = checkNotNull(active)
+                                EraseState(shown.layout.output, state.edit.retouches, eraseEngine.selectionAvailable)
+                            },
+                            remove = ::eraseRemove,
+                            modelControls = {
+                                if (osorAssets != null && !osorInstalled) {
+                                    OsorControls(osorProgress.takeIf { osorDownload != null }, osorDownloadError,
+                                        download = { osorLicenseOpen = true }, cancel = { osorDownload?.cancel() })
                                 }
-                            } }
-                            active != null -> {
-                                val activeTool = when (tool) {
-                                    Tool.Stock, Tool.Format, Tool.Medium -> panel.defaultTool
-                                    Tool.StockStrength -> if (edit.stock.id == "generic") panel.defaultTool else tool
-                                    else -> tool
-                                }
-                                EditControls(panel, {
-                                    panel = it
-                                    tool = if (it == Panel.Negative && edit.stock.id != "generic") Tool.StockStrength else it.defaultTool
-                                }, activeTool, edit, ::selectTool,
-                                    onCrop = { cropTool = Tool.Straighten; crop = edit.geometry },
-                                    onErase = { erase = EraseState(active.layout.output, edit.retouches, eraseEngine.selectionAvailable) },
-                                    showSheet = { sheet = it },
-                                    change = { edit = it }, start = { startEdit = edit }, finish = ::finishEdit, commit = ::commit,
-                                    autoGrain = autoGrain)
-                            }
-                        }
+                            },
+                        )
                     }
-                    when (sheet) {
+                    when (state.sheet) {
                         Sheet.Stock -> {
                             val input = original
                             if (input != null && active != null) {
                                 FilmStockSheet(edit, active.generation, renderer, seed, loadSource = {
                                     withContext(decodeDispatcher) { fitImage(input, active.layout, active.retouches, longEdge = 768) }
                                 }, dismiss = ::dismissSheet) { stock ->
-                                    commit(edit.withStock(stock.id))
-                                    tool = Tool.StockStrength
-                                    dismissSheet()
+                                    dispatch(EditorAction.SelectStock(stock.id))
                                 }
                             }
                         }
@@ -988,7 +809,7 @@ internal fun Editor() {
                             formatNames.forEachIndexed { index, name ->
                                 val width = formatWidths[index].toString().removeSuffix(".0")
                                 SheetChoice(name, edit.format == index, "$width mm wide") {
-                                    commit(edit.copy(format = index))
+                                    commit(state.edit.copy(format = index))
                                     dismissSheet()
                                 }
                             }
@@ -996,7 +817,8 @@ internal fun Editor() {
                         Sheet.Ratio -> EditorSheet("Aspect ratio", ::dismissSheet) {
                             cropRatios.forEachIndexed { index, ratio ->
                                 SheetChoice(ratio, crop?.ratio == index) {
-                                    crop = crop?.copy(ratio = index)
+                                    val mode = state.mode as? EditorMode.Crop
+                                    if (mode != null) dispatch(EditorAction.SetCrop(mode.geometry.copy(ratio = index)))
                                     dismissSheet()
                                 }
                             }
@@ -1010,21 +832,8 @@ internal fun Editor() {
 
     if (osorLicenseOpen && osorAssets != null) {
         val license = remember(osorAssets) { osorAssets.license() }
-        AlertDialog(
-            onDismissRequest = { osorLicenseOpen = false },
-            title = { Text("Download OSOR") },
-            text = {
-                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                    Text("OSOR needs about 4.3 GiB of storage. By downloading it, you agree to the model license, including the use restrictions in paragraph 5 and Attachment A.",
-                        modifier = Modifier.padding(bottom = 12.dp))
-                    Text(license, style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            confirmButton = { TextButton(onClick = ::downloadOsor) { Text("Agree & download") } },
-            dismissButton = { TextButton(onClick = { osorLicenseOpen = false }) { Text("Cancel") } },
-        )
+        OsorLicenseDialog(license, ::downloadOsor) { osorLicenseOpen = false }
     }
-
 }
 
 private fun sampleBalance(bitmap: android.graphics.Bitmap, point: IntOffset): BalanceSample {
@@ -1077,74 +886,5 @@ private data class CropDrag(
         return draft.copy(width = (width / photo.width).coerceIn(0.001f, 1f),
             height = (height / photo.height).coerceIn(0.001f, 1f),
             centerX = (center.x / photo.width).coerceIn(0f, 1f), centerY = (center.y / photo.height).coerceIn(0f, 1f))
-    }
-}
-
-@Composable
-private fun PreviewSurface(renderer: Renderer) {
-    // A TextureView, unlike a SurfaceView, draws inside the view hierarchy, so the glass controls can refract it.
-    AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
-        TextureView(context).apply {
-            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                private var surface: Surface? = null
-                override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                    val created = Surface(texture)
-                    surface = created
-                    renderer.surfaceCreated(created)
-                    renderer.surfaceChanged(width, height)
-                }
-                override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) =
-                    renderer.surfaceChanged(width, height)
-                override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                    renderer.surfaceDestroyed()
-                    surface?.release()
-                    surface = null
-                    return true
-                }
-                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
-            }
-        }
-    })
-}
-
-@Composable
-private fun CropGrid(window: ScreenRect, photoArea: ScreenRect) {
-    Canvas(Modifier.fillMaxSize()) {
-        val mask = background.copy(alpha = 0.67f)
-        fun shade(left: Float, top: Float, width: Float, height: Float) {
-            if (width > 0 && height > 0) drawRect(mask, Offset(left, top), Size(width, height))
-        }
-        shade(photoArea.left, photoArea.top, photoArea.width, window.top - photoArea.top)
-        shade(photoArea.left, window.bottom, photoArea.width, photoArea.bottom - window.bottom)
-        shade(photoArea.left, window.top, window.left - photoArea.left, window.height)
-        shade(window.right, window.top, photoArea.right - window.right, window.height)
-        drawRect(ink, window.topLeft, window.size, style = Stroke(1.dp.toPx()))
-        val line = ink.copy(alpha = 0.50f)
-        for (index in 1..2) {
-            val x = window.left + window.width * index / 3
-            val y = window.top + window.height * index / 3
-            drawLine(line, Offset(x, window.top), Offset(x, window.bottom), 1.dp.toPx())
-            drawLine(line, Offset(window.left, y), Offset(window.right, y), 1.dp.toPx())
-        }
-        val handle = minOf(13.dp.toPx(), window.width / 3, window.height / 3)
-        fun corner(point: Offset, horizontal: Float, vertical: Float) {
-            drawLine(ink, point, point + Offset(horizontal * handle, 0f), 2.dp.toPx(), StrokeCap.Round)
-            drawLine(ink, point, point + Offset(0f, vertical * handle), 2.dp.toPx(), StrokeCap.Round)
-        }
-        corner(window.topLeft, 1f, 1f)
-        corner(window.topRight, -1f, 1f)
-        corner(window.bottomLeft, 1f, -1f)
-        corner(window.bottomRight, -1f, -1f)
-    }
-}
-
-@Composable
-private fun SampleTarget(point: Offset) {
-    Canvas(Modifier.fillMaxSize()) {
-        drawCircle(background.copy(alpha = 0.5f), 14.dp.toPx(), point)
-        drawCircle(ink, 14.dp.toPx(), point, style = Stroke(1.5.dp.toPx()))
-        val arm = 6.dp.toPx()
-        drawLine(ink, point - Offset(arm, 0f), point + Offset(arm, 0f), 1.dp.toPx())
-        drawLine(ink, point - Offset(0f, arm), point + Offset(0f, arm), 1.dp.toPx())
     }
 }
