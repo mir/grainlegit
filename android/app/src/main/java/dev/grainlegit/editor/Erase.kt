@@ -1,6 +1,5 @@
 package dev.grainlegit.editor
 
-import ai.onnxruntime.OrtException
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BlendMode
@@ -9,7 +8,6 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RuntimeShader
-import android.util.Log
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -72,7 +70,7 @@ internal enum class EraseWork(val title: String) {
     Preparing("Preparing selection…"), Finding("Finding object…"), Removing("Removing…"), Refining("Refining…"),
 }
 
-/** One compiled copy per app process. Each GPU delegate stays on its own worker thread. */
+/** Share model sessions across photos and keep selection, instant fill, and refinement independent. */
 internal class EraseEngine private constructor(context: Context) {
     private val selectionWorker: ExecutorCoroutineDispatcher =
         Executors.newSingleThreadExecutor { Thread(it, "Grainlegit selection ML") }.asCoroutineDispatcher()
@@ -83,31 +81,16 @@ internal class EraseEngine private constructor(context: Context) {
         Executors.newSingleThreadExecutor { Thread(it, "Grainlegit OSOR") }.asCoroutineDispatcher()
     /** Kept loaded while Erase is open: reopening its graphs costs about 4 s per removal. */
     private var osor: Osor? = null
-    private val selectionMl = Ml(context)
     private val application = context
-    private var segmenter: ImageSegmenter? = null
+    val selectionAvailable = Sam31.unavailableReason(context) == null
+    private val segmenter by lazy { Sam31.open(application) }
     private var imageKey: Any? = null
-    private val removalMl = Ml(context)
-    private val miGan by lazy { MiGan(removalMl) }
-    private val lama: Inpainter? by lazy {
-        if ("lama_512.tflite" !in context.assets.list("models").orEmpty()) null
-        else try {
-            // LaMa's DFT matmuls were verified on the GPU; NPU builds of it return noise.
-            Lama(removalMl, "lama_512.tflite", MODEL_SIDE, listOf(Backend.GPU, Backend.CPU))
-        } catch (error: Exception) {
-            Log.w("Grainlegit", "LaMa unavailable", error)
-            null
-        }
-    }
+    private val miGan by lazy { MiGan(application) }
 
     suspend fun warmSelection() {
-        withContext(selectionWorker) { selectionModel() }
+        if (selectionAvailable) withContext(selectionWorker) { segmenter }
     }
 
-    /**
-     * Load MI-GAN for the instant fill. The precise model loads on first use, after the instant
-     * fill is on screen: preparing LaMa for the NPU can take a minute on a fresh install.
-     */
     suspend fun warmRemoval() {
         withContext(removalWorker) { miGan }
     }
@@ -145,41 +128,13 @@ internal class EraseEngine private constructor(context: Context) {
         prepareImage(key, image).segment(listOf(prompt))
     }
 
-    private fun selectionModel(): ImageSegmenter = segmenter ?: run {
-        val unavailable = Sam31.unavailableReason(application)
-        val sam = if (unavailable == null) {
-            try {
-                Sam31.open(application)
-            } catch (error: Exception) {
-                Log.w("Grainlegit", "SAM 3.1 unavailable, using EdgeTAM", error)
-                null
-            } catch (error: LinkageError) {
-                Log.w("Grainlegit", "SAM 3.1 runtime unavailable, using EdgeTAM", error)
-                null
-            }
-        } else {
-            Log.i("Grainlegit", "SAM 3.1 unavailable ($unavailable), using EdgeTAM")
-            null
-        }
-        (sam ?: Segmenter(selectionMl)).also { segmenter = it }
-    }
-
-    private fun prepareImage(key: Any, image: () -> Bitmap): ImageSegmenter {
-        var model = selectionModel()
+    private fun prepareImage(key: Any, image: () -> Bitmap): Sam31 {
+        val model = segmenter
         if (imageKey !== key) {
             val bitmap = image()
             try {
                 imageKey = null
-                try {
-                    model.setImage(bitmap)
-                } catch (error: OrtException) {
-                    if (model !is Sam31) throw error
-                    Log.w("Grainlegit", "SAM 3.1 encoding failed, using EdgeTAM", error)
-                    segmenter = null
-                    model.close()
-                    model = Segmenter(selectionMl).also { segmenter = it }
-                    model.setImage(bitmap)
-                }
+                model.setImage(bitmap)
                 imageKey = key
             } finally {
                 bitmap.recycle()
@@ -188,10 +143,7 @@ internal class EraseEngine private constructor(context: Context) {
         return model
     }
 
-    /**
-     * Fill the selection with MI-GAN and hand that to [instant] at once, then return the precise fill:
-     * OSOR when it is installed, otherwise LaMa. Returns null when no precise model is available.
-     */
+    /** Show MI-GAN's fill immediately and return the OSOR refinement if installed. */
     suspend fun remove(
         remover: Remover, selection: RemovalMask, existing: List<Retouch>, osorDirectory: File?,
         instant: (RemovalCandidate) -> Unit,
@@ -210,9 +162,7 @@ internal class EraseEngine private constructor(context: Context) {
                         model.checkActive = {}
                     }
                 }
-            } else {
-                lama?.let { prepared.inpaint(it, refine = true) }
-            }
+            } else null
         }
     }
 
@@ -226,10 +176,10 @@ internal class EraseEngine private constructor(context: Context) {
 }
 
 @Stable
-internal class EraseState(val output: IntSize, initial: List<Retouch>) {
+internal class EraseState(val output: IntSize, initial: List<Retouch>, val selectionAvailable: Boolean) {
     val selection = Selection(output)
     var draft by mutableStateOf(initial)
-    var mode by mutableStateOf(EraseMode.Select)
+    var mode by mutableStateOf(if (selectionAvailable) EraseMode.Select else EraseMode.Brush)
     var brush by mutableStateOf(Tool.BrushSize.initial)
     var busy by mutableStateOf<EraseWork?>(null)
     var message by mutableStateOf<String?>(null)
@@ -471,7 +421,7 @@ internal fun EraseControls(state: EraseState, modelControls: @Composable () -> U
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            EraseMode.entries.forEach { mode ->
+            EraseMode.entries.filter { state.selectionAvailable || it != EraseMode.Select }.forEach { mode ->
                 val value = Tool.BrushSize.display(state.brush).takeIf { mode != EraseMode.Select }
                 EditorChip(mode.title, selected = state.mode == mode, value = value) { state.mode = mode }
             }

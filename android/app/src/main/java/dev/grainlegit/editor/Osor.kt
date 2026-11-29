@@ -149,13 +149,10 @@ internal class OsorAssets(private val context: Context) {
 }
 
 internal class Osor(context: Context, val directory: File) : Inpainter {
-    private val start = SystemClock.elapsedRealtimeNanos()
     private val model = OsorModel(directory, File(context.applicationInfo.nativeLibraryDir))
     override val id = "osor-phase2"
     override val label = "OSOR"
     override val size = OsorModel.SIDE
-    override val backend = Backend.NPU
-    override val loadMs = elapsed(start)
     override var lastMs = 0.0
         private set
     /** Throws when the caller's work is cancelled; checked between graphs. */

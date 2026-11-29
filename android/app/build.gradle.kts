@@ -24,8 +24,8 @@ android {
     buildTypes.getByName("debug").applicationIdSuffix = ".dev"
 
     buildFeatures.compose = true
-    // LiteRT maps its models and SAM 3.1 opens its assets with AssetManager.openFd.
-    androidResources.noCompress += listOf("tflite", "onnx", "bin")
+    // SAM 3.1 opens its assets with AssetManager.openFd.
+    androidResources.noCompress += listOf("onnx", "bin")
     // The Hexagon loader reads the NPU runtime from the extracted native library directory.
     packaging.jniLibs.useLegacyPackaging = true
     // Keep only the Snapdragon 8 Elite Gen 5 (Hexagon v81) NPU runtime from the QAIRT package.
@@ -53,10 +53,6 @@ dependencies {
     implementation("io.github.kyant0:shapes:1.2.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("com.google.ai.edge.litert:litert:2.4.0")
-    implementation("com.google.ai.edge.litert:litert-gpu:2.4.0")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.0")
-    // LiteRT 2.4.0 needs QNN System API 1.16 or newer (QAIRT 2.52).
     implementation("com.qualcomm.qti:qnn-runtime:2.52.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.29.0")
     implementation("com.qualcomm.qti:onnxruntime-android-qnn:2.8.0")
@@ -98,9 +94,6 @@ androidComponents.onVariants { variant ->
 // Models are large binaries kept outside git; scripts/ai-models prepares them.
 abstract class CopyModels : DefaultTask() {
     @get:InputFiles abstract val models: ConfigurableFileCollection
-    @get:InputDirectory
-    @get:Optional
-    abstract val sm8850Models: DirectoryProperty
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val sam31ModelFiles: ConfigurableFileCollection
@@ -113,12 +106,6 @@ abstract class CopyModels : DefaultTask() {
         }
         files.sync {
             from(models) { into("models") }
-            sm8850Models.orNull?.let { directory ->
-                from(directory) {
-                    include("*.tflite")
-                    into("models/sm8850")
-                }
-            }
             from(sam31ModelFiles) { into("models/sm8850/sam31") }
             into(assets)
         }
@@ -132,10 +119,7 @@ abstract class CopyModels : DefaultTask() {
 androidComponents.onVariants { variant ->
     val name = variant.name.replaceFirstChar(Char::uppercaseChar)
     val copyModels = tasks.register<CopyModels>("copy${name}Models") {
-        models.from(repo.dir("local/ai-models/app"))
-        if (providers.gradleProperty("sm8850Models").orNull.toBoolean()) {
-            sm8850Models.set(repo.dir("local/ai-models/aot/sm8850"))
-        }
+        models.from(repo.dir("local/ai-models/app").asFileTree.matching { include("migan.onnx") })
         if (variant.buildType == "debug") {
             val configured = providers.gradleProperty("sam31ModelDir")
                 .orElse(providers.environmentVariable("GRAINLEGIT_SAM31_MODEL_DIR")).orNull

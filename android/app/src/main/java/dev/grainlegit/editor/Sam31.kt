@@ -13,16 +13,25 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.exp
+
+internal data class Prompt(val x: Float, val y: Float, val positive: Boolean = true)
+
+/** Mask logits on a [size]×[size] grid that spans the whole image. */
+internal class Segmentation(val size: Int, val logits: FloatArray, val score: Float, val objectScore: Float) {
+    val found get() = objectScore > 0f
+    fun probability(index: Int) = 1f / (1f + exp(-logits[index]))
+}
 
 /** SM8850 precompiled vision encoder and the CPU decoder from the SAM 3.1 click export. */
 internal class Sam31 private constructor(
     private val runtime: OrtEnvironment,
     private val encoder: OrtSession,
     private val decoder: OrtSession,
-) : ImageSegmenter {
+) : AutoCloseable {
     private var features: OrtSession.Result? = null
 
-    override fun setImage(bitmap: Bitmap) {
+    fun setImage(bitmap: Bitmap) {
         features?.close()
         features = null
         val start = SystemClock.elapsedRealtimeNanos()
@@ -46,7 +55,7 @@ internal class Sam31 private constructor(
         Log.i(TAG, "SAM 3.1 encoded photo on NPU in ${elapsed(start)} ms")
     }
 
-    override fun segment(prompts: List<Prompt>): Segmentation {
+    fun segment(prompts: List<Prompt>): Segmentation {
         val encoded = checkNotNull(features) { "Set an image before segmenting" }
         require(prompts.isNotEmpty())
         val coords = FloatArray(prompts.size * 2)
@@ -84,7 +93,7 @@ internal class Sam31 private constructor(
 
     companion object {
         private const val TAG = "Grainlegit"
-        private const val INPUT = 1008
+        const val INPUT = 1008
         private const val MASK = 288
         private const val ASSETS = "models/sm8850/sam31"
         private const val ENCODER = "encoder-sm8850.onnx"

@@ -35,13 +35,20 @@ The app keeps the original intact and saves recent edits and their seeds locally
 
 Use the [SAM 3.1 ONNX export](https://huggingface.co/smile-forge/sam3.1-onnx/tree/47874a1f1d996211f6cc11bc6201a36af87a3fd6). Place `image-encoder.onnx`, `image-encoder.onnx.data`, and `click-decoder.onnx` together in a local model directory. With the QAIRT 2.52 x86-64 Linux libraries on `LD_LIBRARY_PATH`, run `uv run scripts/compile-sam31.py MODEL_DIR` to generate the context under `MODEL_DIR/sm8850`.
 
-Debug builds bundle SAM 3.1 when the compiled files are under `local/ai-models/selection-study/sam3.1`. For another model directory, set `GRAINLEGIT_SAM31_MODEL_DIR` or pass `-Psam31ModelDir=/path/to/MODEL_DIR` directly to Gradle. `scripts/android install` and `scripts/android run` require these assets when targeting an SM8850 phone. On opening Erase, `scripts/android logs` reports the SAM 3.1 NPU encoder and CPU decoder or the reason it used EdgeTAM.
+Debug builds bundle SAM 3.1 when the compiled files are under `local/ai-models/selection-study/sam3.1`. For another model directory, set `GRAINLEGIT_SAM31_MODEL_DIR` or pass `-Psam31ModelDir=/path/to/MODEL_DIR` directly to Gradle. `scripts/android install` and `scripts/android run` require these assets when targeting an SM8850 phone. Erase offers tap selection on SM8850 builds with SAM 3.1 assets. Brush selection and the bundled MI-GAN CPU fill also work without those assets.
 
 Build the unsigned APK with `android/gradlew -p android :app:assembleRelease`. Run `scripts/package-android-sm8850 MODEL_DIR OUTPUT_APK` to add the precompiled model, align and sign the APK. The script uses `release.p12` and `release.pass` in `${XDG_CONFIG_HOME:-$HOME/.config}/grainlegit`. Override the paths with `GRAINLEGIT_RELEASE_KEYSTORE` and `GRAINLEGIT_RELEASE_PASSWORD_FILE`.
 
 On SM8850, open **Erase → Download OSOR** to install the Phase II removal model. It uses about 4.3 GiB of storage and runs on the phone's NPU. Once installed, Erase uses it for the precise fill.
 
 For the model release assets, run `scripts/package-osor-sm8850 COMPILED_MODEL_DIR OUTPUT_DIR`. It checks the pinned context hashes before creating three packs with the [model license](../android/app/src/main/assets/licenses/OSOR-SDXL-Model.txt) and [provenance notice](../android/app/src/main/assets/licenses/OSOR-SDXL-NOTICE.txt).
+
+To benchmark MI-GAN and SAM 3.1 on a debug install, optionally place a photo at `files/bench.jpg` in the app's external storage, then run:
+
+```sh
+adb shell am start -n dev.grainlegit.editor.dev/dev.grainlegit.editor.BenchmarkActivity
+adb logcat -s GrainlegitBench
+```
 
 Use `scripts/android logs` for the adapter and driver, Vulkan setup, and render-worker completion timings. The timing logs end at GPU completion. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `(cd renderer && cargo test --locked)`.
 

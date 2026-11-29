@@ -119,7 +119,7 @@ private inline fun <T> withRetouches(input: ImportedPhoto, retouches: List<Retou
 private fun selectionImage(input: ImportedPhoto, shown: ActivePhoto): android.graphics.Bitmap {
     // The model sees geometry and saved removals without film processing.
     val output = shown.layout.output
-    val scale = (Segmenter.INPUT.toFloat() / max(output.width, output.height)).coerceAtMost(1f)
+    val scale = (Sam31.INPUT.toFloat() / max(output.width, output.height)).coerceAtMost(1f)
     val size = IntSize((output.width * scale).roundToInt().coerceAtLeast(1),
         (output.height * scale).roundToInt().coerceAtLeast(1))
     return withRetouches(input, shown.retouches) { base ->
@@ -611,7 +611,7 @@ internal fun Editor() {
                 throw cancelled
             } catch (error: Throwable) {
                 Log.e("Grainlegit", "Segmentation failed", error)
-                state.message = error.message ?: "Could not select the object"
+                state.message = "Could not select the object. Try Brush."
             } finally {
                 state.busy = null
             }
@@ -642,7 +642,7 @@ internal fun Editor() {
                                 "(${candidate.label} ${"%.0f".format(candidate.ms)} ms)")
                             quick = candidate
                             state.draft = existing + candidate.retouch
-                            state.busy = EraseWork.Refining
+                            if (osorDirectory != null) state.busy = EraseWork.Refining
                         }
                     }
                 } catch (cancelled: CancellationException) {
@@ -963,7 +963,7 @@ internal fun Editor() {
                                     tool = if (it == Panel.Negative && edit.stock.id != "generic") Tool.StockStrength else it.defaultTool
                                 }, activeTool, edit, ::selectTool,
                                     onCrop = { cropTool = Tool.Straighten; crop = edit.geometry },
-                                    onErase = { erase = EraseState(active.layout.output, edit.retouches) },
+                                    onErase = { erase = EraseState(active.layout.output, edit.retouches, eraseEngine.selectionAvailable) },
                                     showSheet = { sheet = it },
                                     change = { edit = it }, start = { startEdit = edit }, finish = ::finishEdit, commit = ::commit,
                                     autoGrain = autoGrain)
