@@ -1,4 +1,4 @@
-use crate::edit::Edit;
+use crate::edit::{AndroidEdit, Edit};
 use crate::gpu::Gpu;
 use crate::preview::{Frame, Photo, Presenter};
 use jni::objects::{JClass, JFloatArray, JObject, JString};
@@ -465,7 +465,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_draw(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    edit: JString,
+    edit: JFloatArray,
     compare: jboolean,
     x: jfloat,
     y: jfloat,
@@ -474,7 +474,11 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_draw(
     preview_to_source: JFloatArray,
 ) {
     call(env, |env| {
-        let edit = parse_edit(env, &edit)?;
+        let edit = if edit.is_null() {
+            Edit::default()
+        } else {
+            parse_edit(env, &edit)?
+        };
         let preview_to_source = if preview_to_source.is_null() {
             None
         } else {
@@ -531,22 +535,17 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_clear(
     });
 }
 
-fn parse_edit(env: &JNIEnv, edit: &JString) -> Result<Edit, String> {
-    let mut env = unsafe { env.unsafe_clone() };
-    let json = env.get_string(edit).map_err(|error| error.to_string())?;
-    let edit: Edit = serde_json::from_str(json.to_str().map_err(|error| error.to_string())?)
+fn parse_edit(env: &JNIEnv, edit: &JFloatArray) -> Result<Edit, String> {
+    let length = env
+        .get_array_length(edit)
         .map_err(|error| error.to_string())?;
-    if edit.film.negative_stock as usize > grainlegit::negative_stocks().len()
-        || edit.film.print_medium > 2
-        || edit.film.negative_width <= 0.0
-        || edit.film.enlargement <= 0.0
-        || edit.film.grain < 0.0
-        || edit.film.print_grain < 0.0
-    {
-        return Err("Invalid film settings".into());
+    if length as usize != AndroidEdit::FLOATS {
+        return Err("Unexpected edit settings size".into());
     }
-    edit.film.validate()?;
-    Ok(edit)
+    let mut values = [0.0; AndroidEdit::FLOATS];
+    env.get_float_array_region(edit, 0, &mut values)
+        .map_err(|error| error.to_string())?;
+    AndroidEdit::decode(&values)
 }
 
 #[no_mangle]
@@ -567,7 +566,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_filmStocks(
 pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_padding(
     env: JNIEnv,
     _class: JClass,
-    edit: JString,
+    edit: JFloatArray,
     width: jint,
     height: jint,
 ) -> jint {
@@ -584,7 +583,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_padding(
 pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_autoGrainSize(
     env: JNIEnv,
     _class: JClass,
-    edit: JString,
+    edit: JFloatArray,
     width: jint,
     height: jint,
 ) -> jfloat {
@@ -604,7 +603,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_stockPreview(
     handle: jlong,
     bitmap: JObject,
     seed: jlong,
-    edit: JString,
+    edit: JFloatArray,
 ) -> jni::sys::jbyteArray {
     call(env, |env| {
         let mut edit = parse_edit(env, &edit)?;
@@ -647,7 +646,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_prepareExportLe
     _class: JClass,
     handle: jlong,
     bitmap: JObject,
-    edit: JString,
+    edit: JFloatArray,
 ) {
     call(env, |env| {
         let edit = parse_edit(env, &edit)?;
@@ -700,7 +699,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_exportTile(
     frame_width: jint,
     frame_height: jint,
     seed: jlong,
-    edit: JString,
+    edit: JFloatArray,
 ) -> jni::sys::jbyteArray {
     call(env, |env| {
         let edit = parse_edit(env, &edit)?;

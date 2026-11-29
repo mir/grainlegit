@@ -430,7 +430,7 @@ internal fun Editor() {
         val output = active?.layout?.output
         val base = if (edit[Tool.Grain] < 0.05f) edit.with(Tool.Grain, Tool.Grain.initial) else edit
         if (output == null) null else runCatching {
-            base.with(Tool.GrainSize, NativeRenderer.autoGrainSize(base.nativeSettings(), output.width, output.height))
+            base.with(Tool.GrainSize, NativeRenderer.autoGrainSize(base.nativeSettings().packed, output.width, output.height))
         }.getOrNull()
     }
 
@@ -528,7 +528,7 @@ internal fun Editor() {
     } else null
     val padding = remember(nativeEdit, photoSize, visible != null) {
         if (visible != null && photoSize != null) runCatching {
-            NativeRenderer.padding(nativeEdit, photoSize.width, photoSize.height)
+            NativeRenderer.padding(nativeEdit.packed, photoSize.width, photoSize.height)
         }.getOrNull() else null
     }
     var covered by remember(active) { mutableStateOf<Rect?>(null) }

@@ -34,7 +34,7 @@ internal suspend fun savePhoto(
     photo: Photo,
     layout: GeometryLayout,
     seed: Long,
-    edit: String,
+    edit: NativeEdit,
     retouches: List<Retouch>,
     cancelled: AtomicBoolean,
     progress: (Float) -> Unit,
@@ -43,7 +43,7 @@ internal suspend fun savePhoto(
     val size = layout.output
     require(size.width <= 65535 && size.height <= 65535) { "JPEG dimensions exceed 65535 pixels" }
     val edge = max(size.width, size.height)
-    val padding = NativeRenderer.padding(edit, size.width, size.height)
+    val padding = NativeRenderer.padding(edit.packed, size.width, size.height)
     val rows = File.createTempFile("grainlegit-", ".rgb", context.cacheDir)
     try {
         val jpeg = File.createTempFile("grainlegit-", ".jpg", context.cacheDir)

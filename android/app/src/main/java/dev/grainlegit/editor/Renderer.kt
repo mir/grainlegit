@@ -32,18 +32,18 @@ internal object NativeRenderer {
     @JvmStatic external fun setSource(handle: Long, bitmap: Bitmap, width: Int, height: Int, seed: Long)
     @JvmStatic external fun setDetail(handle: Long, bitmap: Bitmap, x: Int, y: Int)
     @JvmStatic external fun draw(
-        handle: Long, edit: String, compare: Boolean, x: Float, y: Float, scale: Float, useDetail: Boolean,
+        handle: Long, edit: FloatArray?, compare: Boolean, x: Float, y: Float, scale: Float, useDetail: Boolean,
         previewToSource: FloatArray?,
     )
-    @JvmStatic external fun padding(edit: String, width: Int, height: Int): Int
+    @JvmStatic external fun padding(edit: FloatArray, width: Int, height: Int): Int
     @JvmStatic external fun filmStocks(): String
-    @JvmStatic external fun autoGrainSize(edit: String, width: Int, height: Int): Float
-    @JvmStatic external fun stockPreview(handle: Long, bitmap: Bitmap, seed: Long, edit: String): ByteArray
-    @JvmStatic external fun prepareExportLens(handle: Long, bitmap: Bitmap, edit: String)
+    @JvmStatic external fun autoGrainSize(edit: FloatArray, width: Int, height: Int): Float
+    @JvmStatic external fun stockPreview(handle: Long, bitmap: Bitmap, seed: Long, edit: FloatArray): ByteArray
+    @JvmStatic external fun prepareExportLens(handle: Long, bitmap: Bitmap, edit: FloatArray)
     @JvmStatic external fun clearExportLens(handle: Long)
     @JvmStatic external fun exportTile(
         handle: Long, bitmap: Bitmap, x: Int, y: Int, left: Int, top: Int,
-        width: Int, height: Int, frameWidth: Int, frameHeight: Int, seed: Long, edit: String,
+        width: Int, height: Int, frameWidth: Int, frameHeight: Int, seed: Long, edit: FloatArray,
     ): ByteArray
     @JvmStatic external fun encodeJpeg(
         raw: String, output: String, width: Int, height: Int, cancelled: AtomicBoolean,
@@ -55,7 +55,7 @@ internal data class Frame(
     val generation: Long,
     val center: Offset,
     val scale: Float,
-    val edit: String,
+    val edit: NativeEdit,
     val compare: Boolean,
     val useDetail: Boolean,
     val previewToSource: FloatArray?,
@@ -122,7 +122,7 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
                 if (clear && handle != 0L) {
                     NativeRenderer.clear(handle)
                     if (surfaceActive && mounted.get() && !closed.get()) {
-                        NativeRenderer.draw(handle, "{}", false, 0f, 0f, 1f, false, null)
+                        NativeRenderer.draw(handle, null, false, 0f, 0f, 1f, false, null)
                     }
                 }
             }
@@ -161,12 +161,12 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         }
     }
 
-    suspend fun prepareExportLens(bitmap: Bitmap, edit: String) = withBitmap(bitmap) {
-        NativeRenderer.prepareExportLens(handle, bitmap, edit)
+    suspend fun prepareExportLens(bitmap: Bitmap, edit: NativeEdit) = withBitmap(bitmap) {
+        NativeRenderer.prepareExportLens(handle, bitmap, edit.packed)
     }
 
     suspend fun stockPreview(bitmap: Bitmap, seed: Long, edit: Edit): Bitmap = withBitmap(bitmap) {
-        val rgb = NativeRenderer.stockPreview(handle, bitmap, seed, edit.nativeSettings())
+        val rgb = NativeRenderer.stockPreview(handle, bitmap, seed, edit.nativeSettings().packed)
         val pixels = IntArray(bitmap.width * bitmap.height) { index ->
             val offset = index * 3
             Color.rgb(rgb[offset].toInt() and 255, rgb[offset + 1].toInt() and 255, rgb[offset + 2].toInt() and 255)
@@ -181,11 +181,11 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
     }
 
     suspend fun exportTile(
-        bitmap: Bitmap, outer: Rect, inner: Rect, frame: IntSize, seed: Long, edit: String,
+        bitmap: Bitmap, outer: Rect, inner: Rect, frame: IntSize, seed: Long, edit: NativeEdit,
     ): ByteArray = withBitmap(bitmap) {
         NativeRenderer.exportTile(
             handle, bitmap, outer.left, outer.top, inner.left - outer.left, inner.top - outer.top,
-            inner.width(), inner.height(), frame.width, frame.height, seed, edit,
+            inner.width(), inner.height(), frame.width, frame.height, seed, edit.packed,
         )
     }
 
@@ -249,7 +249,7 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         Trace.beginSection("Grainlegit preview")
         try {
             NativeRenderer.draw(
-                handle, frame.edit, frame.compare, frame.center.x, frame.center.y, frame.scale, frame.useDetail,
+                handle, frame.edit.packed, frame.compare, frame.center.x, frame.center.y, frame.scale, frame.useDetail,
                 frame.previewToSource,
             )
         } finally {

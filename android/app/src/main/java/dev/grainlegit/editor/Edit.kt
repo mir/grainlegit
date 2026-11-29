@@ -153,52 +153,7 @@ internal data class Edit(
     fun withStock(id: String): Edit =
         if (id == stock.id) this else copy(stockId = id, values = values - Tool.StockStrength)
 
-    fun nativeSettings(): String {
-        fun vector(vararg tools: Tool) = JSONArray(tools.map { get(it).toDouble() })
-        val film = JSONObject()
-            .put("negative_stock", stockIndex)
-            .put("stock_strength", get(Tool.StockStrength).toDouble())
-            .put("negative_width", formatWidths[format].toDouble())
-            .put("exposure", get(Tool.CameraExposure).toDouble())
-            .put("grain", get(Tool.Grain).toDouble())
-            .put("grain_size", get(Tool.GrainSize).toDouble())
-            .put("grain_colour", get(Tool.GrainColour).toDouble())
-            .put("grain_strength", get(Tool.GrainStrength).toDouble())
-            .put("grain_tone", get(Tool.GrainTone).toDouble())
-            .put("grain_load", get(Tool.GrainLoad).toDouble())
-            .put("layer_size", vector(Tool.RedCloudSize, Tool.GreenCloudSize, Tool.BlueCloudSize))
-            .put("development", get(Tool.Development).toDouble())
-            .put("print_medium", medium)
-            .put("scan_blur", get(Tool.ScanBlur).toDouble())
-            .put("scan_aperture", get(Tool.Aperture).toDouble())
-        if (!useCoarseProfile) film.put("coarse_fraction", get(Tool.CoarseFraction).toDouble())
-        if (medium != 0) {
-            film.put("print_exposure", get(Tool.PrintExposure).toDouble())
-                .put("enlargement", get(Tool.Enlargement).toDouble())
-                .put("enlarger_blur", get(Tool.EnlargerBlur).toDouble())
-                .put("print_grain", get(Tool.PrintGrain).toDouble())
-                .put("print_lights", vector(Tool.Cyan, Tool.Magenta, Tool.Yellow))
-        }
-        val adjust = JSONObject()
-            .put("light", vector(Tool.Exposure, Tool.Brightness, Tool.Highlights, Tool.Shadows))
-            .put("tones", vector(Tool.Contrast, Tool.Whites, Tool.Blacks, Tool.Sharpen))
-            .put("colour", vector(Tool.Temperature, Tool.Tint, Tool.Saturation, Tool.Vibrance))
-            .put("balance", JSONArray((balance + 1f).map(Float::toDouble)))
-            .put("curves", JSONArray(List(5) { point -> JSONArray(curves.map { it[point].toDouble() }) }))
-        val edit = JSONObject().put("film", film).put("adjust", adjust)
-        if (get(Tool.LensAperture) < Tool.LensAperture.max || get(Tool.LensGlow) > 0f) {
-            edit.put("lens", JSONObject()
-                .put("aperture", get(Tool.LensAperture).toDouble())
-                .put("vignette", get(Tool.LensVignette).toDouble())
-                .put("glow", get(Tool.LensGlow).toDouble())
-                .put("haze", get(Tool.LensHaze).toDouble())
-                .put("softness", get(Tool.LensSoftness).toDouble())
-                .put("warmth", get(Tool.LensWarmth).toDouble())
-                .put("saturation", get(Tool.LensSaturation).toDouble())
-                .put("ghosts", get(Tool.LensGhosts).toDouble()))
-        }
-        return edit.toString()
-    }
+    fun nativeSettings(): NativeEdit = NativeEdit.from(this, stockIndex)
 
     fun savedSettings(): String {
         val adjustments = JSONObject()

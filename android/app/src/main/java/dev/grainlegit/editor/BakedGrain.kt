@@ -12,15 +12,14 @@ import java.io.File
 private const val NAMESPACE = "https://grainlegit.dev/ns/xmp/1.0/"
 
 /** Grain settings of an exported photo: the native film settings, the seed and the rendered long edge. */
-internal data class BakedGrain(val film: JSONObject, val seed: Long, val edge: Int) {
-    /** Native edit JSON for the grain and for the same film without grain, which keeps its tone mapping. */
-    fun grainy(): String = JSONObject().put("film", film).toString()
-    fun clean(): String = JSONObject().put("film", JSONObject(film.toString()).put("grain", 0.0)).toString()
+internal data class BakedGrain(val grainy: NativeEdit, val seed: Long, val edge: Int) {
+    /** Preserve the tone mapping while removing grain for the residual calculation. */
+    fun clean(): NativeEdit = grainy.withoutGrain()
 }
 
-/** Write the grain of [edit] (native settings JSON) into the JPEG at [jpeg]. */
-internal fun writeBakedGrain(jpeg: File, edit: String, seed: Long, edge: Int) {
-    val film = JSONObject(edit).optJSONObject("film") ?: return
+/** Write the grain settings as JPEG XMP. */
+internal fun writeBakedGrain(jpeg: File, edit: NativeEdit, seed: Long, edge: Int) {
+    val film = edit.filmMetadata()
     if (film.optDouble("grain", 1.0) <= 1e-6) return
     val xmp = """<?xpacket begin="${'﻿'}" id="W5M0MpCehiHzreSzNTczkc9d"?>""" +
         """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">""" +
@@ -40,7 +39,7 @@ internal fun readBakedGrain(resolver: ContentResolver, uri: Uri): BakedGrain? = 
         val film = attribute("Film")?.let { JSONObject(unescape(it)) }
         val seed = attribute("Seed")?.toLongOrNull()
         val edge = attribute("Edge")?.toIntOrNull()
-        if (film == null || seed == null || edge == null || edge <= 0) null else BakedGrain(film, seed, edge)
+        if (film == null || seed == null || edge == null || edge <= 0) null else BakedGrain(NativeEdit.fromFilmMetadata(film), seed, edge)
     }
 } catch (error: Exception) {
     android.util.Log.w("Grainlegit", "Could not read the photo's grain metadata", error)

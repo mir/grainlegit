@@ -346,7 +346,7 @@ internal class Remover(
     private val layout: GeometryLayout,
     private val resolver: android.content.ContentResolver,
     /** Renders a tile through the film pipeline, as [Renderer.exportTile]; draws grain on reopened exports. */
-    private val renderTile: (suspend (Bitmap, Rect, Rect, Int, Long, String) -> ByteArray)? = null,
+    private val renderTile: (suspend (Bitmap, Rect, Rect, Int, Long, NativeEdit) -> ByteArray)? = null,
 ) {
     /** The grain this photo was exported with, when it is a Grainlegit export. */
     private val baked: BakedGrain? by lazy { if (renderTile == null) null else readBakedGrain(resolver, photo.uri) }
@@ -509,14 +509,14 @@ internal class Remover(
  * film too cancels the film's tone mapping, which the export already has.
  */
 private fun bakedDetailLayer(
-    film: BakedGrain, render: suspend (Bitmap, Rect, Rect, Int, Long, String) -> ByteArray, photoEdge: Int,
+    film: BakedGrain, render: suspend (Bitmap, Rect, Rect, Int, Long, NativeEdit) -> ByteArray, photoEdge: Int,
     n: Int, fill: IntArray, context: Rect, unit: Float, left: Int, top: Int, right: Int, bottom: Int, seed: Int,
 ): DetailLayer {
     val w = (right - left + 1) * n
     val h = (bottom - top + 1) * n
     val edge = max(1, (photoEdge / unit).roundToInt())
-    val grainy = film.grainy()
-    val pad = NativeRenderer.padding(grainy, edge, edge)
+    val grainy = film.grainy
+    val pad = NativeRenderer.padding(grainy.packed, edge, edge)
     val outerWidth = w + 2 * pad
     val outerHeight = h + 2 * pad
     val base = fillAtGrainResolution(fill, n, left * n - pad, top * n - pad, outerWidth, outerHeight)
