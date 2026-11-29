@@ -82,6 +82,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -241,6 +244,24 @@ internal fun Editor() {
         expired.forEach {
             runCatching { resolver.releasePersistableUriPermission(it.uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
+    }
+
+    suspend fun pruneMissingRecents() {
+        val candidates = recents.map { it.uri }
+        val missing = withContext(Dispatchers.IO) { candidates.filter(resolver::photoMissing).toSet() }
+        if (missing.isEmpty()) return
+        val kept = recents.filterNot { it.uri in missing }
+        if (kept == recents) return
+        recents = kept
+        saveRecentEdits(preferences, kept)
+        missing.forEach {
+            runCatching { resolver.releasePersistableUriPermission(it.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(uri == null, lifecycle) {
+        if (uri == null) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { pruneMissingRecents() }
     }
 
     fun resetSample() {

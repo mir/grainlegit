@@ -42,6 +42,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.FileNotFoundException
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -73,6 +74,16 @@ internal fun saveRecentEdits(preferences: SharedPreferences, entries: List<Recen
             .put("seed", it.seed).put("edit", it.edit.savedSettings()))
     }
     preferences.edit { putString("recent-edits", encoded.toString()) }
+}
+
+internal fun ContentResolver.photoMissing(uri: String): Boolean = try {
+    openAssetFileDescriptor(uri.toUri(), "r")?.close() == null
+} catch (_: FileNotFoundException) {
+    true
+} catch (_: SecurityException) {
+    true
+} catch (_: Exception) {
+    false
 }
 
 internal fun ContentResolver.photoTitle(uri: Uri): String = runCatching {
