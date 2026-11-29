@@ -827,3 +827,184 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
         }
     });
 }
+
+#[test]
+fn source_warp_composites_premultiplied_layers_before_geometry() {
+    pollster::block_on(async {
+        use crate::source::{Patch, PatchGrain};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL,
+            ..Default::default()
+        });
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let gpu = Gpu::new(&adapter).await.unwrap();
+        let rgba = [
+            20, 30, 40, 255, 80, 80, 80, 255, 100, 120, 140, 255, 20, 30, 40, 255, 80, 80, 80, 255,
+            100, 120, 140, 255,
+        ];
+        let input = gpu.upload_texture([3, 2], 12, &rgba).unwrap();
+        let fill = gpu.upload_texture([1, 1], 4, &[96, 24, 0, 128]).unwrap();
+        let detail = gpu
+            .upload_texture([1, 1], 4, &[144, 128, 128, 255])
+            .unwrap();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        gpu.source
+            .composite(
+                &gpu,
+                &mut encoder,
+                &input,
+                [0.0, 0.0, 1.0, 1.0],
+                Patch {
+                    fill: &fill,
+                    detail: Some(&detail),
+                    destination: [1.0, 0.0, 2.0, 2.0],
+                    noise: [0.0; 4],
+                    seed: 0,
+                    grain: PatchGrain::default(),
+                },
+            )
+            .unwrap();
+        let transform = [-1.0, 0.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let warped = gpu
+            .source
+            .warp(
+                &gpu,
+                &mut encoder,
+                Some(input),
+                [4, 2],
+                Some(transform),
+                false,
+            )
+            .unwrap();
+        let rgb = gpu
+            .read_rgb_texture(encoder, &warped, [0, 0, 4, 2])
+            .unwrap();
+        let expected = [100, 120, 140, 144, 64, 40, 20, 30, 40, 0, 0, 0];
+        for row in rgb.chunks_exact(expected.len()) {
+            assert!(
+                row.iter()
+                    .zip(expected)
+                    .all(|(&got, want)| got.abs_diff(want) <= 1),
+                "{row:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn retouch_grain_and_legacy_noise_match_across_tiles() {
+    pollster::block_on(async {
+        use crate::source::{Patch, PatchGrain};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL,
+            ..Default::default()
+        });
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let gpu = Gpu::new(&adapter).await.unwrap();
+        let fill = gpu
+            .upload_texture([1, 1], 4, &[150, 150, 150, 255])
+            .unwrap();
+        let mut grain = PatchGrain {
+            unit: 1.25,
+            tone_mean: 128.0,
+            tone_slope: 0.01,
+            amplitudes: [[4.0, 6.0, 8.0, 0.0]; 4],
+            mix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.3, 0.95, 0.0, 0.0],
+                [0.1, 0.0, 0.99, 0.0],
+            ],
+            normalization: [1.0, 2.5, 2.5, 2.5],
+        };
+        for noise in [[0.0; 4], [3.0, 10.0, 12.0, 6.0]] {
+            let render = |left: u32, width: u32| {
+                let height = 13;
+                let data = [25u8, 25, 25, 255].repeat((width * height) as usize);
+                let source = gpu
+                    .upload_texture([width, height], width * 4, &data)
+                    .unwrap();
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                gpu.source
+                    .composite(
+                        &gpu,
+                        &mut encoder,
+                        &source,
+                        [left as f32, 42.0, 1.0, 1.0],
+                        Patch {
+                            fill: &fill,
+                            detail: None,
+                            destination: [-(left as f32), 0.0, 37.0 - left as f32, height as f32],
+                            noise,
+                            seed: 0x87654321,
+                            grain,
+                        },
+                    )
+                    .unwrap();
+                gpu.read_rgb_texture(encoder, &source, [0, 0, width, height])
+                    .unwrap()
+            };
+            let full = render(0, 37);
+            let first = render(0, 15);
+            let second = render(15, 22);
+            assert!(full.iter().any(|&v| v < 145));
+            assert!(full.iter().any(|&v| v > 155));
+            for (row, (left, right)) in full
+                .chunks_exact(111)
+                .zip(first.chunks_exact(45).zip(second.chunks_exact(66)))
+            {
+                assert!(row
+                    .iter()
+                    .zip(left.iter().chain(right))
+                    .all(|(a, b)| a.abs_diff(*b) <= 1));
+            }
+            grain = PatchGrain::default();
+        }
+    });
+}
+
+#[test]
+fn white_balance_uses_linear_light() {
+    use crate::source::white_balance;
+    let sampled = white_balance(&[96, 96, 96, 160, 160, 160]).unwrap();
+    assert!((sampled[0] * 255.0 - 132.9).abs() < 0.3, "{sampled:?}");
+    assert_eq!(&sampled[3..], &[1.0; 3]);
+    let warmed = white_balance(&[180, 100, 60]).unwrap();
+    assert!(warmed[3] < 1.0 && warmed[4] > 1.0 && warmed[5] > warmed[4]);
+    assert!(white_balance(&[0, 0, 0]).is_err());
+}
+
+#[test]
+fn baked_grain_residual_matches_two_independent_renders() {
+    pollster::block_on(async {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL,
+            ..Default::default()
+        });
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let gpu = Gpu::new(&adapter).await.unwrap();
+        let pixels = [120, 110, 95, 255].repeat(128 * 64);
+        let upload = || gpu.upload([128, 64], [128, 32], 128 * 4, &pixels).unwrap();
+        let region = [12, 12, 80, 32];
+        let frame = [1024, 720];
+        let mut edit = Edit::default();
+        edit.film.negative_stock = 2;
+        let grainy = gpu
+            .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
+            .unwrap();
+        let encoded = gpu
+            .read_grain_residual(&mut upload(), &edit, frame, SEED, region)
+            .unwrap();
+        edit.film.grain = 0.0;
+        let clean = gpu
+            .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
+            .unwrap();
+
+        assert!(encoded.iter().any(|&v| v != 128));
+        for ((&with, &without), &residual) in grainy.iter().zip(&clean).zip(&encoded) {
+            let expected = (i16::from(with) - i16::from(without) + 128).clamp(0, 255) as u8;
+            assert_eq!(residual, expected);
+        }
+    });
+}

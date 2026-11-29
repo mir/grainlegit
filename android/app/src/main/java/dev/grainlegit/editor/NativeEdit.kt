@@ -19,8 +19,6 @@ internal class NativeEdit private constructor(internal val packed: FloatArray) {
         }
     }
 
-    fun withoutGrain() = NativeEdit(packed.copyOf().apply { this[0] = 0f })
-
     companion object {
         fun from(edit: Edit, stockIndex: Int): NativeEdit = with(edit) {
             val printing = medium != 0

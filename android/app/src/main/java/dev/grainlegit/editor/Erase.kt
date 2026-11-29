@@ -61,6 +61,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -81,10 +83,12 @@ internal class EraseEngine private constructor(context: Context) {
         Executors.newSingleThreadExecutor { Thread(it, "Grainlegit OSOR") }.asCoroutineDispatcher()
     /** Kept loaded while Erase is open: reopening its graphs costs about 4 s per removal. */
     private var osor: Osor? = null
+    private val osorLock = Mutex()
     private val application = context
     val selectionAvailable = Sam31.unavailableReason(context) == null
     private val segmenter by lazy { Sam31.open(application) }
     private var imageKey: Any? = null
+    private val selectionLock = Mutex()
     private val miGan by lazy { MiGan(application) }
 
     suspend fun warmSelection() {
@@ -97,20 +101,24 @@ internal class EraseEngine private constructor(context: Context) {
 
     /** Load OSOR's graphs ahead of the first removal. Runs on the OSOR thread. */
     suspend fun warmOsor(directory: File) = withContext(osorWorker) {
-        val model = osorFor(directory)
-        model.checkActive = { coroutineContext.ensureActive() }
-        try {
-            model.preload()
-        } finally {
-            model.checkActive = {}
+        osorLock.withLock {
+            val model = osorFor(directory)
+            model.checkActive = { coroutineContext.ensureActive() }
+            try {
+                model.preload()
+            } finally {
+                model.checkActive = {}
+            }
         }
     }
 
     /** Free OSOR's graphs (about 4.3 GiB) when Erase closes or the system is short of memory. */
     fun releaseOsor() {
         CoroutineScope(osorWorker).launch {
-            osor?.close()
-            osor = null
+            osorLock.withLock {
+                osor?.close()
+                osor = null
+            }
         }
     }
 
@@ -120,25 +128,20 @@ internal class EraseEngine private constructor(context: Context) {
             Osor(application, directory).also { osor = it }
         }
 
-    suspend fun prepareSelection(key: Any, image: () -> Bitmap) {
-        withContext(selectionWorker) { prepareImage(key, image) }
+    suspend fun prepareSelection(key: Any, image: suspend () -> IntArray) {
+        withContext(selectionWorker) { selectionLock.withLock { prepareImage(key, image) } }
     }
 
-    suspend fun select(key: Any, prompt: Prompt, image: () -> Bitmap): Segmentation = withContext(selectionWorker) {
-        prepareImage(key, image).segment(listOf(prompt))
+    suspend fun select(key: Any, prompt: Prompt, image: suspend () -> IntArray): Segmentation = withContext(selectionWorker) {
+        selectionLock.withLock { prepareImage(key, image).segment(listOf(prompt)) }
     }
 
-    private fun prepareImage(key: Any, image: () -> Bitmap): Sam31 {
+    private suspend fun prepareImage(key: Any, image: suspend () -> IntArray): Sam31 {
         val model = segmenter
         if (imageKey !== key) {
-            val bitmap = image()
-            try {
-                imageKey = null
-                model.setImage(bitmap)
-                imageKey = key
-            } finally {
-                bitmap.recycle()
-            }
+            imageKey = null
+            model.setImage(image())
+            imageKey = key
         }
         return model
     }
@@ -148,12 +151,13 @@ internal class EraseEngine private constructor(context: Context) {
         remover: Remover, selection: RemovalMask, existing: List<Retouch>, osorDirectory: File?,
         instant: (RemovalCandidate) -> Unit,
     ): RemovalCandidate? = withContext(removalWorker) {
-        remover.prepare(selection, existing).use { prepared ->
-            val quick = prepared.inpaint(miGan)
-            withContext(Dispatchers.Main.immediate) { instant(quick) }
-            ensureActive()
-            if (osorDirectory != null) {
-                withContext(osorWorker) {
+        val prepared = remover.prepare(selection, existing)
+        val quick = prepared.inpaint(miGan)
+        withContext(Dispatchers.Main.immediate) { instant(quick) }
+        ensureActive()
+        if (osorDirectory != null) {
+            withContext(osorWorker) {
+                osorLock.withLock {
                     val model = osorFor(osorDirectory)
                     model.checkActive = { coroutineContext.ensureActive() }
                     try {
@@ -162,8 +166,8 @@ internal class EraseEngine private constructor(context: Context) {
                         model.checkActive = {}
                     }
                 }
-            } else null
-        }
+            }
+        } else null
     }
 
     companion object {

@@ -5,7 +5,6 @@ import ai.onnxruntime.OnnxTensorLike
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
-import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -31,18 +30,12 @@ internal class Sam31 private constructor(
 ) : AutoCloseable {
     private var features: OrtSession.Result? = null
 
-    fun setImage(bitmap: Bitmap) {
+    fun setImage(pixels: IntArray) {
+        val area = INPUT * INPUT
+        require(pixels.size == area)
         features?.close()
         features = null
         val start = SystemClock.elapsedRealtimeNanos()
-        val scaled = Bitmap.createScaledBitmap(bitmap, INPUT, INPUT, true)
-        val area = INPUT * INPUT
-        val pixels = IntArray(area)
-        try {
-            scaled.getPixels(pixels, 0, INPUT, 0, 0, INPUT, INPUT)
-        } finally {
-            if (scaled !== bitmap) scaled.recycle()
-        }
         val planar = ByteBuffer.allocateDirect(3 * area * Float.SIZE_BYTES)
             .order(ByteOrder.nativeOrder()).asFloatBuffer()
         for (shift in intArrayOf(16, 8, 0)) {

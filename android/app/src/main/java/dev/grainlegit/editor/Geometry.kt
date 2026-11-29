@@ -1,10 +1,6 @@
 package dev.grainlegit.editor
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import androidx.compose.ui.geometry.Offset
@@ -130,8 +126,6 @@ internal class GeometryLayout(val sourceSize: IntSize, geometry: Geometry) {
 
     fun outputToSource() = Matrix(inverse)
 
-    fun sourceToOutput() = Matrix(transform)
-
     private fun contains(x: Float, y: Float, width: Float, height: Float): Boolean {
         val points = floatArrayOf(
             x - width / 2, y - height / 2, x + width / 2, y - height / 2,
@@ -154,20 +148,7 @@ internal class GeometryLayout(val sourceSize: IntSize, geometry: Geometry) {
         return region.takeIf { it.intersect(0, 0, sourceSize.width, sourceSize.height) }
     }
 
-    fun render(bitmap: Bitmap?, bitmapRegion: Rect, outputRegion: Rect, size: IntSize): Bitmap {
-        val result = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(result)
-        canvas.drawColor(Color.BLACK)
-        if (bitmap != null) {
-            val drawing = Matrix(transform)
-            drawing.preTranslate(bitmapRegion.left.toFloat(), bitmapRegion.top.toFloat())
-            drawing.preScale(bitmapRegion.width().toFloat() / bitmap.width, bitmapRegion.height().toFloat() / bitmap.height)
-            drawing.postTranslate(-outputRegion.left.toFloat(), -outputRegion.top.toFloat())
-            drawing.postScale(size.width.toFloat() / outputRegion.width(), size.height.toFloat() / outputRegion.height())
-            canvas.drawBitmap(bitmap, drawing, Paint(Paint.FILTER_BITMAP_FLAG))
-        }
-        return result
-    }
+
 }
 
 internal fun IntSize.bounds(): Rect = Rect(0, 0, width, height)

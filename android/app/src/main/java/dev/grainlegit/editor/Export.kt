@@ -3,7 +3,6 @@ package dev.grainlegit.editor
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Environment
 import android.provider.MediaStore
@@ -15,17 +14,14 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
-internal fun Photo.renderOutput(
+internal fun Photo.outputTile(
     resolver: ContentResolver, layout: GeometryLayout, output: Rect, retouches: List<Retouch>,
     reader: PhotoRegions? = null,
-): Bitmap {
+): SourceTile {
     val region = layout.sourceRegion(output)
-    val source = region?.let { applyRetouches(reader?.decode(it) ?: decodeDetail(resolver, it), it, retouches) }
-    try {
-        return layout.render(source, region ?: Rect(), output, IntSize(output.width(), output.height()))
-    } finally {
-        source?.recycle()
-    }
+    val source = region?.let { reader?.decode(it) ?: decodeDetail(resolver, it) }
+    return SourceTile.build(source, region ?: Rect(), output, IntSize(output.width(), output.height()),
+        ownsBitmap = true, retouches = retouches, outputToSource = layout.outputToSource())
 }
 
 internal suspend fun savePhoto(
@@ -59,8 +55,8 @@ internal suspend fun savePhoto(
                             ensureActive()
                             val inside = Rect(x, y, (x + 1024).coerceAtMost(size.width), bottom)
                             val outer = inside.copyExpanded(size, padding)
-                            val bitmap = photo.renderOutput(resolver, layout, outer, retouches, reader)
-                            val rgb = renderer.exportTile(bitmap, outer, inside, size, seed, edit)
+                            val tile = photo.outputTile(resolver, layout, outer, retouches, reader)
+                            val rgb = renderer.exportTile(tile, outer, inside, size, seed, edit)
                             val rowBytes = inside.width() * 3
                             for (row in 0 until inside.height()) {
                                 rgb.copyInto(stripe, (row * size.width + x) * 3, row * rowBytes, (row + 1) * rowBytes)

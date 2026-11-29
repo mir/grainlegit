@@ -1,7 +1,11 @@
+use crate::detail;
 use crate::edit::{AndroidEdit, Edit};
 use crate::gpu::Gpu;
 use crate::preview::{Frame, Photo, Presenter};
-use jni::objects::{JClass, JFloatArray, JObject, JString};
+use crate::source::{self, Patch, PatchGrain};
+use jni::objects::{
+    JBooleanArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString,
+};
 use jni::sys::{jboolean, jfloat, jint, jlong, jobject, jstring};
 use jni::JNIEnv;
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
@@ -145,6 +149,7 @@ struct Engine {
     gpu: Gpu,
     photo: Option<Photo>,
     export_lens: Option<crate::lens::LensLight>,
+    stock_source: Option<(jlong, wgpu::Texture)>,
 }
 
 impl Engine {
@@ -209,6 +214,7 @@ impl Engine {
             gpu,
             photo: None,
             export_lens: None,
+            stock_source: None,
         })
     }
 
@@ -268,30 +274,31 @@ impl Engine {
     }
 }
 
-struct LockedBitmap {
+struct LockedBitmap<'bitmap, 'local> {
     env: *mut jni::sys::JNIEnv,
-    bitmap: jobject,
+    bitmap: &'bitmap JObject<'local>,
     pixels: NonNull<c_void>,
     info: BitmapInfo,
 }
 
-impl LockedBitmap {
-    fn new(env: &JNIEnv, bitmap: &JObject) -> Result<Self, String> {
+impl<'bitmap, 'local> LockedBitmap<'bitmap, 'local> {
+    fn new(env: &JNIEnv, bitmap: &'bitmap JObject<'local>) -> Result<Self, String> {
         let env = env.get_raw();
-        let bitmap = bitmap.as_raw();
         let mut info = BitmapInfo::default();
-        if unsafe { AndroidBitmap_getInfo(env, bitmap, &mut info) } != 0 || info.format != 1 {
+        if unsafe { AndroidBitmap_getInfo(env, bitmap.as_raw(), &mut info) } != 0
+            || info.format != 1
+        {
             return Err("Expected a software RGBA_8888 bitmap".into());
         }
         let mut pointer = std::ptr::null_mut();
-        let status = unsafe { AndroidBitmap_lockPixels(env, bitmap, &mut pointer) };
+        let status = unsafe { AndroidBitmap_lockPixels(env, bitmap.as_raw(), &mut pointer) };
         if status != 0 {
             return Err(format!(
                 "Android could not lock the bitmap pixels ({status})"
             ));
         }
         let Some(pixels) = NonNull::new(pointer) else {
-            unsafe { AndroidBitmap_unlockPixels(env, bitmap) };
+            unsafe { AndroidBitmap_unlockPixels(env, bitmap.as_raw()) };
             return Err("Android returned empty bitmap pixels".into());
         };
         Ok(Self {
@@ -302,7 +309,7 @@ impl LockedBitmap {
         })
     }
 
-    fn upload(&self, gpu: &Gpu, origin: [u32; 2]) -> Result<crate::gpu::Image, String> {
+    fn upload(&self, gpu: &Gpu) -> Result<wgpu::Texture, String> {
         let BitmapInfo {
             width,
             height,
@@ -313,14 +320,178 @@ impl LockedBitmap {
             .map_err(|_| "Bitmap is too large")?;
         // Pixel memory is valid until this guard unlocks the JNI bitmap.
         let rgba = unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), size) };
-        gpu.upload([width, height], origin, stride, rgba)
+        gpu.upload_texture([width, height], stride, rgba)
     }
 }
 
-impl Drop for LockedBitmap {
+impl Drop for LockedBitmap<'_, '_> {
     fn drop(&mut self) {
-        unsafe { AndroidBitmap_unlockPixels(self.env, self.bitmap) };
+        unsafe { AndroidBitmap_unlockPixels(self.env, self.bitmap.as_raw()) };
     }
+}
+
+fn prepare_source(env: &JNIEnv, gpu: &Gpu, tile: &JObject) -> Result<wgpu::Texture, String> {
+    // Local references are confined to this JNI call. Release each layer as soon as its upload
+    // has copied the bitmap, so a photo with many edits cannot fill the local reference table.
+    let mut env = unsafe { env.unsafe_clone() };
+    let spec = JFloatArray::from(object_field(&mut env, tile, "spec", "[F")?);
+    let [width, height, ox, oy, dx, dy, clamp_edges, a, b, c, d, e, f, g, h, i] =
+        float_array(&env, &spec)?;
+    let size = [width as u32, height as u32];
+    gpu.image_extent(size)?;
+    let grid = [ox, oy, dx, dy];
+    if dx <= 0.0 || dy <= 0.0 {
+        return Err("Invalid source sampling scale".into());
+    }
+    let transform = [a, b, c, d, e, f, g, h, i];
+    let bitmap = object_field(&mut env, tile, "bitmap", "Landroid/graphics/Bitmap;")?;
+    let input = if bitmap.is_null() {
+        None
+    } else {
+        Some(LockedBitmap::new(&env, &bitmap)?.upload(gpu)?)
+    };
+    let layers = JObjectArray::from(object_field(
+        &mut env,
+        tile,
+        "layers",
+        "[Landroid/graphics/Bitmap;",
+    )?);
+    let keys = JObjectArray::from(object_field(
+        &mut env,
+        tile,
+        "layerKeys",
+        "[Ljava/lang/String;",
+    )?);
+    let settings = JFloatArray::from(object_field(&mut env, tile, "patchSettings", "[F")?);
+    let count = env
+        .get_array_length(&layers)
+        .map_err(|error| error.to_string())?;
+    const PATCH_FLOATS: usize = 31;
+    if count % 2 != 0
+        || env.get_array_length(&keys).map_err(|e| e.to_string())? != count
+        || env
+            .get_array_length(&settings)
+            .map_err(|error| error.to_string())?
+            != count / 2 * PATCH_FLOATS as i32
+    {
+        return Err("Invalid retouch layers".into());
+    }
+
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    if let Some(base) = &input {
+        for index in (0..count).step_by(2) {
+            let fill = patch_layer(&mut env, gpu, &layers, &keys, index)?
+                .ok_or("Missing retouch layer")?;
+            let detail = patch_layer(&mut env, gpu, &layers, &keys, index + 1)?;
+            let mut words = [0.0; PATCH_FLOATS];
+            env.get_float_array_region(&settings, index / 2 * PATCH_FLOATS as i32, &mut words)
+                .map_err(|error| error.to_string())?;
+            if !words.iter().all(|v| v.is_finite()) {
+                return Err("Invalid retouch settings".into());
+            }
+            let [left, top, right, bottom, seed_low, seed_high, shadows, midtones, highlights, chroma, unit, tone_mean, tone_slope, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, r, gr, gg, br, bg, bb] =
+                words;
+            gpu.source.composite(
+                gpu,
+                &mut encoder,
+                base,
+                grid,
+                Patch {
+                    fill: &fill,
+                    detail: detail.as_ref(),
+                    destination: [left, top, right, bottom],
+                    seed: seed_low as u32 | ((seed_high as u32) << 16),
+                    noise: [shadows, midtones, highlights, chroma],
+                    grain: PatchGrain {
+                        unit,
+                        tone_mean,
+                        tone_slope,
+                        amplitudes: [
+                            [a0, a1, a2, 0.0],
+                            [a3, a4, a5, 0.0],
+                            [a6, a7, a8, 0.0],
+                            [a9, a10, a11, 0.0],
+                        ],
+                        mix: [[r, 0.0, 0.0, 0.0], [gr, gg, 0.0, 0.0], [br, bg, bb, 0.0]],
+                        normalization: if unit > 0.0 {
+                            detail::normalization()
+                        } else {
+                            [1.0; 4]
+                        },
+                    },
+                },
+            )?;
+        }
+    }
+    let texture = gpu.source.warp(
+        gpu,
+        &mut encoder,
+        input,
+        size,
+        Some(transform),
+        clamp_edges != 0.0,
+    )?;
+    gpu.queue.submit([encoder.finish()]);
+    Ok(texture)
+}
+
+fn patch_layer(
+    env: &mut JNIEnv,
+    gpu: &Gpu,
+    layers: &JObjectArray,
+    keys: &JObjectArray,
+    index: jint,
+) -> Result<Option<wgpu::Texture>, String> {
+    let key = env
+        .get_object_array_element(keys, index)
+        .map_err(|e| e.to_string())?;
+    if key.is_null() {
+        return Ok(None);
+    }
+    let key = env.auto_local(JString::from(key));
+    let name = env.get_string(&key).map_err(|e| e.to_string())?.into();
+    gpu.retouch_layer(name, || {
+        let bitmap = env
+            .get_object_array_element(layers, index)
+            .map_err(|e| e.to_string())?;
+        let bitmap = env.auto_local(bitmap);
+        let pixels = LockedBitmap::new(env, &bitmap)?;
+        pixels.upload(gpu)
+    })
+    .map(Some)
+}
+
+fn object_field<'local>(
+    env: &mut JNIEnv<'local>,
+    object: &JObject,
+    name: &str,
+    signature: &str,
+) -> Result<JObject<'local>, String> {
+    env.get_field(object, name, signature)
+        .and_then(|field| field.l())
+        .map_err(|error| error.to_string())
+}
+
+fn float_array<const N: usize>(env: &JNIEnv, array: &JFloatArray) -> Result<[f32; N], String> {
+    let length = env
+        .get_array_length(array)
+        .map_err(|error| error.to_string())?;
+    if length as usize != N {
+        return Err("Unexpected renderer settings size".into());
+    }
+    let mut values = [0.0; N];
+    env.get_float_array_region(array, 0, &mut values)
+        .map_err(|error| error.to_string())?;
+    if !values.iter().all(|value| value.is_finite()) {
+        return Err("Non-finite renderer settings".into());
+    }
+    Ok(values)
+}
+
+fn read_source(gpu: &Gpu, env: &JNIEnv, tile: &JObject) -> Result<Vec<u8>, String> {
+    let source = prepare_source(env, gpu, tile)?;
+    let encoder = gpu.device.create_command_encoder(&Default::default());
+    gpu.read_rgb_texture(encoder, &source, [0, 0, source.width(), source.height()])
 }
 
 fn call<T: Default>(mut env: JNIEnv, body: impl FnOnce(&JNIEnv) -> Result<T, String>) -> T {
@@ -358,6 +529,12 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_mount(
     surface: JObject,
 ) -> jlong {
     call(env, |env| {
+        if surface.is_null() {
+            return with_engine(handle, |engine| {
+                engine.surface = None;
+                Ok(handle)
+            });
+        }
         if handle == 0 {
             return Ok(Box::into_raw(Box::new(Engine::new(env, &surface)?)) as jlong);
         }
@@ -392,35 +569,28 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_resize(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_unmount(
-    env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-) {
-    call(env, |_| {
-        with_engine(handle, |engine| {
-            engine.surface = None;
-            Ok(())
-        })
-    });
-}
-
-#[no_mangle]
 pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_setSource(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    bitmap: JObject,
+    tile: JObject,
     width: jint,
     height: jint,
     seed: jlong,
 ) {
     call(env, |env| {
         with_engine(handle, |engine| {
+            if tile.is_null() {
+                engine.photo = None;
+                engine.stock_source = None;
+                return Ok(());
+            }
             if width <= 0 || height <= 0 {
                 return Err("Invalid source dimensions".into());
             }
-            let fit = LockedBitmap::new(env, &bitmap)?.upload(&engine.gpu, [0, 0])?;
+            let fit = engine
+                .gpu
+                .image(prepare_source(env, &engine.gpu, &tile)?, [0, 0]);
             engine.photo = Some(Photo {
                 size: [width as u32, height as u32],
                 seed: seed as u64,
@@ -438,22 +608,22 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_setDetail(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    bitmap: JObject,
+    tile: JObject,
     x: jint,
     y: jint,
 ) {
     call(env, |env| {
         with_engine(handle, |engine| {
             if let Some(photo) = engine.photo.as_mut() {
-                let bitmap = LockedBitmap::new(env, &bitmap)?;
+                let source = prepare_source(env, &engine.gpu, &tile)?;
                 if x < 0
                     || y < 0
-                    || x as u32 + bitmap.info.width > photo.size[0]
-                    || y as u32 + bitmap.info.height > photo.size[1]
+                    || x as u32 + source.width() > photo.size[0]
+                    || y as u32 + source.height() > photo.size[1]
                 {
                     return Err("Preview crop is outside the photo".into());
                 }
-                photo.detail = Some(bitmap.upload(&engine.gpu, [x as u32, y as u32])?);
+                photo.detail = Some(engine.gpu.image(source, [x as u32, y as u32]));
             }
             Ok(())
         })
@@ -521,31 +691,8 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_close(
     });
 }
 
-#[no_mangle]
-pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_clear(
-    env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-) {
-    call(env, |_| {
-        with_engine(handle, |engine| {
-            engine.photo = None;
-            Ok(())
-        })
-    });
-}
-
 fn parse_edit(env: &JNIEnv, edit: &JFloatArray) -> Result<Edit, String> {
-    let length = env
-        .get_array_length(edit)
-        .map_err(|error| error.to_string())?;
-    if length as usize != AndroidEdit::FLOATS {
-        return Err("Unexpected edit settings size".into());
-    }
-    let mut values = [0.0; AndroidEdit::FLOATS];
-    env.get_float_array_region(edit, 0, &mut values)
-        .map_err(|error| error.to_string())?;
-    AndroidEdit::decode(&values)
+    AndroidEdit::decode(&float_array(env, edit)?)
 }
 
 #[no_mangle]
@@ -601,7 +748,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_stockPreview(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    bitmap: JObject,
+    tile: JObject,
     seed: jlong,
     edit: JFloatArray,
 ) -> jni::sys::jbyteArray {
@@ -617,7 +764,20 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_stockPreview(
         }
         let pixels = with_engine(handle, |engine| {
             let gpu = &engine.gpu;
-            let mut image = LockedBitmap::new(env, &bitmap)?.upload(gpu, [0, 0])?;
+            let mut fields = unsafe { env.unsafe_clone() };
+            let token = fields
+                .get_field(&tile, "token", "J")
+                .and_then(|field| field.j())
+                .map_err(|e| e.to_string())?;
+            let source = match &engine.stock_source {
+                Some((previous, prepared)) if *previous == token => prepared.clone(),
+                _ => {
+                    let prepared = prepare_source(env, gpu, &tile)?;
+                    engine.stock_source = Some((token, prepared.clone()));
+                    prepared
+                }
+            };
+            let mut image = gpu.image(source, [0, 0]);
             let size = [image.extent.width, image.extent.height];
             let light = edit.lens.effects().needs_light().then(|| {
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -645,15 +805,20 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_prepareExportLe
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    bitmap: JObject,
+    tile: JObject,
     edit: JFloatArray,
 ) {
     call(env, |env| {
-        let edit = parse_edit(env, &edit)?;
         with_engine(handle, |engine| {
             engine.export_lens = None;
+            if tile.is_null() {
+                return Ok(());
+            }
+            let edit = parse_edit(env, &edit)?;
             if edit.lens.effects().needs_light() {
-                let source = LockedBitmap::new(env, &bitmap)?.upload(&engine.gpu, [0, 0])?;
+                let source = engine
+                    .gpu
+                    .image(prepare_source(env, &engine.gpu, &tile)?, [0, 0]);
                 let mut encoder = engine
                     .gpu
                     .device
@@ -671,25 +836,11 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_prepareExportLe
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_clearExportLens(
-    env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-) {
-    call(env, |_| {
-        with_engine(handle, |engine| {
-            engine.export_lens = None;
-            Ok(())
-        })
-    });
-}
-
-#[no_mangle]
 pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_exportTile(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    bitmap: JObject,
+    tile: JObject,
     x: jint,
     y: jint,
     left: jint,
@@ -700,24 +851,187 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_exportTile(
     frame_height: jint,
     seed: jlong,
     edit: JFloatArray,
+    grain_residual: jboolean,
 ) -> jni::sys::jbyteArray {
     call(env, |env| {
         let edit = parse_edit(env, &edit)?;
         let pixels = with_engine(handle, |engine| {
-            let mut image =
-                LockedBitmap::new(env, &bitmap)?.upload(&engine.gpu, [x as u32, y as u32])?;
-            engine.gpu.read_rgb(
-                &mut image,
-                &edit,
-                [frame_width as u32, frame_height as u32],
-                seed as u64,
-                [left as u32, top as u32, width as u32, height as u32],
-                engine.export_lens.as_ref(),
-            )
+            let mut image = engine.gpu.image(
+                prepare_source(env, &engine.gpu, &tile)?,
+                [x as u32, y as u32],
+            );
+            let frame = [frame_width as u32, frame_height as u32];
+            let region = [left as u32, top as u32, width as u32, height as u32];
+            if grain_residual != 0 {
+                engine
+                    .gpu
+                    .read_grain_residual(&mut image, &edit, frame, seed as u64, region)
+            } else {
+                engine.gpu.read_rgb(
+                    &mut image,
+                    &edit,
+                    frame,
+                    seed as u64,
+                    region,
+                    engine.export_lens.as_ref(),
+                )
+            }
         })?;
         env.byte_array_from_slice(&pixels)
             .map(|result| result.into_raw())
             .map_err(|error| error.to_string())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_readSource(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    tile: JObject,
+    target: JByteBuffer,
+) -> jni::sys::jintArray {
+    call(env, |env| {
+        let rgb = with_engine(handle, |engine| read_source(&engine.gpu, env, &tile))?;
+        if target.is_null() {
+            let argb: Vec<_> = rgb.chunks_exact(3).map(argb_pixel).collect();
+            Ok(int_array(env, &argb)?.into_raw())
+        } else {
+            let bytes = env
+                .get_direct_buffer_capacity(&target)
+                .map_err(|e| e.to_string())?;
+            if bytes != rgb.len() / 3 * 4 {
+                return Err("Invalid source transfer buffer size".into());
+            }
+            let pointer = env
+                .get_direct_buffer_address(&target)
+                .map_err(|e| e.to_string())?;
+            // Kotlin owns this direct buffer. The renderer worker is its only writer.
+            let output = unsafe { std::slice::from_raw_parts_mut(pointer, bytes) };
+            for (pixel, destination) in rgb.chunks_exact(3).zip(output.chunks_exact_mut(4)) {
+                destination.copy_from_slice(&argb_pixel(pixel).to_ne_bytes());
+            }
+            Ok(std::ptr::null_mut())
+        }
+    })
+}
+
+fn argb_pixel(pixel: &[u8]) -> i32 {
+    i32::from_be_bytes([255, pixel[0], pixel[1], pixel[2]])
+}
+
+fn int_array<'local>(env: &JNIEnv<'local>, values: &[i32]) -> Result<JIntArray<'local>, String> {
+    let array = env
+        .new_int_array(values.len() as jint)
+        .map_err(|e| e.to_string())?;
+    env.set_int_array_region(&array, 0, values)
+        .map_err(|e| e.to_string())?;
+    Ok(array)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_refine(
+    env: JNIEnv,
+    _class: JClass,
+    context: JByteBuffer,
+    fill: JIntArray,
+    hole: JBooleanArray,
+    alpha: JFloatArray,
+    bounds: JIntArray,
+    n: jint,
+    unit: jfloat,
+    seed: jint,
+) -> jobject {
+    call(env, |env| {
+        let side = 512usize * usize::try_from(n).unwrap_or_default().min(6);
+        let expected = 512 * 512;
+        if !(1..=6).contains(&n)
+            || env
+                .get_direct_buffer_capacity(&context)
+                .map_err(|e| e.to_string())?
+                != side * side * 4
+            || env.get_array_length(&fill).map_err(|e| e.to_string())? != expected
+            || env.get_array_length(&hole).map_err(|e| e.to_string())? != expected
+            || env.get_array_length(&alpha).map_err(|e| e.to_string())? != expected
+            || env.get_array_length(&bounds).map_err(|e| e.to_string())? != 4
+        {
+            return Err("Invalid retouch refinement inputs".into());
+        }
+        let pointer = env
+            .get_direct_buffer_address(&context)
+            .map_err(|e| e.to_string())?
+            .cast::<i32>();
+        if !pointer.is_aligned() {
+            return Err("Unaligned retouch refinement buffer".into());
+        }
+        // The queue has finished reading the GPU before handing the buffer to the refinement worker.
+        let context = unsafe { std::slice::from_raw_parts(pointer, side * side) };
+        let mut rgb = vec![0; expected as usize];
+        let mut mask = vec![0; expected as usize];
+        let mut coverage = vec![0.0; expected as usize];
+        let mut patch = [0; 4];
+        env.get_int_array_region(&fill, 0, &mut rgb)
+            .map_err(|e| e.to_string())?;
+        env.get_boolean_array_region(&hole, 0, &mut mask)
+            .map_err(|e| e.to_string())?;
+        env.get_float_array_region(&alpha, 0, &mut coverage)
+            .map_err(|e| e.to_string())?;
+        env.get_int_array_region(&bounds, 0, &mut patch)
+            .map_err(|e| e.to_string())?;
+        let result = detail::refine(
+            context,
+            &rgb,
+            &mask,
+            &coverage,
+            patch.map(|v| v as usize),
+            n as usize,
+            unit,
+            seed,
+        )?;
+        let detail = match result.detail {
+            Some(pixels) => JObject::from(int_array(env, &pixels)?),
+            None => JObject::null(),
+        };
+        let grain = if let Some(parameters) = result.grain {
+            let array = env
+                .new_float_array(parameters.len() as jint)
+                .map_err(|e| e.to_string())?;
+            env.set_float_array_region(&array, 0, &parameters)
+                .map_err(|e| e.to_string())?;
+            JObject::from(array)
+        } else {
+            JObject::null()
+        };
+        use jni::objects::JValue;
+        let mut env = unsafe { env.unsafe_clone() };
+        let result = env
+            .new_object(
+                "dev/grainlegit/editor/NativeRefinement",
+                "([I[F)V",
+                &[JValue::Object(&detail), JValue::Object(&grain)],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(result.into_raw())
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_sampleBalance(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    tile: JObject,
+) -> jni::sys::jfloatArray {
+    call(env, |env| {
+        let result = with_engine(handle, |engine| {
+            source::white_balance(&read_source(&engine.gpu, env, &tile)?)
+        })?;
+        let array = env
+            .new_float_array(result.len() as jint)
+            .map_err(|error| error.to_string())?;
+        env.set_float_array_region(&array, 0, &result)
+            .map_err(|error| error.to_string())?;
+        Ok(array.into_raw())
     })
 }
 

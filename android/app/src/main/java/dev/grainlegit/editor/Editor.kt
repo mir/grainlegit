@@ -7,7 +7,6 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color as PixelColor
 import android.graphics.Rect
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -72,7 +71,6 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -83,40 +81,21 @@ private data class ActivePhoto(
     val selectionImageKey = Any()
 }
 
-/** Run [block] with the Fit-sized source, with [retouches] applied to a temporary copy. */
-private inline fun <T> withRetouches(input: ImportedPhoto, retouches: List<Retouch>, block: (android.graphics.Bitmap) -> T): T {
-    if (retouches.isEmpty()) return block(input.bitmap)
-    val base = applyRetouches(input.bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, true),
-        input.photo.size.bounds(), retouches)
-    try {
-        return block(base)
-    } finally {
-        base.recycle()
-    }
-}
-
-private fun selectionImage(input: ImportedPhoto, shown: ActivePhoto): android.graphics.Bitmap {
-    // The model sees geometry and saved removals without film processing.
-    val output = shown.layout.output
-    val scale = (Sam31.INPUT.toFloat() / max(output.width, output.height)).coerceAtMost(1f)
-    val size = IntSize((output.width * scale).roundToInt().coerceAtLeast(1),
-        (output.height * scale).roundToInt().coerceAtLeast(1))
-    return withRetouches(input, shown.retouches) { base ->
-        shown.layout.render(base, input.photo.size.bounds(), output.bounds(), size)
-    }
-}
-
-private fun fitImage(
+private fun fitTile(
     input: ImportedPhoto, layout: GeometryLayout, retouches: List<Retouch>, longEdge: Int = FIT_LONG_EDGE,
-): android.graphics.Bitmap {
+): SourceTile {
     val output = layout.output
     val scale = (longEdge.toFloat() / max(output.width, output.height)).coerceAtMost(1f)
     val size = IntSize((output.width * scale).roundToInt().coerceAtLeast(1),
         (output.height * scale).roundToInt().coerceAtLeast(1))
-    return withRetouches(input, retouches) { base ->
-        layout.render(base, input.photo.size.bounds(), output.bounds(), size)
-    }
+    return SourceTile.build(input.bitmap, input.photo.size.bounds(), output.bounds(), size,
+        ownsBitmap = false, retouches = retouches, outputToSource = layout.outputToSource())
 }
+
+private fun selectionTile(input: ImportedPhoto, photo: ActivePhoto): SourceTile =
+    SourceTile.build(input.bitmap, input.photo.size.bounds(), photo.layout.output.bounds(),
+        IntSize(Sam31.INPUT, Sam31.INPUT), ownsBitmap = false,
+        retouches = photo.retouches, outputToSource = photo.layout.outputToSource())
 
 private val decodeDispatcher = Dispatchers.IO.limitedParallelism(1)
 
@@ -340,12 +319,12 @@ internal fun Editor() {
     LaunchedEffect(original, sourceGeometry, sourceRetouches) {
         val input = original ?: return@LaunchedEffect
         try {
-            val (layout, bitmap) = withContext(decodeDispatcher) {
+            val (layout, tile) = withContext(decodeDispatcher) {
                 val layout = GeometryLayout(input.photo.size, sourceGeometry)
-                layout to fitImage(input, layout, sourceRetouches)
+                layout to fitTile(input, layout, sourceRetouches)
             }
             val generation = renderer.beginSource(clear = false)
-            renderer.setSource(generation, layout.output, bitmap, seed)
+            renderer.setSource(generation, layout.output, tile, seed)
             current = ActivePhoto(input.photo, layout, sourceGeometry, sourceRetouches, generation)
             photoError = null
         } catch (cancelled: CancellationException) {
@@ -398,7 +377,7 @@ internal fun Editor() {
             shown.layout.output != state.output || shown.photo != input.photo) return@LaunchedEffect
         preparingSelection = true
         try {
-            eraseEngine.prepareSelection(shown.selectionImageKey) { selectionImage(input, shown) }
+            eraseEngine.prepareSelection(shown.selectionImageKey) { renderer.readSource(selectionTile(input, shown)) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -471,8 +450,8 @@ internal fun Editor() {
         delay(55)
         val outer = needed.copyExpanded(active.layout.output, 48)
         try {
-            val bitmap = withContext(decodeDispatcher) { active.photo.renderOutput(resolver, active.layout, outer, active.retouches) }
-            renderer.setDetail(active.generation, detail, bitmap, outer.left, outer.top)
+            val tile = withContext(decodeDispatcher) { active.photo.outputTile(resolver, active.layout, outer, active.retouches) }
+            renderer.setDetail(active.generation, detail, tile, outer.left, outer.top)
             covered = outer
             photoError = null
         } catch (cancelled: CancellationException) {
@@ -528,7 +507,7 @@ internal fun Editor() {
                 val start = System.nanoTime()
                 val prompt = Prompt(pixel.x / output.width, pixel.y / output.height)
                 val found = eraseEngine.select(shown.selectionImageKey, prompt) {
-                    selectionImage(input, shown)
+                    renderer.readSource(selectionTile(input, shown))
                 }
                 if (erase !== state) return@launch
                 Log.i("Grainlegit", "Segmented in ${(System.nanoTime() - start) / 1_000_000} ms " +
@@ -560,9 +539,7 @@ internal fun Editor() {
         state.operation = scope.launch {
             try {
                 val existing = state.draft
-                val remover = Remover(shown.photo, shown.layout, resolver) { bitmap, outer, inner, edge, seed, edit ->
-                    renderer.exportTile(bitmap, outer, inner, IntSize(edge, edge), seed, edit)
-                }
+                val remover = Remover(shown.photo, shown.layout, resolver, renderer)
                 val start = System.nanoTime()
                 val selection = state.snapshot() ?: return@launch
                 var quick: RemovalCandidate? = null
@@ -670,12 +647,16 @@ internal fun Editor() {
         if (!picking || active == null) return@LaunchedEffect
         try {
             val region = Rect(point.x, point.y, point.x + 1, point.y + 1).copyExpanded(active.layout.output, 4)
-            val measured = withContext(decodeDispatcher) {
-                val bitmap = active.photo.renderOutput(resolver, active.layout, region, active.retouches)
-                try { sampleBalance(bitmap, point) } finally { bitmap.recycle() }
+            val tile = withContext(decodeDispatcher) {
+                active.photo.outputTile(resolver, active.layout, region, active.retouches)
             }
+            val measured = renderer.sampleBalance(tile)
             val mode = state.mode as? EditorMode.Balance
-            if (mode?.point == point) dispatch(EditorAction.SetMode(mode.copy(sample = measured)))
+            if (mode?.point == point) {
+                val color = Color(measured[0], measured[1], measured[2])
+                val sample = BalanceSample(point, color, measured.slice(3..5))
+                dispatch(EditorAction.SetMode(mode.copy(sample = sample)))
+            }
             photoError = null
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -699,7 +680,7 @@ internal fun Editor() {
                 val layout = GeometryLayout(photo.photo.size, snapshot.geometry)
                 if (prepareLens) {
                     withContext(decodeDispatcher) {
-                        renderer.prepareExportLens(fitImage(input, layout, snapshot.retouches), exportEdit)
+                        renderer.prepareExportLens(fitTile(input, layout, snapshot.retouches), exportEdit)
                     }
                 }
                 savePhoto(context, renderer, photo.photo, layout, exportSeed, exportEdit, snapshot.retouches,
@@ -798,7 +779,7 @@ internal fun Editor() {
                             val input = original
                             if (input != null && active != null) {
                                 FilmStockSheet(edit, active.generation, renderer, seed, loadSource = {
-                                    withContext(decodeDispatcher) { fitImage(input, active.layout, active.retouches, longEdge = 768) }
+                                    withContext(decodeDispatcher) { fitTile(input, active.layout, active.retouches, longEdge = 768) }
                                 }, dismiss = ::dismissSheet) { stock ->
                                     dispatch(EditorAction.SelectStock(stock.id))
                                 }
@@ -834,27 +815,6 @@ internal fun Editor() {
         val license = remember(osorAssets) { osorAssets.license() }
         OsorLicenseDialog(license, ::downloadOsor) { osorLicenseOpen = false }
     }
-}
-
-private fun sampleBalance(bitmap: android.graphics.Bitmap, point: IntOffset): BalanceSample {
-    val pixels = IntArray(bitmap.width * bitmap.height)
-    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-    fun linear(channel: Int): Double {
-        val v = channel / 255.0
-        return if (v <= 0.04045) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
-    }
-    fun srgb(linear: Double): Float = (if (linear <= 0.0031308) linear * 12.92 else
-        1.055 * linear.pow(1.0 / 2.4) - 0.055).toFloat().coerceIn(0f, 1f)
-    val rgb = DoubleArray(3)
-    for (pixel in pixels) {
-        rgb[0] += linear(PixelColor.red(pixel)) / pixels.size
-        rgb[1] += linear(PixelColor.green(pixel)) / pixels.size
-        rgb[2] += linear(PixelColor.blue(pixel)) / pixels.size
-    }
-    val neutral = rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722
-    require(neutral > 0.003) { "Choose a brighter neutral area" }
-    val gains = rgb.map { (neutral / it.coerceAtLeast(0.001)).toFloat().coerceIn(0.35f, 3f) }
-    return BalanceSample(point, Color(srgb(rgb[0]), srgb(rgb[1]), srgb(rgb[2])), gains)
 }
 
 private data class CropDrag(

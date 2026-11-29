@@ -29,7 +29,7 @@ scripts/android run       # build, install, and launch
 
 The first device target is the Xiaomi 17 Ultra. Enable USB debugging, connect the phone, and accept its debugging prompt. Open a photo and pinch out for a source-pixel crop or pinch in to see the full frame. Hold the compare icon next to **Save copy** to see the original.
 
-The app keeps the original intact and saves recent edits and their seeds locally. Tap **Save copy** to save a JPEG to `Pictures/Grainlegit`. The exporter decodes and renders padded tiles and stages RGB rows in the app cache before encoding. Allow approximately three bytes of temporary disk space per output pixel, plus space for the JPEG. Cancelled exports remove their temporary files and any unpublished MediaStore entry.
+The app keeps the original intact and saves recent edits and their seeds locally. Tap **Save copy** to save a JPEG to `Pictures/Grainlegit`. The Vulkan renderer applies retouch layers and geometry to both the preview and padded export tiles. The exporter stages the final RGB rows in the app cache before encoding. Allow approximately three bytes of temporary disk space per output pixel, plus space for the JPEG. Cancelled exports remove their temporary files and any unpublished MediaStore entry.
 
 ### SAM 3.1 on SM8850
 
@@ -61,7 +61,7 @@ cargo test --locked
 (cd renderer && cargo test --locked)
 ```
 
-The renderer tests run the WGSL pipelines on Metal through `wgpu` with synthetic inputs, and compare them against values from the original Metal reference renderer. Keep private test photos and local renders under `local/` or outside this repository.
+The renderer tests run the WGSL pipelines on Metal through `wgpu` with synthetic inputs, and compare them against values from the original Metal reference renderer. They also cover retouch compositing, geometry, grain continuity across tiles, and reopening exports with baked grain. Keep private test photos and local renders under `local/` or outside this repository.
 
 ## Future ideas
 

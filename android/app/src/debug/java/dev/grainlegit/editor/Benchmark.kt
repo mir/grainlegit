@@ -48,7 +48,14 @@ private fun runModelBenchmark(context: Context) {
     val unavailable = Sam31.unavailableReason(context)
     if (unavailable == null) {
         Sam31.open(context).use { model ->
-            val prep = timed(1) { model.setImage(photo) }.single()
+            val scaled = Bitmap.createScaledBitmap(photo, Sam31.INPUT, Sam31.INPUT, true)
+            val image = IntArray(Sam31.INPUT * Sam31.INPUT)
+            try {
+                scaled.getPixels(image, 0, Sam31.INPUT, 0, 0, Sam31.INPUT, Sam31.INPUT)
+            } finally {
+                if (scaled !== photo) scaled.recycle()
+            }
+            val prep = timed(1) { model.setImage(image) }.single()
             val prompt = listOf(Prompt(0.5f, 0.5f))
             var mask = model.segment(prompt)
             val times = timed(10) { mask = model.segment(prompt) }

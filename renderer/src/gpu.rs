@@ -1,6 +1,7 @@
 use crate::edit::{Adjust, Edit, LensEffects};
 use crate::emulsion::{self, Emulsion, PRINT_SEED_MASK};
 use crate::lens::{LensLight, LensPipeline};
+use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
 use grainlegit::Settings;
 use std::cell::RefCell;
@@ -126,7 +127,11 @@ impl Kernel {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bindings, &[]);
-        pass.dispatch_workgroups(extent.width.div_ceil(8), extent.height.div_ceil(8), 1);
+        pass.dispatch_workgroups(
+            extent.width.div_ceil(8),
+            extent.height.div_ceil(8),
+            extent.depth_or_array_layers,
+        );
     }
 }
 
@@ -223,6 +228,9 @@ pub struct Gpu {
     read_scan: Kernel,
     adjust: Kernel,
     lens: LensPipeline,
+    pub source: SourcePipeline,
+    #[cfg(target_os = "android")]
+    retouch_layers: RefCell<VecDeque<(String, wgpu::Texture)>>,
     scratch: wgpu::Buffer,
     plates: RefCell<VecDeque<(PlateKey, Rc<Plate>)>>,
 }
@@ -242,7 +250,13 @@ impl Gpu {
             }
         }
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits {
+                    max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
             .await
             .map_err(|error| error.to_string())?;
         device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -299,6 +313,7 @@ impl Gpu {
             ],
         );
         let lens = LensPipeline::new(&device);
+        let source = SourcePipeline::new(&device);
         let scratch = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grain band scratch"),
             size: SCRATCH_BYTES,
@@ -318,6 +333,9 @@ impl Gpu {
             read_scan,
             adjust,
             lens,
+            source,
+            #[cfg(target_os = "android")]
+            retouch_layers: RefCell::default(),
             scratch,
             plates: RefCell::new(VecDeque::new()),
         })
@@ -342,39 +360,35 @@ impl Gpu {
         })
     }
 
-    pub fn upload(
-        &self,
-        size: [u32; 2],
-        origin: [u32; 2],
-        bytes_per_row: u32,
-        rgba: &[u8],
-    ) -> Result<Image, String> {
-        let [width, height] = size;
+    pub(crate) fn image_extent(&self, [width, height]: [u32; 2]) -> Result<wgpu::Extent3d, String> {
         let max = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > max || height > max {
             return Err(format!("Unsupported GPU image size {width}×{height}"));
         }
-        if bytes_per_row < width * 4
-            || rgba.len() < (u64::from(bytes_per_row) * u64::from(height)) as usize
-        {
-            return Err("Invalid RGBA row stride or pixel buffer".into());
-        }
-        let extent = wgpu::Extent3d {
+        Ok(wgpu::Extent3d {
             width,
             height,
             depth_or_array_layers: 1,
-        };
+        })
+    }
+
+    pub(crate) fn upload_texture(
+        &self,
+        size: [u32; 2],
+        bytes_per_row: u32,
+        rgba: &[u8],
+    ) -> Result<wgpu::Texture, String> {
+        let extent = self.image_extent(size)?;
+        if bytes_per_row < extent.width * 4
+            || rgba.len() < (u64::from(bytes_per_row) * u64::from(extent.height)) as usize
+        {
+            return Err("Invalid RGBA row stride or pixel buffer".into());
+        }
         let source = self.texture(
             extent,
             COLOR,
-            "source photo",
+            "source pixels",
             Usage::COPY_DST | Usage::COPY_SRC,
-        );
-        let output = self.texture(
-            extent,
-            COLOR,
-            "final scan",
-            Usage::STORAGE_BINDING | Usage::COPY_SRC | Usage::COPY_DST,
         );
         self.queue.write_texture(
             source.as_image_copy(),
@@ -386,7 +400,59 @@ impl Gpu {
             },
             extent,
         );
-        Ok(Image {
+        Ok(source)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn retouch_layer(
+        &self,
+        name: String,
+        upload: impl FnOnce() -> Result<wgpu::Texture, String>,
+    ) -> Result<wgpu::Texture, String> {
+        const LIMIT: u64 = 64 * 1024 * 1024;
+        let bytes =
+            |texture: &wgpu::Texture| u64::from(texture.width()) * u64::from(texture.height()) * 4;
+        let mut layers = self.retouch_layers.borrow_mut();
+        if let Some(index) = layers.iter().position(|(key, _)| *key == name) {
+            let entry = layers.remove(index).expect("cached retouch layer");
+            let texture = entry.1.clone();
+            layers.push_front(entry);
+            return Ok(texture);
+        }
+        let texture = upload()?;
+        let item = bytes(&texture);
+        if item <= LIMIT {
+            let mut total = layers.iter().map(|(_, layer)| bytes(layer)).sum::<u64>() + item;
+            while total > LIMIT {
+                if let Some((_, layer)) = layers.pop_back() {
+                    total -= bytes(&layer);
+                }
+            }
+            layers.push_front((name, texture.clone()));
+        }
+        Ok(texture)
+    }
+
+    #[cfg(test)]
+    pub fn upload(
+        &self,
+        size: [u32; 2],
+        origin: [u32; 2],
+        bytes_per_row: u32,
+        rgba: &[u8],
+    ) -> Result<Image, String> {
+        Ok(self.image(self.upload_texture(size, bytes_per_row, rgba)?, origin))
+    }
+
+    pub(crate) fn image(&self, source: wgpu::Texture, origin: [u32; 2]) -> Image {
+        let extent = source.size();
+        let output = self.texture(
+            extent,
+            COLOR,
+            "final scan",
+            Usage::STORAGE_BINDING | Usage::COPY_SRC | Usage::COPY_DST,
+        );
+        Image {
             extent,
             origin,
             source_view: source.create_view(&Default::default()),
@@ -395,7 +461,7 @@ impl Gpu {
             output,
             rendered: None,
             negative: None,
-        })
+        }
     }
 
     pub fn encode(
@@ -563,22 +629,60 @@ impl Gpu {
         [left, top, width, height]: [u32; 4],
         lens_light: Option<&LensLight>,
     ) -> Result<Vec<u8>, String> {
-        if width == 0
-            || height == 0
-            || left.saturating_add(width) > image.extent.width
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
+        self.read_rgb_texture(encoder, &image.output, [left, top, width, height])
+    }
+
+    pub(crate) fn read_grain_residual(
+        &self,
+        image: &mut Image,
+        edit: &Edit,
+        frame: [u32; 2],
+        seed: u64,
+        [left, top, width, height]: [u32; 4],
+    ) -> Result<Vec<u8>, String> {
+        if left.saturating_add(width) > image.extent.width
             || top.saturating_add(height) > image.extent.height
         {
-            return Err("Invalid export tile".into());
+            return Err("Invalid baked grain crop".into());
+        }
+        let mut clean = self.image(image.source.clone(), image.origin);
+        let mut without_grain = *edit;
+        without_grain.film.grain = 0.0;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder, image, edit, frame, seed, None)?;
+        self.encode(&mut encoder, &mut clean, &without_grain, frame, seed, None)?;
+        let residual = self.source.grain_residual(
+            self,
+            &mut encoder,
+            &image.output_view,
+            &clean.output_view,
+            [left, top, width, height],
+        )?;
+        self.read_rgb_texture(encoder, &residual, [0, 0, width, height])
+    }
+
+    pub(crate) fn read_rgb_texture(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        [left, top, width, height]: [u32; 4],
+    ) -> Result<Vec<u8>, String> {
+        if width == 0
+            || height == 0
+            || left.saturating_add(width) > texture.width()
+            || top.saturating_add(height) > texture.height()
+        {
+            return Err("Invalid readback region".into());
         }
         let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("export tile readback"),
+            label: Some("photo readback"),
             size: u64::from(stride) * u64::from(height),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -586,7 +690,7 @@ impl Gpu {
                     y: top,
                     z: 0,
                 },
-                ..image.output.as_image_copy()
+                ..texture.as_image_copy()
             },
             wgpu::TexelCopyBufferInfo {
                 buffer: &readback,
@@ -617,13 +721,13 @@ impl Gpu {
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         let rgba = readback.slice(..).get_mapped_range();
-        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
         for row in rgba.chunks_exact(stride as usize) {
             for pixel in row[..width as usize * 4].chunks_exact(4) {
-                rgb.extend_from_slice(&pixel[..3]);
+                pixels.extend_from_slice(&pixel[..3]);
             }
         }
-        Ok(rgb)
+        Ok(pixels)
     }
 
     pub fn prepare_lens_light(

@@ -12,10 +12,7 @@ import java.io.File
 private const val NAMESPACE = "https://grainlegit.dev/ns/xmp/1.0/"
 
 /** Grain settings of an exported photo: the native film settings, the seed and the rendered long edge. */
-internal data class BakedGrain(val grainy: NativeEdit, val seed: Long, val edge: Int) {
-    /** Preserve the tone mapping while removing grain for the residual calculation. */
-    fun clean(): NativeEdit = grainy.withoutGrain()
-}
+internal data class BakedGrain(val grainy: NativeEdit, val seed: Long, val edge: Int)
 
 /** Write the grain settings as JPEG XMP. */
 internal fun writeBakedGrain(jpeg: File, edit: NativeEdit, seed: Long, edge: Int) {

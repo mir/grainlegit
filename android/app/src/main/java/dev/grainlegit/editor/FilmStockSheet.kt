@@ -1,6 +1,5 @@
 package dev.grainlegit.editor
 
-import android.graphics.Bitmap
 import android.util.Log
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,7 +40,7 @@ import kotlinx.coroutines.CancellationException
 
 @Composable
 internal fun FilmStockSheet(
-    edit: Edit, generation: Long, renderer: Renderer, seed: Long, loadSource: suspend () -> Bitmap,
+    edit: Edit, generation: Long, renderer: Renderer, seed: Long, loadSource: suspend () -> SourceTile,
     dismiss: () -> Unit, choose: (FilmStock) -> Unit,
 ) {
     // One and a half thumbnails fit across, so the next stock peeks in to show the row scrolls.
@@ -53,15 +52,9 @@ internal fun FilmStockSheet(
     LaunchedEffect(generation, edit) {
         try {
             val source = loadSource()
-            try {
-                // Render the options on screen first. The renderer shows each stock at the slider's maximum.
-                for (stock in filmStocks.drop(firstVisible) + filmStocks.take(firstVisible)) {
-                    previews[stock.id] = renderer.stockPreview(
-                        source.copy(Bitmap.Config.ARGB_8888, false), seed, edit.withStock(stock.id),
-                    ).asImageBitmap()
-                }
-            } finally {
-                source.recycle()
+            // Render the options on screen first. Each stock uses the slider's maximum.
+            for (stock in filmStocks.drop(firstVisible) + filmStocks.take(firstVisible)) {
+                previews[stock.id] = renderer.stockPreview(source, seed, edit.withStock(stock.id)).asImageBitmap()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

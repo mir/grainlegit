@@ -10,9 +10,12 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
-import android.graphics.RectF
 import android.util.LruCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -74,7 +77,61 @@ internal data class Retouch(
 
 internal fun List<Retouch>.encode() = JSONArray().also { array -> forEach { array.put(it.encode()) } }
 
-private fun detailWidth(name: String) = PatchStore.load(name).width
+/**
+ * Grain to add over a removal: standard deviations per grain size (finest first) and channel, in
+ * 8-bit code values, for a fill drawn without ([plain]) and with ([detailed]) its detail layer.
+ * [mix] is the lower-triangular Cholesky factor of the grain's channel correlation. Grain strength
+ * follows tone as exp([toneSlope] · (luma − [toneMean])), luma in 8-bit code values.
+ */
+internal data class PatchGrain(
+    val unit: Float,
+    val plain: List<Float>,
+    val detailed: List<Float>,
+    val mix: List<Float>,
+    val toneMean: Float = 128f,
+    val toneSlope: Float = 0f,
+) {
+    fun encode(): JSONArray = JSONArray().apply {
+        put(unit.toDouble())
+        (plain + detailed + mix + listOf(toneMean, toneSlope)).forEach { put(it.toDouble()) }
+    }
+
+    companion object {
+        private const val BANDS = 12
+        private const val SIZE = 1 + 2 * BANDS + 6
+
+        fun decode(array: JSONArray?): PatchGrain? =
+            array?.takeIf { it.length() == SIZE || it.length() == SIZE + 2 }?.let {
+                fromValues(List(it.length()) { index -> it.getDouble(index).toFloat() })
+            }
+
+        fun fromValues(values: List<Float>) = PatchGrain(
+            values[0], values.subList(1, 1 + BANDS), values.subList(1 + BANDS, 1 + 2 * BANDS),
+            values.subList(1 + 2 * BANDS, SIZE), values.getOrElse(SIZE) { 128f }, values.getOrElse(SIZE + 1) { 0f },
+        )
+    }
+}
+
+/**
+ * White noise saved with removals made by Grainlegit 0.9: luma deviation for shadows, midtones and
+ * highlights plus chroma, in 8-bit sRGB code values at source resolution. Newer removals store
+ * [PatchGrain] instead; this stays so older edits keep rendering the same.
+ */
+internal data class PatchNoise(val shadows: Float, val midtones: Float, val highlights: Float, val chroma: Float) {
+    val visible get() = max(max(shadows, midtones), max(highlights, chroma)) >= MIN_VISIBLE
+
+    fun encode(): JSONArray = JSONArray().put(shadows.toDouble()).put(midtones.toDouble())
+        .put(highlights.toDouble()).put(chroma.toDouble())
+
+    companion object {
+        const val MIN_VISIBLE = 0.4f
+
+        fun decode(array: JSONArray?): PatchNoise? = array?.takeIf { it.length() == 4 }?.let {
+            PatchNoise(it.getDouble(0).toFloat(), it.getDouble(1).toFloat(), it.getDouble(2).toFloat(),
+                it.getDouble(3).toFloat())
+        }
+    }
+}
 
 /** Content-addressed patch files in app storage, with a small decoded cache. */
 internal object PatchStore {
@@ -117,77 +174,6 @@ internal object PatchStore {
     fun retainOnly(names: Set<String>) {
         directory.listFiles()?.forEach { file -> if (file.name !in names) file.delete() }
     }
-}
-
-/**
- * Draw [retouches] over [target], which shows the oriented source rectangle [region] at any scale.
- * Returns a mutable bitmap (the same one when possible).
- */
-internal fun applyRetouches(target: Bitmap, region: Rect, retouches: List<Retouch>): Bitmap {
-    val touching = retouches.filter { Rect.intersects(it.bounds, region) }
-    if (touching.isEmpty()) return target
-    val result = if (target.isMutable) target else target.copy(Bitmap.Config.ARGB_8888, true).also { target.recycle() }
-    val canvas = Canvas(result)
-    val sx = result.width.toFloat() / region.width()
-    val sy = result.height.toFloat() / region.height()
-    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-    for (retouch in touching) {
-        val patch = PatchStore.load(retouch.patch)
-        val destination = RectF(
-            (retouch.left - region.left) * sx, (retouch.top - region.top) * sy,
-            (retouch.left + retouch.width - region.left) * sx, (retouch.top + retouch.height - region.top) * sy,
-        )
-        val noise = retouch.noise?.takeIf { it.visible }
-        val grain = retouch.grain?.takeIf { retouch.useGrain }
-        // Detail finer than this bitmap's pixels would only alias, so previews skip it below half scale.
-        val detailName = retouch.detail?.takeIf { retouch.useDetail && sx * retouch.width >= 0.5f * detailWidth(it) }
-        if (noise == null && grain == null && detailName == null) {
-            canvas.drawBitmap(patch, null, destination, paint)
-            continue
-        }
-        // Resample the patch onto this bitmap's pixel grid, then add detail and noise keyed to source pixels.
-        val area = Rect(floor(destination.left).toInt(), floor(destination.top).toInt(),
-            ceil(destination.right).toInt(), ceil(destination.bottom).toInt())
-        if (!area.intersect(0, 0, result.width, result.height)) continue
-        val layer = Bitmap.createBitmap(area.width(), area.height(), Bitmap.Config.ARGB_8888)
-        try {
-            val pixels = IntArray(area.width() * area.height())
-            fun rasterise(bitmap: Bitmap, into: IntArray) {
-                layer.eraseColor(0)
-                Canvas(layer).apply {
-                    translate(-area.left.toFloat(), -area.top.toFloat())
-                    drawBitmap(bitmap, null, destination, paint)
-                }
-                layer.getPixels(into, 0, area.width(), 0, 0, area.width(), area.height())
-            }
-            // The fill alone is smooth, so its tone sets grain strength without the detail's noise.
-            val fillOnly: IntArray
-            if (detailName != null) {
-                val detail = IntArray(pixels.size)
-                rasterise(PatchStore.load(detailName), detail)
-                rasterise(patch, pixels)
-                fillOnly = pixels.copyOf()
-                addDetail(pixels, detail)
-            } else {
-                rasterise(patch, pixels)
-                fillOnly = pixels
-            }
-            val originX = region.left + area.left / sx.toDouble()
-            val originY = region.top + area.top / sy.toDouble()
-            if (grain != null) {
-                addGrain(pixels, area.width(), area.height(), grain, detailName != null, retouch.patch.hashCode(),
-                    originX, originY, 1.0 / sx, 1.0 / sy, tones = fillOnly)
-            } else if (noise != null) {
-                addNoise(pixels, area.width(), area.height(), noise, retouch.patch.hashCode(),
-                    originX, originY, 1.0 / sx, 1.0 / sy, min(1f, sqrt(sx * sy)))
-            }
-            layer.setPixels(pixels, 0, area.width(), 0, 0, area.width(), area.height())
-            canvas.drawBitmap(layer, area.left.toFloat(), area.top.toFloat(), null)
-        } finally {
-            layer.recycle()
-        }
-    }
-    return result
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -345,17 +331,17 @@ internal class Remover(
     private val photo: Photo,
     private val layout: GeometryLayout,
     private val resolver: android.content.ContentResolver,
-    /** Renders a tile through the film pipeline, as [Renderer.exportTile]; draws grain on reopened exports. */
-    private val renderTile: (suspend (Bitmap, Rect, Rect, Int, Long, NativeEdit) -> ByteArray)? = null,
+    private val renderer: Renderer,
 ) {
     /** The grain this photo was exported with, when it is a Grainlegit export. */
-    private val baked: BakedGrain? by lazy { if (renderTile == null) null else readBakedGrain(resolver, photo.uri) }
+    private val baked: BakedGrain? by lazy { readBakedGrain(resolver, photo.uri) }
 
     /**
      * Decode the context square around [selection] once so several models can fill it. [existing]
      * removals are applied to the context first so successive removals build on each other.
      */
-    fun prepare(selection: RemovalMask, existing: List<Retouch>, target: Int = MODEL_SIDE): Prepared {
+    suspend fun prepare(selection: RemovalMask, existing: List<Retouch>): Prepared {
+        val target = MODEL_SIDE
         val sourceSelected = checkNotNull(layout.sourceRegion(selection.bounds)) { "The selection is outside the photo" }
         val context = contextSquare(sourceSelected, photo.size, target)
 
@@ -363,29 +349,26 @@ internal class Remover(
         var sample = 1
         while (context.width() / (sample * 2) >= target && context.height() / (sample * 2) >= target) sample *= 2
         val decoded = photo.openRegions(resolver).use { it.decode(context, sample) }
-        return Prepared(selection, context, applyRetouches(decoded, context, existing), existing)
+        val tile = SourceTile.build(decoded, context, context, IntSize(target, target),
+            ownsBitmap = true, retouches = existing)
+        return Prepared(selection, context, renderer.readSource(tile), existing)
     }
+
+    private class GrainContext(val pixels: ByteBuffer, val n: Int)
 
     inner class Prepared internal constructor(
         private val selection: RemovalMask,
         private val context: Rect,
-        private val image: Bitmap,
+        private val pixels: IntArray,
         private val existing: List<Retouch>,
-    ) : Closeable {
-        private var grainResolution: GrainResolution? = null
-
+    ) {
         /**
          * Fill the selection with [model]. With [refine], also copy full-resolution detail from the
          * surroundings and measure the grain to add; this decodes the context at full resolution.
          */
-        fun inpaint(model: Inpainter, refine: Boolean = false): RemovalCandidate {
+        suspend fun inpaint(model: Inpainter, refine: Boolean = false): RemovalCandidate {
             val size = model.size
-            val crop = Bitmap.createScaledBitmap(image, size, size, true)
-            val pixels = try {
-                IntArray(size * size).also { crop.getPixels(it, 0, size, 0, 0, size, size) }
-            } finally {
-                if (crop !== image) crop.recycle()
-            }
+            require(pixels.size == size * size)
             val hole = rasterizeHole(selection, context, size)
             val inpainted = model.inpaint(pixels, hole)
             val grain = if (refine && size == MODEL_SIDE) grainResolution() else null
@@ -394,28 +377,23 @@ internal class Remover(
         }
 
         /** The context square at up to [MAX_GRAIN_SIDE] px, with earlier removals applied. */
-        private fun grainResolution(): GrainResolution = grainResolution ?: run {
+        private suspend fun grainResolution(): GrainContext {
             val longest = max(context.width(), context.height())
             var sample = 1
             while (longest > sample * MAX_GRAIN_SIDE) sample *= 2
             val decoded = photo.openRegions(resolver).use { it.decode(context, sample) }
-            val withRetouches = applyRetouches(decoded, context, existing)
-            val n = (min(withRetouches.width, withRetouches.height) / MODEL_SIDE).coerceIn(1, MAX_GRAIN_SIDE / MODEL_SIDE)
+            val n = (min(decoded.width, decoded.height) / MODEL_SIDE).coerceIn(1, MAX_GRAIN_SIDE / MODEL_SIDE)
             val side = MODEL_SIDE * n
-            val scaled = Bitmap.createScaledBitmap(withRetouches, side, side, true)
-            if (scaled !== withRetouches) withRetouches.recycle()
-            val pixels = IntArray(side * side).also { scaled.getPixels(it, 0, side, 0, 0, side, side) }
-            scaled.recycle()
-            GrainResolution(pixels, n).also { grainResolution = it }
+            val tile = SourceTile.build(decoded, context, context, IntSize(side, side),
+                ownsBitmap = true, retouches = existing)
+            return GrainContext(renderer.readRefinementContext(tile), n)
         }
-
-        override fun close() = image.recycle()
     }
 
-    private fun bakedDetail(
+    private suspend fun bakedDetail(
         film: BakedGrain, n: Int, fill: IntArray, context: Rect, unit: Float,
         left: Int, top: Int, right: Int, bottom: Int, seed: Int,
-    ): DetailLayer = bakedDetailLayer(film, checkNotNull(renderTile), max(photo.size.width, photo.size.height),
+    ): Bitmap = bakedDetailLayer(film, renderer, max(photo.size.width, photo.size.height),
         n, fill, context, unit, left, top, right, bottom, seed)
 
     /** Selection → model-space hole mask, dilated so the fill covers the object's soft edge. */
@@ -436,8 +414,8 @@ internal class Remover(
         return dilate(hole, size, max(3, (size * 0.012f).roundToInt()))
     }
 
-    private fun buildPatch(
-        inpainted: IntArray, hole: BooleanArray, context: Rect, size: Int, model: String, grain: GrainResolution?,
+    private suspend fun buildPatch(
+        inpainted: IntArray, hole: BooleanArray, context: Rect, size: Int, model: String, grain: GrainContext?,
     ): Retouch {
         val feather = max(2, (size * 0.01f).roundToInt())
         val alpha = featherMask(hole, size, feather)
@@ -479,25 +457,29 @@ internal class Remover(
         baked?.let { film ->
             val layer = try {
                 bakedDetail(film, grain.n, inpainted, context, unitBaked, left, top, right, bottom, seed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 android.util.Log.w("Grainlegit", "Could not draw the export's grain, matching instead", error)
                 null
             }
             if (layer != null) {
-                val detailName = PatchStore.save(Bitmap.createBitmap(layer.pixels, layer.width, layer.height, Bitmap.Config.ARGB_8888))
+                val detailName = PatchStore.save(layer)
                 android.util.Log.i("Grainlegit", "Drew the export's grain at ${size * grain.n} px from ${context.width()}×${context.height()} " +
                     "in ${android.os.SystemClock.elapsedRealtime() - started} ms")
                 return Retouch(name, sourceRect.left, sourceRect.top, sourceRect.width(), sourceRect.height(), model, detail = detailName)
             }
         }
-        val detail = if (grain.n < 2) null else transferDetail(grain, inpainted, hole, alpha, left, top, right, bottom, seed)
-        val transferred = android.os.SystemClock.elapsedRealtime()
-        val unit = (context.width() + context.height()) / (2f * size * grain.n)
-        val grainTopUp = measureGrain(grain, inpainted, hole, alpha, detail, left, top, unit)
-        // PatchStore keeps the saved bitmap in its cache, so it must not be recycled here.
-        val detailName = detail?.let { PatchStore.save(Bitmap.createBitmap(it.pixels, it.width, it.height, Bitmap.Config.ARGB_8888)) }
-        android.util.Log.i("Grainlegit", "Refined at ${size * grain.n} px from ${context.width()}×${context.height()}: detail ${transferred - started} ms, " +
-            "grain ${android.os.SystemClock.elapsedRealtime() - transferred} ms, ${grainTopUp?.detailed}, tone ${grainTopUp?.toneMean}/${grainTopUp?.toneSlope}")
+        val refined = NativeRenderer.refine(grain.pixels, inpainted, hole, alpha,
+            intArrayOf(left, top, right, bottom), grain.n, unitBaked, seed)
+        currentCoroutineContext().ensureActive()
+        val grainTopUp = refined.grain?.let { PatchGrain.fromValues(it.toList()) }
+        val detailName = refined.detail?.let {
+            PatchStore.save(Bitmap.createBitmap(it, w * grain.n, h * grain.n, Bitmap.Config.ARGB_8888))
+        }
+        android.util.Log.i("Grainlegit", "Refined at ${size * grain.n} px from ${context.width()}×${context.height()} " +
+            "in ${android.os.SystemClock.elapsedRealtime() - started} ms, ${grainTopUp?.detailed}, " +
+            "tone ${grainTopUp?.toneMean}/${grainTopUp?.toneSlope}")
         return Retouch(name, sourceRect.left, sourceRect.top, sourceRect.width(), sourceRect.height(), model,
             detail = detailName, grain = grainTopUp)
     }
@@ -508,44 +490,30 @@ internal class Remover(
  * export's film with and without grain, as an offset-128 layer of the difference. Rendering the clean
  * film too cancels the film's tone mapping, which the export already has.
  */
-private fun bakedDetailLayer(
-    film: BakedGrain, render: suspend (Bitmap, Rect, Rect, Int, Long, NativeEdit) -> ByteArray, photoEdge: Int,
+private suspend fun bakedDetailLayer(
+    film: BakedGrain, renderer: Renderer, photoEdge: Int,
     n: Int, fill: IntArray, context: Rect, unit: Float, left: Int, top: Int, right: Int, bottom: Int, seed: Int,
-): DetailLayer {
-    val w = (right - left + 1) * n
-    val h = (bottom - top + 1) * n
+): Bitmap {
+    val width = (right - left + 1) * n
+    val height = (bottom - top + 1) * n
     val edge = max(1, (photoEdge / unit).roundToInt())
-    val grainy = film.grainy
-    val pad = NativeRenderer.padding(grainy.packed, edge, edge)
-    val outerWidth = w + 2 * pad
-    val outerHeight = h + 2 * pad
-    val base = fillAtGrainResolution(fill, n, left * n - pad, top * n - pad, outerWidth, outerHeight)
-    // The renderer recycles each tile it draws, so every render gets its own bitmap.
-    fun tile() = Bitmap.createBitmap(outerWidth, outerHeight, Bitmap.Config.ARGB_8888).apply {
-        setPixels(base, 0, outerWidth, 0, 0, outerWidth, outerHeight)
-    }
-    run {
-        // Grain is keyed to position, so place the tile where it sits in the photo at grain resolution.
-        val ox = max(0, (context.left / unit).roundToInt() + left * n - pad)
-        val oy = max(0, (context.top / unit).roundToInt() + top * n - pad)
-        val outer = Rect(ox, oy, ox + outerWidth, oy + outerHeight)
-        val inner = Rect(ox + pad, oy + pad, ox + pad + w, oy + pad + h)
-        val tileSeed = film.seed xor (seed.toLong() * 0x9e3779b97f4a7c15uL.toLong())
-        val (withGrain, without) = kotlinx.coroutines.runBlocking {
-            render(tile(), outer, inner, edge, tileSeed, grainy) to render(tile(), outer, inner, edge, tileSeed, film.clean())
-        }
-        val residual = Array(3) { FloatArray(w * h) }
-        val pixels = IntArray(w * h) { i ->
-            var argb = 0xFF000000.toInt()
-            for (c in 0 until 3) {
-                val d = (withGrain[i * 3 + c].toInt() and 0xFF) - (without[i * 3 + c].toInt() and 0xFF)
-                residual[c][i] = d.toFloat()
-                argb = argb or ((d + 128).coerceIn(0, 255) shl (16 - 8 * c))
-            }
-            argb
-        }
-        return DetailLayer(pixels, w, h, residual)
-    }
+    val pad = NativeRenderer.padding(film.grainy.packed, edge, edge)
+    val size = IntSize(width + 2 * pad, height + 2 * pad)
+    val localX = left * n - pad
+    val localY = top * n - pad
+    val local = Rect(localX, localY, localX + size.width, localY + size.height)
+    val bitmap = Bitmap.createBitmap(fill, MODEL_SIDE, MODEL_SIDE, Bitmap.Config.ARGB_8888)
+    val tile = SourceTile.build(bitmap, IntSize(MODEL_SIDE * n, MODEL_SIDE * n).bounds(), local, size,
+        ownsBitmap = true, clampEdges = true)
+
+    // Grain is keyed to position, so place the tile where it sits in the photo at grain resolution.
+    val x = max(0, (context.left / unit).roundToInt() + localX)
+    val y = max(0, (context.top / unit).roundToInt() + localY)
+    val outer = Rect(x, y, x + size.width, y + size.height)
+    val inner = Rect(x + pad, y + pad, x + pad + width, y + pad + height)
+    val tileSeed = film.seed xor (seed.toLong() * 0x9e3779b97f4a7c15uL.toLong())
+    val pixels = renderer.exportTile(tile, outer, inner, IntSize(edge, edge), tileSeed, film.grainy, grainResidual = true)
+    return rgbBitmap(pixels, width, height)
 }
 
 /** Every removal model runs at this square size. */

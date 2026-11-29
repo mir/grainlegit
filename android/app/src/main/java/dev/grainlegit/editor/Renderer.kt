@@ -13,6 +13,7 @@ import android.view.Surface
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -25,12 +26,10 @@ internal object NativeRenderer {
         System.loadLibrary("grainlegit_renderer")
     }
 
-    @JvmStatic external fun mount(handle: Long, surface: Surface): Long
+    @JvmStatic external fun mount(handle: Long, surface: Surface?): Long
     @JvmStatic external fun resize(handle: Long, width: Int, height: Int)
-    @JvmStatic external fun unmount(handle: Long)
-    @JvmStatic external fun clear(handle: Long)
-    @JvmStatic external fun setSource(handle: Long, bitmap: Bitmap, width: Int, height: Int, seed: Long)
-    @JvmStatic external fun setDetail(handle: Long, bitmap: Bitmap, x: Int, y: Int)
+    @JvmStatic external fun setSource(handle: Long, tile: SourceTile?, width: Int, height: Int, seed: Long)
+    @JvmStatic external fun setDetail(handle: Long, tile: SourceTile, x: Int, y: Int)
     @JvmStatic external fun draw(
         handle: Long, edit: FloatArray?, compare: Boolean, x: Float, y: Float, scale: Float, useDetail: Boolean,
         previewToSource: FloatArray?,
@@ -38,18 +37,25 @@ internal object NativeRenderer {
     @JvmStatic external fun padding(edit: FloatArray, width: Int, height: Int): Int
     @JvmStatic external fun filmStocks(): String
     @JvmStatic external fun autoGrainSize(edit: FloatArray, width: Int, height: Int): Float
-    @JvmStatic external fun stockPreview(handle: Long, bitmap: Bitmap, seed: Long, edit: FloatArray): ByteArray
-    @JvmStatic external fun prepareExportLens(handle: Long, bitmap: Bitmap, edit: FloatArray)
-    @JvmStatic external fun clearExportLens(handle: Long)
+    @JvmStatic external fun stockPreview(handle: Long, tile: SourceTile, seed: Long, edit: FloatArray): ByteArray
+    @JvmStatic external fun prepareExportLens(handle: Long, tile: SourceTile?, edit: FloatArray?)
     @JvmStatic external fun exportTile(
-        handle: Long, bitmap: Bitmap, x: Int, y: Int, left: Int, top: Int,
-        width: Int, height: Int, frameWidth: Int, frameHeight: Int, seed: Long, edit: FloatArray,
+        handle: Long, tile: SourceTile, x: Int, y: Int, left: Int, top: Int,
+        width: Int, height: Int, frameWidth: Int, frameHeight: Int, seed: Long, edit: FloatArray, grainResidual: Boolean,
     ): ByteArray
+    @JvmStatic external fun readSource(handle: Long, tile: SourceTile, target: ByteBuffer?): IntArray?
+    @JvmStatic external fun refine(
+        context: ByteBuffer, fill: IntArray, hole: BooleanArray, alpha: FloatArray,
+        bounds: IntArray, n: Int, unit: Float, seed: Int,
+    ): NativeRefinement
+    @JvmStatic external fun sampleBalance(handle: Long, tile: SourceTile): FloatArray
     @JvmStatic external fun encodeJpeg(
         raw: String, output: String, width: Int, height: Int, cancelled: AtomicBoolean,
     )
     @JvmStatic external fun close(handle: Long)
 }
+
+internal class NativeRefinement(val detail: IntArray?, val grain: FloatArray?)
 
 internal data class Frame(
     val generation: Long,
@@ -62,7 +68,7 @@ internal data class Frame(
 )
 
 internal class Renderer(private val reportError: (String?) -> Unit) : AutoCloseable {
-    private data class Source(val generation: Long, val size: IntSize, val seed: Long, val bitmap: Bitmap)
+    private data class Source(val generation: Long, val size: IntSize, val seed: Long, val tile: SourceTile)
 
     private val thread = HandlerThread("Grainlegit renderer").apply { start() }
     private val worker = Handler(thread.looper)
@@ -106,7 +112,7 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         if (closed.get()) return
         // SurfaceHolder requires that native drawing has stopped before this callback returns.
         finishOnWorker {
-            if (surfaceActive) NativeRenderer.unmount(handle)
+            if (surfaceActive) NativeRenderer.mount(handle, null)
             surfaceActive = false
             lastFrame = null
         }
@@ -116,11 +122,11 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         val requested = generation.incrementAndGet()
         worker.post {
             if (requested == generation.get()) guarded {
-                source?.bitmap?.recycle()
+                source?.tile?.release()
                 source = null
                 uploadedGeneration = 0
                 if (clear && handle != 0L) {
-                    NativeRenderer.clear(handle)
+                    NativeRenderer.setSource(handle, null, 0, 0, 0)
                     if (surfaceActive && mounted.get() && !closed.get()) {
                         NativeRenderer.draw(handle, null, false, 0f, 0f, 1f, false, null)
                     }
@@ -130,66 +136,74 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         return requested
     }
 
-    fun setSource(requested: Long, size: IntSize, bitmap: Bitmap, seed: Long) {
-        worker.post {
+    fun setSource(requested: Long, size: IntSize, tile: SourceTile, seed: Long) {
+        if (!worker.post {
             if (requested == generation.get() && !closed.get()) guarded {
-                source?.bitmap?.recycle()
-                source = Source(requested, size, seed, bitmap)
+                source?.tile?.release()
+                source = Source(requested, size, seed, tile)
                 uploadSource()
                 drawLatest()
             } else {
-                bitmap.recycle()
+                tile.release()
             }
-        }
+        }) tile.release()
     }
 
     fun requestDetail(): Long = detailGeneration.incrementAndGet()
 
-    fun setDetail(requested: Long, version: Long, bitmap: Bitmap, x: Int, y: Int) {
-        worker.post {
+    fun setDetail(requested: Long, version: Long, tile: SourceTile, x: Int, y: Int) {
+        if (!worker.post {
             try {
                 if (requested == uploadedGeneration && requested == generation.get() &&
                     version == detailGeneration.get() && handle != 0L && !closed.get()
                 ) guarded {
-                    NativeRenderer.setDetail(handle, bitmap, x, y)
-                    Log.d("Grainlegit", "100% crop uploaded ${bitmap.width}×${bitmap.height} at ($x, $y)")
+                    NativeRenderer.setDetail(handle, tile, x, y)
+                    Log.d("Grainlegit", "100% crop uploaded ${tile.size.width}×${tile.size.height} at ($x, $y)")
                     drawLatest()
                 }
             } finally {
-                bitmap.recycle()
+                tile.release()
             }
-        }
+        }) tile.release()
     }
 
-    suspend fun prepareExportLens(bitmap: Bitmap, edit: NativeEdit) = withBitmap(bitmap) {
-        NativeRenderer.prepareExportLens(handle, bitmap, edit.packed)
+    suspend fun prepareExportLens(tile: SourceTile, edit: NativeEdit) = withTile(tile) {
+        NativeRenderer.prepareExportLens(handle, tile, edit.packed)
     }
 
-    suspend fun stockPreview(bitmap: Bitmap, seed: Long, edit: Edit): Bitmap = withBitmap(bitmap) {
-        val rgb = NativeRenderer.stockPreview(handle, bitmap, seed, edit.nativeSettings().packed)
-        val pixels = IntArray(bitmap.width * bitmap.height) { index ->
-            val offset = index * 3
-            Color.rgb(rgb[offset].toInt() and 255, rgb[offset + 1].toInt() and 255, rgb[offset + 2].toInt() and 255)
-        }
-        Bitmap.createBitmap(pixels, bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+    suspend fun stockPreview(tile: SourceTile, seed: Long, edit: Edit): Bitmap = withTile(tile) {
+        val rgb = NativeRenderer.stockPreview(handle, tile, seed, edit.nativeSettings().packed)
+        rgbBitmap(rgb, tile.size.width, tile.size.height)
     }
 
     fun clearExportLens() {
         worker.post {
-            if (handle != 0L && !closed.get()) guarded { NativeRenderer.clearExportLens(handle) }
+            if (handle != 0L && !closed.get()) guarded { NativeRenderer.prepareExportLens(handle, null, null) }
         }
     }
 
     suspend fun exportTile(
-        bitmap: Bitmap, outer: Rect, inner: Rect, frame: IntSize, seed: Long, edit: NativeEdit,
-    ): ByteArray = withBitmap(bitmap) {
+        tile: SourceTile, outer: Rect, inner: Rect, frame: IntSize, seed: Long, edit: NativeEdit, grainResidual: Boolean = false,
+    ): ByteArray = withTile(tile) {
         NativeRenderer.exportTile(
-            handle, bitmap, outer.left, outer.top, inner.left - outer.left, inner.top - outer.top,
-            inner.width(), inner.height(), frame.width, frame.height, seed, edit.packed,
+            handle, tile, outer.left, outer.top, inner.left - outer.left, inner.top - outer.top,
+            inner.width(), inner.height(), frame.width, frame.height, seed, edit.packed, grainResidual,
         )
     }
 
-    private suspend fun <T> withBitmap(bitmap: Bitmap, render: () -> T): T = suspendCancellableCoroutine { continuation ->
+    suspend fun readSource(tile: SourceTile): IntArray = withTile(tile) {
+        checkNotNull(NativeRenderer.readSource(handle, tile, null))
+    }
+
+    suspend fun readRefinementContext(tile: SourceTile): ByteBuffer = withTile(tile) {
+        val context = ByteBuffer.allocateDirect(tile.size.width * tile.size.height * Int.SIZE_BYTES)
+        NativeRenderer.readSource(handle, tile, context)
+        context
+    }
+
+    suspend fun sampleBalance(tile: SourceTile): FloatArray = withTile(tile) { NativeRenderer.sampleBalance(handle, tile) }
+
+    private suspend fun <T> withTile(tile: SourceTile, render: () -> T): T = suspendCancellableCoroutine { continuation ->
         if (!worker.post {
             try {
                 if (continuation.isActive) {
@@ -199,10 +213,10 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
             } catch (error: Exception) {
                 continuation.resumeWithException(error)
             } finally {
-                bitmap.recycle()
+                tile.release()
             }
         }) {
-            bitmap.recycle()
+            tile.release()
             continuation.resumeWithException(IllegalStateException("The renderer has stopped"))
         }
     }
@@ -230,10 +244,10 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         if (handle != 0L && pending.generation == generation.get()) {
             source = null
             try {
-                NativeRenderer.setSource(handle, pending.bitmap, pending.size.width, pending.size.height, pending.seed)
+                NativeRenderer.setSource(handle, pending.tile, pending.size.width, pending.size.height, pending.seed)
                 uploadedGeneration = pending.generation
             } finally {
-                pending.bitmap.recycle()
+                pending.tile.release()
             }
         }
     }
@@ -298,11 +312,19 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
         if (!closed.compareAndSet(false, true)) return
         mounted.set(false)
         finishOnWorker {
-            source?.bitmap?.recycle()
+            source?.tile?.release()
             source = null
             NativeRenderer.close(handle)
             handle = 0
         }
         thread.quitSafely()
     }
+}
+
+internal fun rgbBitmap(rgb: ByteArray, width: Int, height: Int): Bitmap {
+    val pixels = IntArray(width * height) { i ->
+        val offset = i * 3
+        Color.rgb(rgb[offset].toInt() and 255, rgb[offset + 1].toInt() and 255, rgb[offset + 2].toInt() and 255)
+    }
+    return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
 }
