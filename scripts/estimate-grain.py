@@ -15,7 +15,6 @@ from functools import cache
 import json
 import math
 from pathlib import Path
-import sys
 from zipfile import ZipFile
 
 import numpy as np
@@ -23,13 +22,34 @@ import pymupdf
 import rawpy
 from scipy.ndimage import gaussian_filter
 from scipy.optimize import brentq
+from scipy.special import ndtr
 from scipy.signal import convolve2d, fftconvolve
 import tifffile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+PROFILES = json.loads((Path(__file__).resolve().parents[1] / "profiles" / "emulsions.json").read_bytes())
+NEGATIVE_STOCKS = {stock["id"]: stock for stock in PROFILES["negative_stocks"]}
+LOG_10 = math.log(10)
 
-from filmgrain_core.cpu import LOG_10, gaussian_kernel, negative_curve
-from filmgrain_core.settings import NEGATIVE_STOCKS
+
+def gaussian_kernel(sigma: float, radius: int) -> np.ndarray:
+    if radius == 0:
+        return np.ones(1)
+    edges = (np.arange(-radius, radius + 2) - 0.5) / sigma
+    kernel = np.diff(ndtr(edges))
+    return kernel / kernel.sum()
+
+
+def negative_curve(profile: dict, gain: float, slope: float) -> np.ndarray:
+    """The renderer's sRGB-to-density curve, as in renderer/src/emulsion.rs."""
+    srgb = np.arange(256, dtype=np.float64) / 255
+    exposure = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+    knee = profile["exposure_knee"]
+    density_range = profile["image_density_range"]
+    density = density_range * np.arcsinh(exposure * gain / knee) * slope / math.asinh(1 / knee)
+    shoulder = density > density_range
+    headroom = profile["shoulder_range"]
+    density[shoulder] = density_range - headroom * np.expm1(-(density[shoulder] - density_range) / headroom)
+    return density.astype(np.float32)
 
 
 APERTURE_UM = 48

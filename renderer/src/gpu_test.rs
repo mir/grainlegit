@@ -129,7 +129,7 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             / count)
             .sqrt();
         eprintln!("WGSL flat-field mean={mean:.4} RMS={rms:.4}");
-        // Values from the same fixture and seed in reference/shaders/grain.metal.
+        // Values from the same fixture and seed in the retired Metal reference renderer.
         assert!((mean - 128.1918).abs() < 0.2);
         assert!((rms / 4.9680 - 1.0).abs() < 0.05);
 

@@ -27,7 +27,7 @@ The estimator removes the plane from each sample in log density, rejects tiles w
 Run the estimator with the two original Ektar TIFFs, the Gold ZIP, and the July 2015 Kodak PDF. It prints the scan measurements, targets, and fitted centre densities for the original four stocks.
 
 ```sh
-uv run --python 3.14 reference/estimate_grain.py \
+uv run --python 3.14 scripts/estimate-grain.py \
   --ektar KodakEktar100GrainScan03.tif KodakEktar100GrainScan04.tif \
   --gold gold200-dataset-2026-10-14.zip \
   --vision3 VISION3-500T-Color-Negative-Film-7219-TECHNICAL-DATA.pdf

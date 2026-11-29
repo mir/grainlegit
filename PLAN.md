@@ -2,7 +2,7 @@
 
 ## Target
 
-Start with the Xiaomi 17 Ultra. Support Android 16 and later (`minSdk 36`), `arm64-v8a`, Vulkan 1.3 compute, and 16 KB memory pages in native libraries. Query the physical device for its Vulkan version, compute limits, and storage formats. Qualify other GPUs by capability and on-device results. Keep the CPU model as a desktop reference. [Xiaomi hardware](https://www.mi.com/global/support/faq/details/KA-667490/) · [Android Vulkan requirements](https://developer.android.com/games/develop/vulkan/native-engine-support) · [16 KB page support](https://developer.android.com/guide/practices/page-sizes)
+Start with the Xiaomi 17 Ultra. Support Android 16 and later (`minSdk 36`), `arm64-v8a`, Vulkan 1.3 compute, and 16 KB memory pages in native libraries. Query the physical device for its Vulkan version, compute limits, and storage formats. Qualify other GPUs by capability and on-device results. The WGSL renderer's macOS tests are the desktop reference. [Xiaomi hardware](https://www.mi.com/global/support/faq/details/KA-667490/) · [Android Vulkan requirements](https://developer.android.com/games/develop/vulkan/native-engine-support) · [16 KB page support](https://developer.android.com/guide/practices/page-sizes)
 
 Use Kotlin and Jetpack Compose for the editor, with Rust as the owner of render state, settings, and GPU scheduling. Use `wgpu` with the Vulkan backend and port the project's own Metal kernels to WGSL. Pass a native Android surface to Rust through a small JNI interface, so the preview can stay on the GPU. Android owns the photo picker, decode and orientation for the initial import, and saving to MediaStore. Store edits separately from the image and persist the seed and stock ID with the settings. [wgpu backends](https://github.com/gfx-rs/wgpu)
 
@@ -10,7 +10,7 @@ Use Kotlin and Jetpack Compose for the editor, with Rust as the owner of render 
 
 - Define input as oriented, colour-managed sRGB for the first port. Use the same units, profile values, and tone curves as the references.
 - Implement the negative path first. Convert exposure to dye density, sample fine and coarse dye clouds, then integrate transmitted light at the existing 2×2 subpixel resolution. Add the optical print path next, with enlarger blur, print exposure and filtration, paper or print-film response, print grain, and scan optics. Keep the reference quantization at the negative-to-print boundary for the first parity check.
-- Start with 32-bit shader math. Measure compact storage and workgroup tuning after parity. Compare deterministic ramps, flat-field means and RMS, adjacent-pixel correlation, thin-edge contrast, and repeatability at a fixed seed using the [existing test tolerances](reference/tests/test_metal.py).
+- Start with 32-bit shader math. Measure compact storage and workgroup tuning after parity. Compare deterministic ramps, flat-field means and RMS, adjacent-pixel correlation, thin-edge contrast, and repeatability at a fixed seed against the reference values pinned in `renderer/src/gpu_test.rs`.
 
 ## 2. Get the first image on the Xiaomi
 

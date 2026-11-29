@@ -1,4 +1,4 @@
-// Generic direct scan. The model follows reference/shaders/grain.metal.
+// Generic direct scan, ported from the original Metal renderer.
 struct Band {
     width: u32,
     height: u32,

@@ -12,8 +12,7 @@ The [implementation plan](../PLAN.md) covers the renderer design, preview schedu
 | `renderer/` | Rust JNI renderer, `wgpu` pipelines, and WGSL shaders, with its own Cargo lockfile and toolchain. |
 | `scripts/` | SDK setup, build, install, and native-library verification. Gradle invokes `build-android-native` when packaging the app. |
 | `src/` | Portable Rust settings, defaults, and stock selection |
-| `profiles/` | Emulsion parameters shared by Rust and the reference renderers, with [calibration sources and method](../profiles/grain-calibration.md) |
-| `reference/` | Python CLI and CPU model, Apple Silicon Metal renderer, calibration script, and renderer parity tests |
+| `profiles/` | Emulsion parameters read by the renderer, with [calibration sources and method](../profiles/grain-calibration.md) |
 
 ## Build and run on Android
 
@@ -48,15 +47,14 @@ Use `scripts/android logs` for the adapter and driver, Vulkan setup, and render-
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
 
-## Run the reference
+## Test on macOS
 
 ```sh
 cargo test --locked
-uv run --python 3.14 reference/tests/test_metal.py
-uv run --python 3.14 reference/filmgrain.py /path/to/photo.jpg --backend cpu -o /path/to/render.png
+(cd renderer && cargo test --locked)
 ```
 
-The tests use synthetic inputs. On Apple Silicon they also exercise Metal. To render a reference using Metal, pass `--backend metal` to the reference CLI. Pass `--print-medium paper` to render an optical print. Keep private test photos and local renders under `local/` or outside this repository.
+The renderer tests run the WGSL pipelines on Metal through `wgpu` with synthetic inputs, and compare them against values from the original Metal reference renderer. Keep private test photos and local renders under `local/` or outside this repository.
 
 ## Future ideas
 
