@@ -1,9 +1,12 @@
 package dev.grainlegit.editor
 
 import android.Manifest
+import android.app.Activity
+import android.content.ClipData
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.location.Address
@@ -14,18 +17,30 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
+import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -33,6 +48,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -46,6 +62,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -58,26 +75,35 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -90,11 +116,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -102,8 +123,13 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
-internal data class GalleryPhoto(val id: Long, val uri: Uri, val taken: Long)
+internal data class GalleryPhoto(val id: Long, val uri: Uri, val taken: Long, val mime: String?)
 
 private sealed interface GalleryItem {
     data class Day(val date: LocalDate, val photos: List<GalleryPhoto>) : GalleryItem
@@ -130,13 +156,13 @@ private val mediaPermissions = arrayOf(
 private fun ContentResolver.loadGallery(): List<GalleryPhoto> {
     val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
     val columns = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_TAKEN,
-        MediaStore.Images.Media.DATE_MODIFIED)
+        MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.MIME_TYPE)
     val photos = ArrayList<GalleryPhoto>()
     query(collection, columns, null, null, null)?.use { cursor ->
         while (cursor.moveToNext()) {
             val id = cursor.getLong(0)
             val taken = if (cursor.isNull(1)) cursor.getLong(2) * 1000 else cursor.getLong(1)
-            photos += GalleryPhoto(id, ContentUris.withAppendedId(collection, id), taken)
+            photos += GalleryPhoto(id, ContentUris.withAppendedId(collection, id), taken, cursor.getString(3))
         }
     }
     photos.sortWith(compareByDescending<GalleryPhoto> { it.taken }.thenByDescending { it.id })
@@ -272,6 +298,19 @@ internal fun Gallery(recents: List<RecentEdit>, open: (Uri) -> Unit, resume: (Re
         onDispose { resolver.unregisterContentObserver(observer) }
     }
 
+    // The ids of the selected photos while selecting, or null when not selecting.
+    var selection by rememberSaveable(stateSaver = selectionSaver) { mutableStateOf<Set<Long>?>(null) }
+    LaunchedEffect(photos) {
+        val loaded = photos ?: return@LaunchedEffect
+        val ids = loaded.mapTo(HashSet()) { it.id }
+        selection = selection?.filterTo(HashSet()) { it in ids }
+    }
+    BackHandler(enabled = selection != null) { selection = null }
+    val deleter = rememberLauncherForActivityResult(StartIntentSenderForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) selection = null
+    }
+    val chosen = selection?.let { ids -> photos.orEmpty().filter { it.id in ids } }.orEmpty()
+
     val edited = remember(recents) { recents.map { it.uri }.toSet() }
     val backdrop = rememberLayerBackdrop()
     val photosGrid = rememberLazyGridState()
@@ -281,8 +320,8 @@ internal fun Gallery(recents: List<RecentEdit>, open: (Uri) -> Unit, resume: (Re
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
             when (tab) {
-                HomeTab.Photos -> PhotoGrid(photos, access, edited, photosGrid, bottomInset, open,
-                    allow = { permissions.launch(mediaPermissions) }, openPicker)
+                HomeTab.Photos -> PhotoGrid(photos, access, edited, photosGrid, bottomInset, selection,
+                    select = { selection = it }, open, allow = { permissions.launch(mediaPermissions) }, openPicker)
                 HomeTab.Edited -> EditedGrid(recents, editedGrid, bottomInset, resume)
             }
         }
@@ -290,17 +329,29 @@ internal fun Gallery(recents: List<RecentEdit>, open: (Uri) -> Unit, resume: (Re
         Box(Modifier.fillMaxWidth().height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp)
             .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent))))
         CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
-            Row(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.height(60.dp).glassCapsule().padding(5.dp)) {
-                    HomeTab.entries.forEach { entry ->
-                        val selected = entry == tab
-                        Box(Modifier.fillMaxHeight().width(96.dp).clip(CircleShape)
-                            .background(if (selected) glassSelected else Color.Transparent)
-                            .clickable { if (selected) scope.launch { entry.grid(photosGrid, editedGrid).animateScrollToItem(0) } else tab = entry },
-                            contentAlignment = Alignment.Center) {
-                            Text(entry.label, color = if (selected) ink else muted, fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.labelLarge)
+            val current = selection
+            if (current != null) {
+                SelectionBar(current.size, all = photos.orEmpty().size, cancel = { selection = null },
+                    selectAll = { everything -> selection = if (everything) photos.orEmpty().mapTo(HashSet()) { it.id } else emptySet() })
+                SelectionActions(enabled = chosen.isNotEmpty(), Modifier.align(Alignment.BottomCenter),
+                    share = { context.sharePhotos(chosen) },
+                    delete = {
+                        val request = MediaStore.createDeleteRequest(resolver, chosen.map { it.uri })
+                        deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                    })
+            } else {
+                Row(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.height(60.dp).glassCapsule().padding(5.dp)) {
+                        HomeTab.entries.forEach { entry ->
+                            val selected = entry == tab
+                            Box(Modifier.fillMaxHeight().width(96.dp).clip(CircleShape)
+                                .background(if (selected) glassSelected else Color.Transparent)
+                                .clickable { if (selected) scope.launch { entry.grid(photosGrid, editedGrid).animateScrollToItem(0) } else tab = entry },
+                                contentAlignment = Alignment.Center) {
+                                Text(entry.label, color = if (selected) ink else muted, fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
@@ -310,6 +361,64 @@ internal fun Gallery(recents: List<RecentEdit>, open: (Uri) -> Unit, resume: (Re
 }
 
 private fun HomeTab.grid(photos: LazyGridState, edited: LazyGridState) = if (this == HomeTab.Photos) photos else edited
+
+private val selectionSaver = Saver<Set<Long>?, LongArray>(save = { it?.toLongArray() }, restore = { it.toSet() })
+
+/** Opens the system share sheet for [photos]; the receiving app gets read access to just these. */
+private fun Context.sharePhotos(photos: List<GalleryPhoto>) {
+    if (photos.isEmpty()) return
+    val uris = ArrayList(photos.map { it.uri })
+    val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+    else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    send.type = photos.map { it.mime }.distinct().singleOrNull() ?: "image/*"
+    send.clipData = ClipData.newRawUri(null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    // A few thousand links can exceed what one intent may carry across processes.
+    runCatching { startActivity(Intent.createChooser(send, null)) }
+        .onFailure { Toast.makeText(this, "Too many photos to share at once", Toast.LENGTH_SHORT).show() }
+}
+
+/** The top of the screen while selecting: cancel, the count, and select or deselect everything. */
+@Composable
+private fun BoxScope.SelectionBar(count: Int, all: Int, cancel: () -> Unit, selectAll: (Boolean) -> Unit) {
+    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
+        .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        GlassIconButton("Cancel", EditorSymbol.Close, action = cancel)
+        Text(if (count == 0) "Select photos" else "$count selected", Modifier.weight(1f).padding(horizontal = 8.dp)
+            .glassCapsule().padding(horizontal = 16.dp, vertical = 10.dp), color = ink, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center, maxLines = 1)
+        val everything = count < all || all == 0
+        GlassButton(if (everything) "Select all" else "Deselect all", enabled = all > 0) { selectAll(everything) }
+    }
+}
+
+/** The bottom bar while selecting: Share and Delete for the selected photos. */
+@Composable
+private fun SelectionActions(enabled: Boolean, modifier: Modifier, share: () -> Unit, delete: () -> Unit) {
+    Row(modifier.windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 12.dp)
+        .height(60.dp).glassCapsule().padding(5.dp)) {
+        listOf(Triple("Share", EditorSymbol.Share, share), Triple("Delete", EditorSymbol.Delete, delete)).forEach { (label, symbol, action) ->
+            val color = if (enabled) ink else muted.copy(alpha = 0.55f)
+            Column(Modifier.fillMaxHeight().width(96.dp).clip(CircleShape)
+                .clickable(enabled = enabled, role = Role.Button, onClick = action),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Glyph(symbol, color, Modifier.size(20.dp))
+                Text(label, color = color, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** The round mark on a selectable photo or day: a white ring, filled with a check once selected. */
+@Composable
+private fun SelectMark(selected: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier.size(22.dp).clip(CircleShape)
+        .background(if (selected) accent else Color.Black.copy(alpha = 0.2f))
+        .border(1.5.dp, if (selected) accent else Color.White.copy(alpha = 0.9f), CircleShape),
+        contentAlignment = Alignment.Center) {
+        if (selected) Glyph(EditorSymbol.Check, onAccent, Modifier.size(15.dp))
+    }
+}
 
 private const val columns = 4
 private val gap = 2.dp
@@ -323,12 +432,13 @@ private fun HomeTitle(title: String) {
 @Composable
 private fun PhotoGrid(
     photos: List<GalleryPhoto>?, access: MediaAccess, edited: Set<String>, state: LazyGridState, bottomInset: Dp,
-    open: (Uri) -> Unit, allow: () -> Unit, openPicker: () -> Unit,
+    selection: Set<Long>?, select: (Set<Long>?) -> Unit, open: (Uri) -> Unit, allow: () -> Unit, openPicker: () -> Unit,
 ) {
     val items = remember(photos) { photos?.let(::groupByDay) ?: emptyList() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val edge = with(LocalDensity.current) { (maxWidth / columns).roundToPx() }
-        LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(), state,
+        val dragSelect = Modifier.dragToSelect(state, photos.orEmpty(), selection, select)
+        LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize().then(dragSelect), state,
             contentPadding = PaddingValues(bottom = bottomInset + 96.dp),
             horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
             item(key = "title", span = { GridItemSpan(maxLineSpan) }, contentType = "title") { HomeTitle("Photos") }
@@ -349,9 +459,20 @@ private fun PhotoGrid(
                 }
             }, span = { item -> GridItemSpan(if (item is GalleryItem.Day) maxLineSpan else 1) }, contentType = { it::class }) { item ->
                 when (item) {
-                    is GalleryItem.Day -> DayHeader(item)
-                    is GalleryItem.Photo -> Thumbnail(item.photo.uri, edge, item.photo.uri.toString() in edited) {
-                        open(item.photo.uri)
+                    is GalleryItem.Day -> {
+                        val dayIds = remember(item) { item.photos.map { it.id } }
+                        val whole = selection?.let { chosen -> dayIds.all { it in chosen } }
+                        DayHeader(item, whole) {
+                            val chosen = selection.orEmpty()
+                            select(if (whole == true) chosen - dayIds.toSet() else chosen + dayIds)
+                        }
+                    }
+                    is GalleryItem.Photo -> {
+                        val id = item.photo.id
+                        Thumbnail(item.photo.uri, edge, item.photo.uri.toString() in edited, selection?.let { id in it }) {
+                            val chosen = selection
+                            if (chosen == null) open(item.photo.uri) else select(if (id in chosen) chosen - id else chosen + id)
+                        }
                     }
                 }
             }
@@ -361,30 +482,140 @@ private fun PhotoGrid(
 }
 
 @Composable
-private fun DayHeader(day: GalleryItem.Day) {
+// [whole] is null when not selecting, else whether every photo of the day is selected; tapping the
+// header while selecting selects the whole day, or clears it when it is already whole.
+private fun DayHeader(day: GalleryItem.Day, whole: Boolean?, toggle: () -> Unit) {
     val context = LocalContext.current
     val place by produceState(null as String?, day.date) { value = Places.name(context, day.date, day.photos) }
-    Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    val selectable = if (whole == null) Modifier else Modifier.toggleable(whole, role = Role.Checkbox) { toggle() }
+    Row(Modifier.fillMaxWidth().then(selectable).padding(start = 20.dp, end = 14.dp, top = 22.dp, bottom = 12.dp)
+        .heightIn(min = 22.dp),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(dayLabel(day.date), color = ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         place?.let {
             Text("|", Modifier.padding(horizontal = 10.dp), color = muted, fontSize = 15.sp)
-            Text(it, color = ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(it, Modifier.weight(1f, fill = false), color = ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (whole != null) {
+            Spacer(Modifier.weight(1f))
+            SelectMark(whole, Modifier.padding(start = 12.dp))
         }
     }
 }
 
+// [selected] is null when not selecting.
 @Composable
-private fun Thumbnail(uri: Uri, edge: Int, edited: Boolean, onClick: () -> Unit) {
+private fun Thumbnail(uri: Uri, edge: Int, edited: Boolean, selected: Boolean? = null, onClick: () -> Unit) {
     val resolver = LocalContext.current.contentResolver
     val bitmap by produceState(Thumbnails.cached(uri, edge), uri, edge) {
         if (value == null) value = Thumbnails.load(resolver, uri, edge)
     }
-    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(panelColor).clickable(onClick = onClick)) {
+    val tap = if (selected == null) Modifier.clickable(onClick = onClick)
+    else Modifier.toggleable(selected, role = Role.Checkbox) { onClick() }
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(panelColor).then(tap)) {
         bitmap?.let { Image(it, contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        if (edited) {
-            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp).background(Color.White, CircleShape))
+        when {
+            selected != null -> {
+                if (selected) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
+                SelectMark(selected, Modifier.align(Alignment.TopEnd).padding(6.dp))
+            }
+            edited -> Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp).background(Color.White, CircleShape))
         }
     }
+}
+
+/**
+ * Long-press a photo to select it, then drag to select every photo between it and the finger, as in the
+ * phone's own gallery. Starting on a selected photo deselects instead. Dragging near the top or bottom
+ * edge scrolls. The long press and each photo added or removed give a light system haptic.
+ */
+@Composable
+private fun Modifier.dragToSelect(
+    state: LazyGridState, photos: List<GalleryPhoto>, selection: Set<Long>?, select: (Set<Long>?) -> Unit,
+): Modifier {
+    val view = LocalView.current
+    val latestPhotos by rememberUpdatedState(photos)
+    val latestSelection by rememberUpdatedState(selection)
+    val latestSelect by rememberUpdatedState(select)
+    val positions = remember(photos) { photos.withIndex().associate { (index, photo) -> photo.id to index } }
+    val latestPositions by rememberUpdatedState(positions)
+    val drag = remember { DragSelection() }
+    val density = LocalDensity.current
+    val edgeTop = with(density) { (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp).toPx() }
+    val edgeBottom = with(density) { (WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp).toPx() }
+    val maxSpeed = with(density) { 18.dp.toPx() }
+
+    // Each photo's cell reaches halfway into the gaps around it, so a finger between two photos still hits one.
+    val slack = with(density) { gap.toPx() } / 2 + 1
+    fun photoAt(point: Offset): Int? = state.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+        item.key is Long && point.x >= item.offset.x - slack && point.x < item.offset.x + item.size.width + slack &&
+            point.y >= item.offset.y - slack && point.y < item.offset.y + item.size.height + slack
+    }?.let { latestPositions[it.key as Long] }
+
+    fun extend(point: Offset) {
+        val index = photoAt(point) ?: return
+        if (index == drag.current) return
+        drag.current = index
+        val range = latestPhotos.subList(minOf(drag.anchor, index), maxOf(drag.anchor, index) + 1).map { it.id }
+        val next = if (drag.adding) drag.base + range else drag.base - range.toSet()
+        if (next != latestSelection) {
+            view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_FREQUENT_TICK)
+            latestSelect(next)
+        }
+    }
+
+    LaunchedEffect(drag.speed) {
+        val speed = drag.speed
+        if (speed == 0f) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { }
+            state.scrollBy(speed)
+            extend(drag.point)
+        }
+    }
+
+    return pointerInput(state) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val press = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            val index = photoAt(press.position) ?: return@awaitEachGesture
+            val id = latestPhotos[index].id
+            val base = latestSelection.orEmpty()
+            drag.anchor = index
+            drag.current = index
+            drag.base = base
+            drag.adding = id !in base
+            drag.point = press.position
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            latestSelect(if (drag.adding) base + id else base - id)
+            // Take the rest of the gesture before the grid sees it: no scrolling, and no tap on release.
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == press.id } ?: break
+                change.consume()
+                if (!change.pressed) break
+                drag.point = change.position
+                drag.speed = when {
+                    change.position.y < edgeTop -> -maxSpeed * ((edgeTop - change.position.y) / edgeTop).coerceIn(0.2f, 1f)
+                    change.position.y > size.height - edgeBottom ->
+                        maxSpeed * ((change.position.y - (size.height - edgeBottom)) / edgeBottom).coerceIn(0.2f, 1f)
+                    else -> 0f
+                }
+                extend(change.position)
+            }
+            drag.speed = 0f
+        }
+    }
+}
+
+private class DragSelection {
+    var anchor = 0
+    var current = 0
+    var base: Set<Long> = emptySet()
+    var adding = true
+    var point = Offset.Zero
+    var speed by mutableFloatStateOf(0f)
 }
 
 @Composable
