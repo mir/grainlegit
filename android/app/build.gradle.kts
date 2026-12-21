@@ -15,8 +15,8 @@ android {
         applicationId = "dev.grainlegit.editor"
         minSdk = 36
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.17"
+        versionCode = 18
+        versionName = "0.18"
         ndk.abiFilters.add("arm64-v8a")
     }
 
