@@ -289,7 +289,7 @@ internal fun CropControls(
     }
 }
 
-internal enum class EditorSymbol { Down, Close, Back, Undo, Redo, Compare, Check, Rotate, FlipX, FlipY, Auto, Erase, Lens, Film, Adjust }
+internal enum class EditorSymbol { Down, Close, Back, Undo, Redo, Compare, Check, Rotate, FlipX, FlipY, Auto, Erase, Lens, Film, Adjust, Share, Delete }
 
 @Composable
 internal fun Glyph(symbol: EditorSymbol, color: Color, modifier: Modifier = Modifier.size(22.dp)) {
@@ -354,6 +354,16 @@ internal fun Glyph(symbol: EditorSymbol, color: Color, modifier: Modifier = Modi
                 line(4f, 7f, 12.5f, 7f); line(17.5f, 7f, 20f, 7f); path.addOval(Rect(Offset(15f, 7f), 2.5f))
                 line(4f, 12f, 6.5f, 12f); line(11.5f, 12f, 20f, 12f); path.addOval(Rect(Offset(9f, 12f), 2.5f))
                 line(4f, 17f, 10.5f, 17f); line(15.5f, 17f, 20f, 17f); path.addOval(Rect(Offset(13f, 17f), 2.5f))
+            }
+            EditorSymbol.Share -> {
+                path.addOval(Rect(Offset(17.5f, 5.5f), 2.5f)); path.addOval(Rect(Offset(6.5f, 12f), 2.5f))
+                path.addOval(Rect(Offset(17.5f, 18.5f), 2.5f))
+                line(15.3f, 6.8f, 8.7f, 10.7f); line(8.7f, 13.3f, 15.3f, 17.2f)
+            }
+            EditorSymbol.Delete -> {
+                line(4f, 6.5f, 20f, 6.5f); line(9.5f, 6.5f, 9.5f, 4f, 14.5f, 4f, 14.5f, 6.5f)
+                line(6f, 6.5f, 7f, 20f, 17f, 20f, 18f, 6.5f)
+                line(10f, 10.5f, 10f, 16f); line(14f, 10.5f, 14f, 16f)
             }
             EditorSymbol.FlipY -> {
                 line(3f, 12f, 21f, 12f); line(6f, 9f, 18f, 3f, 18f, 9f, 6f, 9f)
