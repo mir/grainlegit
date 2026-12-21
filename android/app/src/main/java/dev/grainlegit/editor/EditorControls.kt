@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
@@ -425,6 +426,8 @@ internal fun Ruler(
         latestFinish()
     }
     val track = rememberLayerBackdrop()
+    val view = LocalView.current
+    val haptics = remember(view) { SliderHaptics(view) }
     // While dragging, the thumb follows the finger; values snap to steps and the photo catches up.
     var dragPosition by remember(tool) { mutableStateOf<Float?>(null) }
     BoxWithConstraints(Modifier.fillMaxWidth().height(42.dp), contentAlignment = Alignment.CenterStart) {
@@ -452,6 +455,17 @@ internal fun Ruler(
                 return ((x - inset) / (size.width - 2 * inset)).coerceIn(0f, 1f)
             }
             fun valueAt(x: Float) = tool.rulerValue(fractionAt(x), top)
+            val aperture = tool == Tool.LensAperture
+            val stops = if (aperture) tool.steps else tool.rulerSteps(top)
+            // The default's stop on this ruler, or null when it lies off the ruler.
+            fun defaultStop(): Float? = (tool.rulerPosition(latestDefault, top) * stops)
+                .takeIf { latestDefault in tool.min..top }
+            // Within about a step of the default, the thumb holds on the default so it is easy to land on.
+            fun stickyDefault(x: Float): Float? {
+                if (aperture) return null
+                val stop = defaultStop() ?: return null
+                return stop.takeIf { abs(fractionAt(x) * stops - it) < 1f }
+            }
             suspend fun AwaitPointerEventScope.trackSliderGesture(down: PointerInputChange): Float? {
                 var editing = false
                 try {
@@ -470,9 +484,13 @@ internal fun Ruler(
                             latestStart()
                             pressThumb(true)
                             editing = true
+                            haptics.reset((fractionAt(down.position.x) * stops).roundToInt())
                         }
-                        dragPosition = fractionAt(change.position.x)
-                        latestChange(valueAt(change.position.x))
+                        val sticky = stickyDefault(change.position.x)
+                        dragPosition = if (sticky != null) sticky / stops else fractionAt(change.position.x)
+                        val stop = sticky?.roundToInt() ?: (fractionAt(change.position.x) * stops).roundToInt()
+                        haptics.step(stop, stops, defaultStop()?.roundToInt(), everyStopIsFirm = aperture)
+                        latestChange(if (sticky != null) latestDefault else valueAt(change.position.x))
                         change.consume()
                         if (!change.pressed) return null
                     }
@@ -491,6 +509,7 @@ internal fun Ruler(
                 val tapped = if (secondDown == null) valueAt(firstTap)
                     else if (trackSliderGesture(secondDown) != null) latestDefault else null
                 if (tapped != null) {
+                    haptics.confirm()
                     commitValue(tapped)
                     // A brief swell so the thumb visibly answers the tap.
                     scope.launch {
@@ -534,6 +553,8 @@ internal fun CurveControls(
     val colors = listOf(accent, Color(0xFFF09A99), Color(0xFFA3DAA1), Color(0xFFA2BEF5))
     val active by rememberUpdatedState(curves)
     val updateCurves by rememberUpdatedState(change)
+    val view = LocalView.current
+    val haptics = remember(view) { SliderHaptics(view) }
     GlassDock {
         // A darker well keeps the curve readable over bright photos.
         Canvas(Modifier.fillMaxWidth().height(148.dp).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
@@ -546,9 +567,13 @@ internal fun CurveControls(
                     val start = active[channel][point]
                     val height = size.height - 2 * inset
                     down.consume()
+                    // Click stops where the point crosses a grid line; its own line is the neutral curve.
+                    var previous = start
                     drag(down.id) { event ->
                         val delta = (down.position.y - event.position.y) / (3f * height)
                         val output = (start + delta).coerceIn(0f, 1f)
+                        haptics.crossLines(previous, output, lines = 4, neutral = point)
+                        previous = output
                         updateCurves(active.mapIndexed { index, curve ->
                             if (index != channel) curve else curve.mapIndexed { i, value ->
                                 if (i == point) output else value
