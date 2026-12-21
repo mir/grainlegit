@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -285,6 +286,9 @@ internal fun Gallery(recents: List<RecentEdit>, open: (Uri) -> Unit, resume: (Re
                 HomeTab.Edited -> EditedGrid(recents, editedGrid, bottomInset, resume)
             }
         }
+        // Keep the clock and battery readable over photos scrolling under the status bar.
+        Box(Modifier.fillMaxWidth().height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp)
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent))))
         CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
             Row(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
