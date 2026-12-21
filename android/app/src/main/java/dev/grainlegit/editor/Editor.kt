@@ -8,6 +8,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
+import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -142,6 +143,8 @@ internal fun Editor() {
     var photoError by remember { mutableStateOf<String?>(null) }
     var renderError by remember { mutableStateOf<String?>(null) }
     var exportMessage by remember { mutableStateOf<String?>(null) }
+    // The last JPEG saved from this photo, offered to the share sheet next to the export message.
+    var exported by remember { mutableStateOf<Uri?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
     val exportCancel = remember { AtomicBoolean() }
@@ -219,6 +222,7 @@ internal fun Editor() {
         saveCurrent()
         dispatch(EditorAction.Open(entry))
         exportMessage = null
+        exported = null
     }
 
     fun goBack() {
@@ -669,6 +673,7 @@ internal fun Editor() {
         val input = original ?: return
         exportCancel.set(false)
         exportMessage = null
+        exported = null
         progress = 0f
         val snapshot = state.edit
         val exportEdit = snapshot.nativeSettings()
@@ -683,11 +688,11 @@ internal fun Editor() {
                         renderer.prepareExportLens(fitTile(input, layout, snapshot.retouches), exportEdit)
                     }
                 }
-                savePhoto(context, renderer, photo.photo, layout, exportSeed, exportEdit, snapshot.retouches,
+                exported = savePhoto(context, renderer, photo.photo, layout, exportSeed, exportEdit, snapshot.retouches,
                     exportCancel) {
                     progress = it
                 }
-                exportMessage = "JPEG saved to your gallery"
+                exportMessage = "Saved to your gallery"
             } catch (cancelled: CancellationException) {
                 exportMessage = "Export cancelled"
                 throw cancelled
@@ -701,10 +706,13 @@ internal fun Editor() {
         exportJob?.start()
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        if (uri == null) {
-            RecentEdits(recents, { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, ::openPhoto)
-        } else {
+    if (uri == null) {
+        Gallery(recents, open = { chosen ->
+            val selected = chosen.toString()
+            openPhoto(recents.firstOrNull { it.uri == selected } ?: RecentEdit(selected, "Photo", Random.nextLong(), Edit()))
+        }, resume = ::openPhoto, openPicker = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) })
+    } else Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        run {
             Box(Modifier.fillMaxWidth().weight(1f).background(background)) {
                 Box(Modifier.fillMaxSize().layerBackdrop(photoBackdrop)) { PreviewSurface(renderer) }
                 CompositionLocalProvider(LocalGlassBackdrop provides photoBackdrop) {
@@ -748,7 +756,11 @@ internal fun Editor() {
                                     exportCancel.set(true)
                                     exportJob?.cancel()
                                 },
-                                dismissExportMessage = { exportMessage = null },
+                                share = exported?.let { saved -> { context.sharePhoto(saved) } },
+                                dismissExportMessage = {
+                                    exportMessage = null
+                                    exported = null
+                                },
                             )
                         }
                         Spacer(Modifier.fillMaxWidth().layout { measurable, constraints ->

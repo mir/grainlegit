@@ -2,7 +2,10 @@ package dev.grainlegit.editor
 
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Rect
 import android.os.Environment
 import android.provider.MediaStore
@@ -34,7 +37,7 @@ internal suspend fun savePhoto(
     retouches: List<Retouch>,
     cancelled: AtomicBoolean,
     progress: (Float) -> Unit,
-) = withContext(Dispatchers.IO) {
+): Uri = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
     val size = layout.output
     require(size.width <= 65535 && size.height <= 65535) { "JPEG dimensions exceed 65535 pixels" }
@@ -101,6 +104,7 @@ internal suspend fun savePhoto(
                 check(updated == 1) { "Android could not publish the exported photo" }
                 published = true
                 progress(1f)
+                uri
             } finally {
                 if (!published) resolver.delete(uri, null, null)
             }
@@ -110,4 +114,15 @@ internal suspend fun savePhoto(
     } finally {
         rows.delete()
     }
+}
+
+/** Opens the system share sheet for a photo this app saved. */
+internal fun Context.sharePhoto(uri: Uri) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "image/jpeg"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(null, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    startActivity(Intent.createChooser(send, null))
 }
