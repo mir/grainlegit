@@ -1,0 +1,477 @@
+package dev.grainlegit.editor
+
+import android.Manifest
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.location.Address
+import android.location.Geocoder
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.LruCache
+import android.util.Size
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.math.roundToInt
+
+internal data class GalleryPhoto(val id: Long, val uri: Uri, val taken: Long)
+
+private sealed interface GalleryItem {
+    data class Day(val date: LocalDate, val photos: List<GalleryPhoto>) : GalleryItem
+    data class Photo(val photo: GalleryPhoto) : GalleryItem
+}
+
+private enum class MediaAccess { Full, Partial, None }
+
+private fun Context.mediaAccess(): MediaAccess = when {
+    ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_IMAGES) ==
+        PackageManager.PERMISSION_GRANTED -> MediaAccess.Full
+    ContextCompat.checkSelfPermission(this, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+        PackageManager.PERMISSION_GRANTED -> MediaAccess.Partial
+    else -> MediaAccess.None
+}
+
+private val mediaPermissions = arrayOf(
+    Manifest.permission.READ_MEDIA_IMAGES,
+    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+    Manifest.permission.ACCESS_MEDIA_LOCATION,
+)
+
+/** Every photo MediaStore can show us, newest first. */
+private fun ContentResolver.loadGallery(): List<GalleryPhoto> {
+    val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+    val columns = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_TAKEN,
+        MediaStore.Images.Media.DATE_MODIFIED)
+    val photos = ArrayList<GalleryPhoto>()
+    query(collection, columns, null, null, null)?.use { cursor ->
+        while (cursor.moveToNext()) {
+            val id = cursor.getLong(0)
+            val taken = if (cursor.isNull(1)) cursor.getLong(2) * 1000 else cursor.getLong(1)
+            photos += GalleryPhoto(id, ContentUris.withAppendedId(collection, id), taken)
+        }
+    }
+    photos.sortWith(compareByDescending<GalleryPhoto> { it.taken }.thenByDescending { it.id })
+    return photos
+}
+
+private fun groupByDay(photos: List<GalleryPhoto>): List<GalleryItem> {
+    val zone = ZoneId.systemDefault()
+    val items = ArrayList<GalleryItem>(photos.size + photos.size / 8)
+    var day: LocalDate? = null
+    var start = 0
+    fun close(end: Int) {
+        val date = day ?: return
+        items += GalleryItem.Day(date, photos.subList(start, end))
+        for (index in start until end) items += GalleryItem.Photo(photos[index])
+    }
+    photos.forEachIndexed { index, photo ->
+        val date = Instant.ofEpochMilli(photo.taken).atZone(zone).toLocalDate()
+        if (date != day) {
+            close(index)
+            day = date
+            start = index
+        }
+    }
+    close(photos.size)
+    return items
+}
+
+private val sameYear = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+private val otherYear = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault())
+
+private fun dayLabel(date: LocalDate): String {
+    val today = LocalDate.now()
+    return when {
+        date == today -> "Today"
+        date == today.minusDays(1) -> "Yesterday"
+        date.year == today.year -> sameYear.format(date)
+        else -> otherYear.format(date)
+    }
+}
+
+/** Thumbnails are small and cheap to recreate, so keep about 48 MiB of them across recompositions. */
+private object Thumbnails {
+    private val cache = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    private val dispatcher = Dispatchers.IO.limitedParallelism(4)
+
+    fun cached(uri: Uri, edge: Int): ImageBitmap? = cache["$uri@$edge"]
+
+    suspend fun load(resolver: ContentResolver, uri: Uri, edge: Int): ImageBitmap? {
+        cached(uri, edge)?.let { return it }
+        return withContext(dispatcher) {
+            runCatching { resolver.loadThumbnail(uri, Size(edge, edge), null).asImageBitmap() }.getOrNull()
+                ?.also { cache.put("$uri@$edge", it) }
+        }
+    }
+}
+
+/** Place names for a day's photos, read from EXIF GPS and the platform geocoder. */
+private object Places {
+    private val names = HashMap<LocalDate, String?>()
+    private val dispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    suspend fun name(context: Context, date: LocalDate, photos: List<GalleryPhoto>): String? {
+        synchronized(names) { if (date in names) return names[date] }
+        if (!Geocoder.isPresent() || ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_MEDIA_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED) return null
+        val place = withContext(dispatcher) {
+            val resolver = context.contentResolver
+            val location = photos.asSequence().take(6).firstNotNullOfOrNull { photo ->
+                runCatching {
+                    resolver.openInputStream(MediaStore.setRequireOriginal(photo.uri))?.use { ExifInterface(it).latLong }
+                }.getOrNull()
+            } ?: return@withContext null
+            val address = suspendCancellableCoroutine<Address?> { continuation ->
+                runCatching {
+                    Geocoder(context, Locale.getDefault()).getFromLocation(location[0], location[1], 1,
+                        object : Geocoder.GeocodeListener {
+                            override fun onGeocode(addresses: MutableList<Address>) =
+                                continuation.resume(addresses.firstOrNull())
+                            override fun onError(message: String?) = continuation.resume(null)
+                        })
+                }.onFailure { continuation.resume(null) }
+            } ?: return@withContext null
+            listOfNotNull(address.countryName, address.locality ?: address.subAdminArea ?: address.adminArea)
+                .distinct().joinToString(", ").ifBlank { null }
+        }
+        synchronized(names) { names[date] = place }
+        return place
+    }
+}
+
+private enum class HomeTab(val label: String) { Photos("Photos"), Edited("Edited") }
+
+/** The home screen: the phone's photos by day, plus the photos edited here. */
+@Composable
+internal fun Gallery(recents: List<RecentEdit>, open: (Uri) -> Unit, resume: (RecentEdit) -> Unit, openPicker: () -> Unit) {
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    var access by remember { mutableStateOf(context.mediaAccess()) }
+    var photos by remember { mutableStateOf<List<GalleryPhoto>?>(null) }
+    var tab by rememberSaveable { mutableStateOf(HomeTab.Photos) }
+    val scope = rememberCoroutineScope()
+
+    fun reload() {
+        access = context.mediaAccess()
+        if (access == MediaAccess.None) {
+            photos = emptyList()
+            return
+        }
+        scope.launch { photos = withContext(Dispatchers.IO) { resolver.loadGallery() } }
+    }
+
+    val permissions = rememberLauncherForActivityResult(RequestMultiplePermissions()) { reload() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        var asked = false
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Partial access can change in Settings or the system picker while we are away.
+            reload()
+            if (access == MediaAccess.None && !asked) {
+                asked = true
+                permissions.launch(mediaPermissions)
+            }
+        }
+    }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) = reload()
+        }
+        resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+
+    val edited = remember(recents) { recents.map { it.uri }.toSet() }
+    val backdrop = rememberLayerBackdrop()
+    val photosGrid = rememberLazyGridState()
+    val editedGrid = rememberLazyGridState()
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+            when (tab) {
+                HomeTab.Photos -> PhotoGrid(photos, access, edited, photosGrid, bottomInset, open,
+                    allow = { permissions.launch(mediaPermissions) }, openPicker)
+                HomeTab.Edited -> EditedGrid(recents, editedGrid, bottomInset, resume)
+            }
+        }
+        // Keep the clock and battery readable over photos scrolling under the status bar.
+        Box(Modifier.fillMaxWidth().height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 12.dp)
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent))))
+        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) {
+            Row(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.height(60.dp).glassCapsule().padding(5.dp)) {
+                    HomeTab.entries.forEach { entry ->
+                        val selected = entry == tab
+                        Box(Modifier.fillMaxHeight().width(96.dp).clip(CircleShape)
+                            .background(if (selected) glassSelected else Color.Transparent)
+                            .clickable { if (selected) scope.launch { entry.grid(photosGrid, editedGrid).animateScrollToItem(0) } else tab = entry },
+                            contentAlignment = Alignment.Center) {
+                            Text(entry.label, color = if (selected) ink else muted, fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun HomeTab.grid(photos: LazyGridState, edited: LazyGridState) = if (this == HomeTab.Photos) photos else edited
+
+private const val columns = 4
+private val gap = 2.dp
+
+@Composable
+private fun HomeTitle(title: String) {
+    Text(title, Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(start = 20.dp, top = 56.dp, bottom = 16.dp),
+        fontSize = 38.sp, lineHeight = 44.sp, color = ink)
+}
+
+@Composable
+private fun PhotoGrid(
+    photos: List<GalleryPhoto>?, access: MediaAccess, edited: Set<String>, state: LazyGridState, bottomInset: Dp,
+    open: (Uri) -> Unit, allow: () -> Unit, openPicker: () -> Unit,
+) {
+    val items = remember(photos) { photos?.let(::groupByDay) ?: emptyList() }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val edge = with(LocalDensity.current) { (maxWidth / columns).roundToPx() }
+        LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(), state,
+            contentPadding = PaddingValues(bottom = bottomInset + 96.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
+            item(key = "title", span = { GridItemSpan(maxLineSpan) }, contentType = "title") { HomeTitle("Photos") }
+            if (access != MediaAccess.Full) {
+                item(key = "access", span = { GridItemSpan(maxLineSpan) }, contentType = "access") {
+                    AccessNotice(access, allow, openPicker)
+                }
+            }
+            if (photos != null && photos.isEmpty() && access != MediaAccess.None) {
+                item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("No photos on this phone yet.", Modifier.padding(20.dp), color = muted)
+                }
+            }
+            items(items, key = { item ->
+                when (item) {
+                    is GalleryItem.Day -> "day-${item.date}"
+                    is GalleryItem.Photo -> item.photo.id
+                }
+            }, span = { item -> GridItemSpan(if (item is GalleryItem.Day) maxLineSpan else 1) }, contentType = { it::class }) { item ->
+                when (item) {
+                    is GalleryItem.Day -> DayHeader(item)
+                    is GalleryItem.Photo -> Thumbnail(item.photo.uri, edge, item.photo.uri.toString() in edited) {
+                        open(item.photo.uri)
+                    }
+                }
+            }
+        }
+        FastScroller(state, items, Modifier.align(Alignment.TopEnd))
+    }
+}
+
+@Composable
+private fun DayHeader(day: GalleryItem.Day) {
+    val context = LocalContext.current
+    val place by produceState(null as String?, day.date) { value = Places.name(context, day.date, day.photos) }
+    Row(Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(dayLabel(day.date), color = ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        place?.let {
+            Text("|", Modifier.padding(horizontal = 10.dp), color = muted, fontSize = 15.sp)
+            Text(it, color = ink, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun Thumbnail(uri: Uri, edge: Int, edited: Boolean, onClick: () -> Unit) {
+    val resolver = LocalContext.current.contentResolver
+    val bitmap by produceState(Thumbnails.cached(uri, edge), uri, edge) {
+        if (value == null) value = Thumbnails.load(resolver, uri, edge)
+    }
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).background(panelColor).clickable(onClick = onClick)) {
+        bitmap?.let { Image(it, contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        if (edited) {
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp).background(Color.White, CircleShape))
+        }
+    }
+}
+
+@Composable
+private fun AccessNotice(access: MediaAccess, allow: () -> Unit, openPicker: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(18.dp))
+        .background(panelColor).padding(16.dp)) {
+        Text(if (access == MediaAccess.Partial) "Showing the photos you allowed." else "Allow photo access to browse your gallery here.",
+            style = MaterialTheme.typography.bodyLarge)
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = allow) { Text(if (access == MediaAccess.Partial) "Choose more" else "Allow access") }
+            TextButton(onClick = openPicker) { Text("Open one photo") }
+        }
+    }
+}
+
+/** A thumb on the right edge, shown while scrolling, that jumps through months of photos. */
+@Composable
+private fun FastScroller(state: LazyGridState, items: List<GalleryItem>, modifier: Modifier) {
+    if (items.size < 200) return
+    val scope = rememberCoroutineScope()
+    var dragging by remember { mutableStateOf(false) }
+    var shown by remember { mutableStateOf(false) }
+    val scrolling = state.isScrollInProgress
+    LaunchedEffect(scrolling, dragging) {
+        if (scrolling || dragging) shown = true else { delay(1500); shown = false }
+    }
+    if (!shown) return
+    val fraction by remember(items) {
+        derivedStateOf {
+            val total = state.layoutInfo.totalItemsCount
+            if (total <= 1) 0f else (state.firstVisibleItemIndex.toFloat() / (total - 1)).coerceIn(0f, 1f)
+        }
+    }
+    var height by remember { mutableIntStateOf(0) }
+    val thumb = 48.dp
+    val thumbPx = with(LocalDensity.current) { thumb.toPx() }
+    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 96.dp
+    Box(modifier.fillMaxHeight().padding(top = top, bottom = bottom).onSizeChanged { height = it.height }) {
+        val offset = ((height - thumbPx) * fraction).roundToInt()
+        Row(Modifier.align(Alignment.TopEnd).offset { IntOffset(0, offset) }, verticalAlignment = Alignment.CenterVertically) {
+            if (dragging) {
+                val day = items.getOrNull((state.firstVisibleItemIndex - 1).coerceAtLeast(0))?.let { item ->
+                    when (item) {
+                        is GalleryItem.Day -> item.date
+                        is GalleryItem.Photo -> Instant.ofEpochMilli(item.photo.taken).atZone(ZoneId.systemDefault()).toLocalDate()
+                    }
+                }
+                if (day != null) {
+                    Text(otherYear.format(day), Modifier.padding(end = 10.dp).background(controlColor, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 6.dp), color = ink, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            Box(Modifier.padding(end = 4.dp).size(width = 8.dp, height = thumb).background(Color.White.copy(alpha = 0.75f), CircleShape))
+        }
+        // Only this narrow strip takes touches, so the rest of the grid keeps scrolling normally.
+        Box(Modifier.align(Alignment.TopEnd).fillMaxHeight().width(36.dp).pointerInput(items) {
+            fun jump(y: Float) {
+                val travel = (size.height - thumbPx).coerceAtLeast(1f)
+                val target = ((y - thumbPx / 2) / travel).coerceIn(0f, 1f)
+                val index = (target * (state.layoutInfo.totalItemsCount - 1)).roundToInt()
+                scope.launch { state.scrollToItem(index) }
+            }
+            detectVerticalDragGestures(
+                onDragStart = { dragging = true; jump(it.y) },
+                onDragEnd = { dragging = false }, onDragCancel = { dragging = false },
+            ) { change, _ -> change.consume(); jump(change.position.y) }
+        })
+    }
+}
+
+@Composable
+private fun EditedGrid(recents: List<RecentEdit>, state: LazyGridState, bottomInset: Dp, resume: (RecentEdit) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val edge = with(LocalDensity.current) { (maxWidth / columns).roundToPx() }
+        LazyVerticalGrid(GridCells.Fixed(columns), Modifier.fillMaxSize(), state,
+            contentPadding = PaddingValues(bottom = bottomInset + 96.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(gap)) {
+            item(key = "title", span = { GridItemSpan(maxLineSpan) }) { HomeTitle("Edited") }
+            if (recents.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Photos you edit appear here.", Modifier.padding(horizontal = 20.dp), color = muted)
+                }
+            }
+            items(recents, key = { it.uri }) { entry ->
+                Thumbnail(Uri.parse(entry.uri), edge, edited = false) { resume(entry) }
+            }
+        }
+    }
+}

@@ -40,14 +40,14 @@ internal fun EditorToolbar(
     modifier: Modifier, state: EditorState, hasPhoto: Boolean, comparing: Boolean,
     exportProgress: Float?, exportMessage: String?,
     dispatch: (EditorAction) -> Unit, back: () -> Unit, compare: (Boolean) -> Unit,
-    apply: () -> Unit, export: () -> Unit, cancelExport: () -> Unit, dismissExportMessage: () -> Unit,
+    apply: () -> Unit, export: () -> Unit, cancelExport: () -> Unit, share: (() -> Unit)?, dismissExportMessage: () -> Unit,
 ) {
     val mode = state.mode
     val erasing = (mode as? EditorMode.Erase)?.session
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            GlassIconButton(if (mode != null) "Cancel" else "Recent edits",
+            GlassIconButton(if (mode != null) "Cancel" else "Gallery",
                 if (mode != null) EditorSymbol.Close else EditorSymbol.Back,
                 enabled = exportProgress == null, action = back)
             if (mode != null) {
@@ -87,7 +87,8 @@ internal fun EditorToolbar(
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                 .glassPanel(20.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(exportMessage, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = dismissExportMessage) { Text("Dismiss") }
+                if (share != null) GlassButton("Share", prominent = true, onClick = share)
+                TextButton(onClick = dismissExportMessage) { Text(if (share != null) "Done" else "Dismiss") }
             }
         }
     }
