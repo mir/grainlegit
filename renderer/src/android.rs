@@ -1,6 +1,6 @@
 use crate::detail;
 use crate::edit::{AndroidEdit, Edit};
-use crate::gpu::Gpu;
+use crate::gpu::{Gpu, INTERRUPT, INTERRUPTED};
 use crate::preview::{Frame, Photo, Presenter};
 use crate::source::{self, Patch, PatchGrain};
 use jni::objects::{
@@ -202,6 +202,7 @@ impl Engine {
             ));
         }
         let gpu = pollster::block_on(Gpu::new(&adapter))?;
+        log(&format!("GPU clock control: {}", gpu.has_clock()));
         let surface = Surface::new(surface, window, &adapter, &gpu)?;
         log(&format!(
             "Vulkan setup {:.1} ms",
@@ -218,13 +219,14 @@ impl Engine {
         })
     }
 
-    fn draw(&mut self, frame: Frame) -> Result<(), String> {
+    /// Draws a frame and returns whether its grain is approximate; see [Frame::live].
+    fn draw(&mut self, frame: Frame) -> Result<bool, String> {
         let Some(surface) = self.surface.as_ref() else {
-            return Ok(());
+            return Ok(false);
         };
         let size = [surface.config.width, surface.config.height];
         if size.contains(&0) {
-            return Ok(());
+            return Ok(false);
         }
         // Finish the film processing before taking a buffer from the surface. The UI composites the
         // preview, so a buffer queued while the GPU is still busy would stall the UI until it finishes.
@@ -234,7 +236,7 @@ impl Engine {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("editor film"),
             });
-        let bindings = surface.presenter.prepare(
+        let prepared = surface.presenter.prepare(
             &self.gpu,
             &mut encoder,
             size,
@@ -263,14 +265,12 @@ impl Engine {
             });
         surface
             .presenter
-            .draw(&mut encoder, &view, bindings.as_ref());
-        let submitted = self.gpu.queue.submit([encoder.finish()]);
+            .draw(&mut encoder, &view, prepared.bindings.as_ref());
+        // Do not wait for this small pass: it queues behind the UI's own GPU work, and the next
+        // frame can start meanwhile.
+        self.gpu.queue.submit([encoder.finish()]);
         texture.present();
-        self.gpu
-            .device
-            .poll(wgpu::PollType::wait_for(submitted))
-            .map_err(|error| format!("GPU completion failed {error:?}"))?;
-        Ok(())
+        Ok(prepared.live)
     }
 }
 
@@ -532,6 +532,8 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_mount(
         if surface.is_null() {
             return with_engine(handle, |engine| {
                 engine.surface = None;
+                engine.gpu.raise_clock(false);
+                engine.gpu.trim(0);
                 Ok(handle)
             });
         }
@@ -588,9 +590,10 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_setSource(
             if width <= 0 || height <= 0 {
                 return Err("Invalid source dimensions".into());
             }
-            let fit = engine
+            let mut fit = engine
                 .gpu
                 .image(prepare_source(env, &engine.gpu, &tile)?, [0, 0]);
+            fit.interactive = true;
             engine.photo = Some(Photo {
                 size: [width as u32, height as u32],
                 seed: seed as u64,
@@ -623,7 +626,9 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_setDetail(
                 {
                     return Err("Preview crop is outside the photo".into());
                 }
-                photo.detail = Some(engine.gpu.image(source, [x as u32, y as u32]));
+                let mut detail = engine.gpu.image(source, [x as u32, y as u32]);
+                detail.interactive = true;
+                photo.detail = Some(detail);
             }
             Ok(())
         })
@@ -642,7 +647,11 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_draw(
     scale: jfloat,
     use_detail: jboolean,
     preview_to_source: JFloatArray,
-) {
+    live: jboolean,
+) -> jint {
+    const EXACT: jint = 0;
+    const LIVE: jint = 1;
+    const STOPPED: jint = 2;
     call(env, |env| {
         let edit = if edit.is_null() {
             Edit::default()
@@ -664,16 +673,55 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_draw(
             if ![x, y, scale].iter().all(|v| v.is_finite()) || scale <= 0.0 {
                 return Err("Invalid preview settings".into());
             }
-            engine.draw(Frame {
+            engine.gpu.interruptible.set(live == 0);
+            let drawn = engine.draw(Frame {
                 edit,
                 compare: compare != 0,
                 center: [x, y],
                 scale,
                 use_detail: use_detail != 0,
                 preview_to_source,
-            })
+                live: live != 0,
+            });
+            engine.gpu.interruptible.set(false);
+            // An approximate frame means a slider is moving; a stopped one, that it moved again.
+            engine.gpu.raise_clock(match &drawn {
+                Ok(live) => *live,
+                Err(error) => error == INTERRUPTED,
+            });
+            match drawn {
+                Ok(true) => Ok(LIVE),
+                Ok(false) => Ok(EXACT),
+                Err(error) if error == INTERRUPTED => Ok(STOPPED),
+                Err(error) => Err(error),
+            }
+        })
+    })
+}
+
+/// Lets the GPU clock drop again if a slider stopped without an exact draw after it.
+#[no_mangle]
+pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_relax(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    call(env, |_| {
+        with_engine(handle, |engine| {
+            engine.gpu.raise_clock(false);
+            Ok(())
         })
     });
+}
+
+/// Called from any thread. Stops a refining draw at its next stage, or allows the next one to run.
+#[no_mangle]
+pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_interrupt(
+    _env: JNIEnv,
+    _class: JClass,
+    stop: jboolean,
+) {
+    INTERRUPT.store(stop != 0, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[no_mangle]

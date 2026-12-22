@@ -438,7 +438,7 @@ internal fun Ruler(
     val track = rememberLayerBackdrop()
     val view = LocalView.current
     val haptics = remember(view) { SliderHaptics(view) }
-    // While dragging, the thumb follows the finger; values snap to steps and the photo catches up.
+    // While dragging, the thumb and the photo follow the finger; the value snaps to a stop on release.
     var dragPosition by remember(tool) { mutableStateOf<Float?>(null) }
     BoxWithConstraints(Modifier.fillMaxWidth().height(42.dp), contentAlignment = Alignment.CenterStart) {
         val trackWidth = constraints.maxWidth.toFloat()
@@ -478,6 +478,7 @@ internal fun Ruler(
             }
             suspend fun AwaitPointerEventScope.trackSliderGesture(down: PointerInputChange): Float? {
                 var editing = false
+                var snapped = 0f
                 try {
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return null
@@ -500,13 +501,15 @@ internal fun Ruler(
                         dragPosition = if (sticky != null) sticky / stops else fractionAt(change.position.x)
                         val stop = sticky?.roundToInt() ?: (fractionAt(change.position.x) * stops).roundToInt()
                         haptics.step(stop, stops, defaultStop()?.roundToInt(), everyStopIsFirm = aperture)
-                        latestChange(if (sticky != null) latestDefault else valueAt(change.position.x))
+                        snapped = if (sticky != null) latestDefault else valueAt(change.position.x)
+                        latestChange(if (sticky != null) snapped else tool.rulerDragValue(fractionAt(change.position.x), top))
                         change.consume()
                         if (!change.pressed) return null
                     }
                 } finally {
                     if (editing) {
                         dragPosition = null
+                        latestChange(snapped)
                         latestFinish()
                         pressThumb(false)
                     }
@@ -542,7 +545,8 @@ internal fun Ruler(
             }
         }
         val position = dragPosition ?: tool.rulerPosition(amount, top)
-        GlassThumb(track, (inset + (trackWidth - 2 * inset) * position) / trackWidth, { press.value }, trackWidth)
+        GlassThumb(track, (inset + (trackWidth - 2 * inset) * position) / trackWidth, { press.value }, trackWidth,
+            dragging = dragPosition != null)
     }
 }
 

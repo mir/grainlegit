@@ -239,7 +239,7 @@ internal fun Editor() {
         }
     }
 
-    val renderer = remember { Renderer { renderError = it } }
+    val renderer = remember { Renderer(context.applicationContext) { renderError = it } }
     val saveLatest by rememberUpdatedState(::saveCurrent)
     DisposableEffect(renderer) {
         onDispose {

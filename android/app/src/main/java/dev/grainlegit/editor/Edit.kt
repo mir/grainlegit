@@ -90,6 +90,17 @@ internal enum class Tool(
         return if (logarithmic) ln(bounded / min) / ln(max / min) else (bounded - min) / (max - min)
     }
 
+    /** The value under a moving thumb, between the stops that [rulerValue] snaps to. */
+    fun rulerDragValue(position: Float, top: Float = max): Float {
+        val fraction = position.coerceIn(0f, 1f)
+        if (this == LensAperture) {
+            val stop = minOf((fraction * steps).toInt(), steps - 1)
+            return lensStops[stop] + (lensStops[stop + 1] - lensStops[stop]) * (fraction * steps - stop)
+        }
+        if (top == max && logarithmic) return min * (max / min).pow(fraction)
+        return min + (top - min) * fraction
+    }
+
     fun rulerValue(position: Float, top: Float = max): Float {
         if (top != max) {
             val stops = rulerSteps(top)

@@ -197,6 +197,7 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             scale: 1.0,
             use_detail: true,
             preview_to_source: None,
+            live: false,
         };
         for expected in [&full_scan, &source] {
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -1005,6 +1006,133 @@ fn baked_grain_residual_matches_two_independent_renders() {
         for ((&with, &without), &residual) in grainy.iter().zip(&clean).zip(&encoded) {
             let expected = (i16::from(with) - i16::from(without) + 128).clamp(0, 255) as u8;
             assert_eq!(residual, expected);
+        }
+    });
+}
+
+#[test]
+fn live_preview_matches_exact_grain() {
+    pollster::block_on(async {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL,
+            ..Default::default()
+        });
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let gpu = Gpu::new(&adapter).await.unwrap();
+        // Eight flat tones, wide enough to measure mean and grain in each.
+        let size = [512, 256];
+        let rgba: Vec<_> = (0..size[0] * size[1])
+            .flat_map(|i| {
+                let tone = 30 + 25 * (i % size[0] / 64) as u8;
+                [tone, tone, tone, 255]
+            })
+            .collect();
+        let whole = [0, 0, size[0], size[1]];
+        let exact = |edit: &Edit| {
+            let mut image = gpu.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            gpu.read_rgb(&mut image, edit, size, SEED, whole, None)
+                .unwrap()
+        };
+        let live = |from: &Edit, to: &Edit| {
+            let mut image = gpu.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            image.interactive = true;
+            gpu.read_rgb(&mut image, from, size, SEED, whole, None)
+                .unwrap();
+            // Another live frame first: approximations must not build on each other.
+            let mut passing = *from;
+            passing.adjust.light[0] = 0.3;
+            for edit in [&passing, to] {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                assert!(gpu
+                    .encode_live(&mut encoder, &mut image, edit, size, SEED, None)
+                    .unwrap());
+                gpu.queue.submit([encoder.finish()]);
+            }
+            let encoder = gpu.device.create_command_encoder(&Default::default());
+            gpu.read_rgb_texture(encoder, &image.output, whole).unwrap()
+        };
+        // Mean and RMS grain of a tone, away from its edges.
+        let measure = |rgb: &[u8], tone: usize| {
+            let values: Vec<_> = (0..size[1] as usize)
+                .flat_map(|y| (8..56).map(move |x| (y * size[0] as usize + tone * 64 + x) * 3 + 1))
+                .map(|index| f64::from(rgb[index]))
+                .collect();
+            let count = values.len() as f64;
+            let mean = values.iter().sum::<f64>() / count;
+            let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+            (mean, variance.sqrt())
+        };
+
+        for (stock, colour) in [("generic", 1.0), ("generic", 0.4), ("portra-400", 0.4)] {
+            let mut start = Edit::default();
+            start.film.set("--negative-stock", stock).unwrap();
+            start.film.grain_colour = colour;
+            start.film.grain_size = 6.0; // Strong grain, so errors in it stand out.
+
+            let same = live(&start, &start);
+            let expected = exact(&start);
+            let worst = same.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b));
+            assert!(worst.max().unwrap() <= 1, "{stock} {colour}: jumps at rest");
+
+            let change = |apply: fn(&mut Edit)| {
+                let mut edit = start;
+                apply(&mut edit);
+                edit
+            };
+            for (name, edit) in [
+                ("brighter", change(|e| e.adjust.light[0] = 1.0)),
+                ("darker", change(|e| e.adjust.light[0] = -1.0)),
+                ("contrast", change(|e| e.adjust.tones[0] = 0.5)),
+                ("film exposure", change(|e| e.film.exposure = 1.0)),
+                ("development", change(|e| e.film.development = 1.0)),
+                (
+                    "vignette",
+                    change(|e| {
+                        e.lens.aperture = 1.4;
+                        e.lens.vignette = -1.0;
+                    }),
+                ),
+                ("grain colour", change(|e| e.film.grain_colour = 0.1)),
+                ("grain strength", change(|e| e.film.grain_strength = 1.5)),
+            ] {
+                let approximate = live(&start, &edit);
+                let expected = exact(&edit);
+                for tone in 0..8 {
+                    let (mean, grain) = measure(&approximate, tone);
+                    let (exact_mean, exact_grain) = measure(&expected, tone);
+                    eprintln!("{stock} {colour} {name} {tone}: mean {mean:.1}/{exact_mean:.1} grain {grain:.2}/{exact_grain:.2}");
+                    assert!(
+                        (mean - exact_mean).abs() < 1.0,
+                        "{stock} {name} {tone} mean"
+                    );
+                    assert!(
+                        (grain - exact_grain).abs() < 0.1 + 0.08 * exact_grain,
+                        "{stock} {name} {tone} grain"
+                    );
+                }
+            }
+        }
+
+        // New clouds come from a half-size draft, whose grain only has to look alike.
+        for (grain, grain_size) in [(1.0, 2.0), (1.0, 5.0), (2.5, 3.0), (1.0, 12.0)] {
+            let mut edit = Edit::default();
+            edit.film.grain = grain;
+            edit.film.grain_size = grain_size;
+            let approximate = live(&Edit::default(), &edit);
+            let expected = exact(&edit);
+            for tone in 0..8 {
+                let (mean, grain_rms) = measure(&approximate, tone);
+                let (exact_mean, exact_rms) = measure(&expected, tone);
+                eprintln!("draft {grain} {grain_size} {tone}: mean {mean:.1}/{exact_mean:.1} grain {grain_rms:.2}/{exact_rms:.2}");
+                assert!(
+                    (mean - exact_mean).abs() < 1.5,
+                    "draft {grain_size} {tone} mean"
+                );
+                assert!(
+                    (grain_rms - exact_rms).abs() < 0.2 + 0.25 * exact_rms,
+                    "draft {grain_size} {tone} grain"
+                );
+            }
         }
     });
 }

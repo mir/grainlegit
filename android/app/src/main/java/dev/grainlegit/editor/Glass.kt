@@ -74,6 +74,7 @@ import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.Capsule
 import com.kyant.shapes.RoundedRectangle
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -382,15 +383,21 @@ private val thumbMoveSpec = spring(1f, 1000f, 0.0005f)
 private val thumbSize = androidx.compose.ui.unit.DpSize(40.dp, 24.dp)
 
 // The slider thumb: a white pill at rest that turns into a magnifying glass lens while held.
-// [track] is the ruler drawn beneath it; [position] is the thumb's place on the track, 0..1.
+// [track] is the ruler drawn beneath it; [position] is the thumb's place on the track, 0..1. The thumb
+// glides to a new position, except while [dragging], when it stays exactly under the finger.
 @Composable
-internal fun GlassThumb(track: com.kyant.backdrop.backdrops.LayerBackdrop, position: Float, press: () -> Float, trackWidth: Float) {
+internal fun GlassThumb(
+    track: com.kyant.backdrop.backdrops.LayerBackdrop, position: Float, press: () -> Float, trackWidth: Float,
+    dragging: Boolean,
+) {
     val backdrop = LocalGlassBackdrop.current
     val capsule = remember { Capsule() }
     val moving = remember { Animatable(position) }
     val target by rememberUpdatedState(position)
+    val held by rememberUpdatedState(dragging)
+    // While dragging, the spring only supplies the velocity that stretches the thumb.
     LaunchedEffect(Unit) {
-        androidx.compose.runtime.snapshotFlow { target }.collect { moving.animateTo(it, thumbMoveSpec) }
+        androidx.compose.runtime.snapshotFlow { target }.collectLatest { moving.animateTo(it, thumbMoveSpec) }
     }
     val magnifiedTrack = com.kyant.backdrop.backdrops.rememberBackdrop(track) { drawTrack ->
         // At rest the ruler is hidden behind the white pill; pressed, it shows through at full size.
@@ -400,7 +407,7 @@ internal fun GlassThumb(track: com.kyant.backdrop.backdrops.LayerBackdrop, posit
     Box(
         Modifier
             .graphicsLayer {
-                translationX = (-size.width / 2f + trackWidth * moving.value)
+                translationX = (-size.width / 2f + trackWidth * (if (held) target else moving.value))
                     .coerceIn(-size.width / 4f, trackWidth - size.width * 3f / 4f)
             }
             .drawBackdrop(

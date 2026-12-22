@@ -1,4 +1,11 @@
 // Generic direct scan, ported from the original Metal renderer.
+//
+// This module is compiled without bounds checks, so every index must stay in range by itself:
+// - emulsion::padding rejects halos over 256, and no cloud radius exceeds the halo, so `sites`
+//   holds each row and its halos.
+// - Gpu::expose picks `rows` so that three layers of sample_rows() * pitch() fit in `scratch`.
+// - Tones are clamped to the table size. Alias tables exist whenever `stochastic` is set.
+// - Input textures are at least `width` by `height`, which clamp every coordinate.
 struct Band {
     width: u32,
     height: u32,
@@ -16,7 +23,7 @@ struct Band {
 }
 
 const RATE_START = 18u;
-const LANES = 32u;
+const LANES = 128u;
 const LOG_TWO_OF_TEN = 3.3219280949;
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -24,7 +31,7 @@ const LOG_TWO_OF_TEN = 3.3219280949;
 @group(0) @binding(2) var<uniform> band: Band;
 @group(0) @binding(3) var<storage, read_write> scratch: array<vec2<f32>>;
 @group(0) @binding(4) var<storage, read> emulsion: array<u32>;
-var<workgroup> sites: array<vec2<f32>, 544>; // 32 lanes + two 256-site halos.
+var<workgroup> sites: array<vec2<f32>, 640>; // 128 lanes + two 256-site halos.
 
 fn mix_bits(input: u32) -> u32 {
     var value = input;
@@ -105,7 +112,8 @@ fn poisson(row: u32, initial_state: u32) -> f32 {
     return round(rate);
 }
 
-fn sample_sites(x: i32, y: i32, layer: u32) -> vec2<f32> {
+// The emulsion table row with this site's event rate for the fine clouds.
+fn site_row(x: i32, y: i32, layer: u32) -> u32 {
     let source_x = clamp(x, 0, i32(2u * band.width - 1u)) >> 1u;
     let source_y = clamp(y, 0, i32(2u * band.height - 1u)) >> 1u;
     let pixel = textureLoad(source, vec2(source_x, source_y), 0).rgb;
@@ -117,11 +125,18 @@ fn sample_sites(x: i32, y: i32, layer: u32) -> vec2<f32> {
     } else {
         tone = (u32(pixel[layer]) * (band.tones - 1u) + 32767u) / 65535u;
     }
-    let row = 2u * layer * band.tones + tone;
+    return 2u * layer * band.tones + tone;
+}
+
+fn sample_events(row: u32, x: i32, y: i32, layer: u32) -> vec2<f32> {
     let position = mix_bits(bitcast<u32>(x) + 2u * band.origin.x + band.seed.x)
         ^ mix_bits(bitcast<u32>(y) + 2u * band.origin.y + band.seed.y + layer * 0x9e3779b9u);
     return vec2(poisson(row, mix_bits(position + 0x682f0161u)),
                 poisson(row + band.tones, mix_bits(position + 0x963a412fu)));
+}
+
+fn sample_sites(x: i32, y: i32, layer: u32) -> vec2<f32> {
+    return sample_events(site_row(x, y, layer), x, y, layer);
 }
 
 fn pitch() -> u32 {
@@ -132,7 +147,7 @@ fn sample_rows() -> u32 {
     return band.rows * 2u + 2u * band.halo;
 }
 
-@compute @workgroup_size(32)
+@compute @workgroup_size(LANES)
 fn form_rows(@builtin(global_invocation_id) at: vec3<u32>,
              @builtin(local_invocation_id) lane: vec3<u32>) {
     let start = i32(at.x - lane.x) - i32(band.halo);
@@ -187,4 +202,99 @@ fn scan(@builtin(global_invocation_id) at: vec3<u32>) {
     }
     let rgb = vec3(scan_layer(at.xy, 0u), scan_layer(at.xy, 1u), scan_layer(at.xy, 2u));
     textureStore(output, vec2<i32>(vec2(at.x, at.y + band.first_row)), vec4(rgb, 1.0));
+}
+
+// The entries below form the plate and its grain-free mean together. Both use the same tones and
+// cloud shapes, so one pass shares the photo reads, the convolution loops and the scratch traffic.
+// Values hold the plate's two populations, then the mean's. The scratch packs them as half floats:
+// memory traffic limits this pass, and the rounding moves the result by at most one 8-bit level.
+@group(0) @binding(3) var<storage, read_write> scratch_pair: array<vec2<u32>>;
+@group(0) @binding(5) var<storage, read> mean_emulsion: array<u32>;
+@group(0) @binding(6) var mean_output: texture_storage_2d<rgba32float, write>;
+var<workgroup> pair_sites: array<vec4<f32>, 640>;
+
+@compute @workgroup_size(LANES)
+fn form_pair_rows(@builtin(global_invocation_id) at: vec3<u32>,
+                  @builtin(local_invocation_id) lane: vec3<u32>) {
+    let start = i32(at.x - lane.x) - i32(band.halo);
+    let y = i32(2u * band.first_row + at.y) - i32(band.halo);
+    for (var offset = lane.x; offset < LANES + 2u * band.halo; offset += LANES) {
+        let x = start + i32(offset);
+        let row = site_row(x, y, at.z);
+        pair_sites[offset] = vec4(sample_events(row, x, y, at.z),
+            bitcast<f32>(mean_emulsion[RATE_START + row]),
+            bitcast<f32>(mean_emulsion[RATE_START + row + band.tones]));
+    }
+    workgroupBarrier();
+    if at.x >= pitch() {
+        return;
+    }
+
+    let center = lane.x + band.halo;
+    var horizontal = vec4(0.0);
+    for (var population = 0u; population < 2u; population++) {
+        let cloud = 3u * (2u * at.z + population);
+        let radius = emulsion[cloud];
+        let weight_offset = emulsion[cloud + 1u];
+        var sum = vec2(0.0);
+        for (var i = 0u; i <= 2u * radius; i++) {
+            let site = pair_sites[center - radius + i];
+            sum = fma(vec2(site[population], site[population + 2u]),
+                      vec2(bitcast<f32>(emulsion[weight_offset + i])), sum);
+        }
+        sum *= bitcast<f32>(emulsion[cloud + 2u]);
+        horizontal[population] = sum.x;
+        horizontal[population + 2u] = sum.y;
+    }
+    scratch_pair[(at.z * sample_rows() + at.y) * pitch() + at.x] =
+        vec2(pack2x16float(horizontal.xy), pack2x16float(horizontal.zw));
+}
+
+fn load_pair(index: u32) -> vec4<f32> {
+    let packed = scratch_pair[index];
+    return vec4(unpack2x16float(packed.x), unpack2x16float(packed.y));
+}
+
+fn transmitted(density: vec4<f32>, quantize: bool) -> f32 {
+    let light = dot(exp2(-LOG_TWO_OF_TEN * density), vec4(0.25)) * band.base_light;
+    return select(light, round(65535.0 * clamp(light, 0.0, 1.0)), quantize);
+}
+
+fn scan_pair_layer(at: vec2<u32>, layer: u32) -> vec2<f32> {
+    let center = layer * sample_rows() + 2u * at.y + band.halo;
+    let x = at.x * 2u;
+    var density = vec4(0.0);
+    var mean_density = vec4(0.0);
+    for (var population = 0u; population < 2u; population++) {
+        let cloud = 3u * (2u * layer + population);
+        let radius = emulsion[cloud];
+        let weight_offset = emulsion[cloud + 1u];
+        let first = (center - radius) * pitch() + x;
+        var upper = mat2x4(load_pair(first), load_pair(first + 1u));
+        for (var i = 0u; i <= 2u * radius; i++) {
+            let index = first + (i + 1u) * pitch();
+            let lower = mat2x4(load_pair(index), load_pair(index + 1u));
+            let weight = vec4(bitcast<f32>(emulsion[weight_offset + i]));
+            let mean = population + 2u;
+            density = fma(vec4(upper[0][population], upper[1][population],
+                lower[0][population], lower[1][population]), weight, density);
+            mean_density = fma(vec4(upper[0][mean], upper[1][mean],
+                lower[0][mean], lower[1][mean]), weight, mean_density);
+            upper = lower;
+        }
+    }
+    return vec2(transmitted(density, band.quantize != 0u), transmitted(mean_density, true));
+}
+
+@compute @workgroup_size(8, 8)
+fn scan_pair(@builtin(global_invocation_id) at: vec3<u32>) {
+    if at.x >= band.width || at.y >= band.rows {
+        return;
+    }
+    let r = scan_pair_layer(at.xy, 0u);
+    let g = scan_pair_layer(at.xy, 1u);
+    let b = scan_pair_layer(at.xy, 2u);
+    let point = vec2<i32>(vec2(at.x, at.y + band.first_row));
+    textureStore(output, point, vec4(r.x, g.x, b.x, 1.0));
+    textureStore(mean_output, point, vec4(r.y, g.y, b.y, 1.0));
 }

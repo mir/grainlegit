@@ -1,0 +1,105 @@
+// Re-develops the grain of the last exact render for a new exposure of the same photo.
+//
+// The exact render counts dye clouds at every site, which is too slow to follow a finger. While a
+// slider moves, this pass keeps the clouds where they are: it shifts the mean density by the
+// change in each pixel's tone, and scales the grain around it like the count noise it is, with
+// the square root of density. For unchanged settings it reproduces the exact render.
+//
+// Settings that change the clouds themselves use a draft plate instead, formed at half size for
+// the current settings. Only its grain is used, so the photo keeps its full resolution.
+struct Live {
+    density_range: f32,
+    knee: f32,
+    exposure_span: f32,
+    grain_colour: f32,
+    grain_strength: f32,
+    grain_tone: f32,
+    // Square root of the change in dye per cloud, or for a draft the contrast its larger pixels lose.
+    dye_contrast: f32,
+    saturation: f32,
+    saturation_before: f32,
+    // Flags: the exact render of these settings goes through the grain balance; the cached plate
+    // is stored in 16-bit counts; the cache holds a grain-free plate.
+    balanced: u32,
+    counts: u32,
+    has_mean: u32,
+    draft: u32,
+    unused: vec3<u32>,
+}
+
+@group(0) @binding(0) var exposed: texture_2d<f32>;
+@group(0) @binding(1) var exposed_before: texture_2d<f32>;
+@group(0) @binding(2) var formed: texture_2d<f32>;
+@group(0) @binding(3) var mean: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> info: Live;
+// Density by tone: the new settings, then the settings of the cached plate.
+@group(0) @binding(5) var<storage, read> densities: array<vec4<f32>, 512>;
+@group(0) @binding(6) var rgb: texture_storage_2d<rgba8unorm, write>;
+
+const LOG_TWO_OF_TEN = 3.3219280949;
+
+// Matches sample_sites in negative.wgsl.
+fn density(pixel: vec3<f32>, saturation: f32, table: u32) -> vec3<f32> {
+    let counts = round(255.0 * pixel);
+    let luminance = floor((54.0 * counts.r + 183.0 * counts.g + 19.0 * counts.b + 128.0) / 256.0);
+    let tone = vec3<u32>(round(clamp(fma(counts - luminance, vec3(saturation), vec3(luminance)),
+        vec3(0.0), vec3(255.0))));
+    return vec3(densities[table + tone.r].r, densities[table + tone.g].g, densities[table + tone.b].b);
+}
+
+@compute @workgroup_size(8, 8)
+fn redevelop(@builtin(global_invocation_id) at: vec3<u32>) {
+    if any(at.xy >= textureDimensions(exposed)) { return; }
+    let point = vec2<i32>(at.xy);
+    let after = density(textureLoad(exposed, point, 0).rgb, info.saturation, 0u);
+    let before = density(textureLoad(exposed_before, point, 0).rgb, info.saturation_before, 256u);
+
+    // Work in the 16-bit counts of the exact render.
+    let unit = select(65535.0, 1.0, info.counts != 0u);
+    let site = point / select(1, 2, info.draft != 0u);
+    let plate = max(textureLoad(formed, site, 0).rgb * unit, vec3(1.0));
+    var base = max(65535.0 * exp2(-LOG_TWO_OF_TEN * before), vec3(1.0));
+    let sharp_base = base;
+    if info.has_mean != 0u { base = max(textureLoad(mean, site, 0).rgb, vec3(1.0)); }
+    let contrast = clamp(info.dye_contrast * sqrt(after / max(before, vec3(1e-4))),
+        vec3(0.0), vec3(3.0));
+    let shift = log2(plate / base) * contrast;
+    if info.draft != 0u { base = sharp_base; }
+    base *= exp2(LOG_TWO_OF_TEN * (before - after));
+
+    var light: vec3<f32>;
+    if info.balanced != 0u {
+        // Matches balance in optics.wgsl.
+        let neutral = dot(shift, vec3(0.2126, 0.7152, 0.0722));
+        let mixed = base * exp2(mix(vec3(neutral), shift, info.grain_colour));
+        let depth = clamp(-log2(max(base, vec3(1.0)) / 65535.0) / (LOG_TWO_OF_TEN * info.density_range),
+            vec3(0.0), vec3(1.0));
+        let weight = info.grain_strength * exp2(info.grain_tone * (2.0 * depth - 1.0));
+        light = max(round(clamp(base + (mixed - base) * weight, vec3(0.0), vec3(65535.0))), vec3(1.0));
+    } else {
+        light = clamp(base * exp2(shift), vec3(1e-3), vec3(65535.0));
+    }
+
+    // Matches read_scan in optics.wgsl.
+    let fraction = clamp(-log2(light / 65535.0) / (LOG_TWO_OF_TEN * info.density_range), vec3(0.0), vec3(1.0));
+    let curve = exp(fraction * info.exposure_span);
+    let linear = info.knee * 0.5 * (curve - 1.0 / curve);
+    let srgb = select(fma(vec3(1.055), pow(linear, vec3(1.0 / 2.4)), vec3(-0.055)),
+        linear * 12.92, linear <= vec3(0.0031308));
+    textureStore(rgb, point, vec4(srgb, 1.0));
+}
+
+@group(0) @binding(0) var full: texture_2d<f32>;
+@group(0) @binding(1) var half_size: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(8, 8)
+fn halve(@builtin(global_invocation_id) at: vec3<u32>) {
+    if any(at.xy >= textureDimensions(half_size)) { return; }
+    let last = vec2<i32>(textureDimensions(full)) - 1;
+    let corner = 2 * vec2<i32>(at.xy);
+    var sum = vec4(0.0);
+    for (var i = 0; i < 4; i++) {
+        sum += textureLoad(full, min(corner + vec2(i & 1, i >> 1), last), 0);
+    }
+    textureStore(half_size, vec2<i32>(at.xy), 0.25 * sum);
+}
