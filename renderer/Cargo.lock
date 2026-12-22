@@ -257,6 +257,7 @@ dependencies = [
 name = "grainlegit-renderer"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bytemuck",
  "grainlegit",
  "jni",

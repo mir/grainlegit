@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 const POPULATIONS: usize = 6;
 const ALIAS_SIZE: usize = 128;
+const ALIAS_THREADS: usize = 4;
 pub const MAX_HALO: usize = 256;
 pub const PRINT_SEED_MASK: u64 = 0xd1b54a32d192ed03;
 
@@ -300,12 +301,30 @@ impl Emulsion {
                     let row = cloud * tones + tone;
                     let rate = (density * events) as f32;
                     words[rate_start + row] = rate.to_bits();
-                    if stochastic && rate > 0.0 && rate <= 64.0 {
-                        let offset = alias_start + row * ALIAS_SIZE;
-                        fill_aliases(f64::from(rate), &mut words[offset..offset + ALIAS_SIZE]);
-                    }
                 }
             }
+        }
+        if stochastic {
+            // These tables take milliseconds, and a slider that changes the clouds needs new ones
+            // for every frame, so share them between threads.
+            let rows = (POPULATIONS * tones).div_ceil(ALIAS_THREADS);
+            let (rates, aliases) = words[rate_start..].split_at_mut(POPULATIONS * tones);
+            let aliases = &mut aliases[..POPULATIONS * tones * ALIAS_SIZE];
+            std::thread::scope(|scope| {
+                for (rates, aliases) in rates
+                    .chunks(rows)
+                    .zip(aliases.chunks_mut(rows * ALIAS_SIZE))
+                {
+                    scope.spawn(move || {
+                        for (rate, table) in rates.iter().zip(aliases.chunks_mut(ALIAS_SIZE)) {
+                            let rate = f32::from_bits(*rate);
+                            if rate > 0.0 && rate <= 64.0 {
+                                fill_aliases(f64::from(rate), table);
+                            }
+                        }
+                    });
+                }
+            });
         }
 
         let fog = if print || settings.print_medium != 0 {
@@ -322,6 +341,43 @@ impl Emulsion {
             base_light: 10_f32.powf(-(fog as f32)),
         }
     }
+}
+
+/// How much less contrast grain has in pixels twice as wide, as a factor that restores it.
+///
+/// A pixel averages the clouds it covers. Grain variance falls with the pixel's area plus the
+/// 4πσ² correlation area of a Gaussian cloud, so clouds much larger than a pixel lose nothing.
+pub fn half_size_contrast(edge: u32, settings: &Settings) -> f32 {
+    let layers = &material(settings, false).layers;
+    let sigma: f64 = (0..3)
+        .map(|layer| LUMA[layer] * sigma(edge, settings, false, layer, layers[layer][0][0]))
+        .sum();
+    // Sites are half a pixel apart.
+    let cloud = std::f64::consts::PI * sigma * sigma;
+    ((4.0 + cloud) / (1.0 + cloud)).sqrt() as f32
+}
+
+/// Mean density of each layer by 8-bit tone, and the saturation applied before exposure, for a
+/// negative that is scanned directly.
+pub fn negative_response(settings: &Settings) -> (Vec<[f32; 4]>, f32) {
+    let profile = material(settings, false);
+    let layers: [(f64, f64); 3] = std::array::from_fn(|layer| {
+        let exposure = settings.exposure + profile.exposure_balance_ev[layer];
+        let sensitivity = profile.development_sensitivity[layer];
+        (
+            exposure.exp2(),
+            (settings.development * sensitivity / 2.0).exp2(),
+        )
+    });
+    let densities = (0..256)
+        .map(|tone| {
+            let signal = f64::from(tone) / 255.0;
+            let [r, g, b] = layers
+                .map(|(gain, slope)| target_density(&profile, signal, gain, slope, false) as f32);
+            [r, g, b, 0.0]
+        })
+        .collect();
+    (densities, profile.saturation as f32)
 }
 
 fn target_density(profile: &Material, signal: f64, gain: f64, slope: f64, print: bool) -> f64 {

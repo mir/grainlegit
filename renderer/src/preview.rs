@@ -24,6 +24,15 @@ pub struct Frame {
     pub scale: f32,
     pub use_detail: bool,
     pub preview_to_source: Option<[f32; 9]>,
+    /// Reuse the grain of the last exact render when the edit allows it.
+    pub live: bool,
+}
+
+/// A frame's film processing, ready to draw to the screen.
+pub struct Prepared {
+    pub bindings: Option<wgpu::BindGroup>,
+    /// The grain is approximate, so the frame needs an exact render once the edit settles.
+    pub live: bool,
 }
 
 pub struct Photo {
@@ -153,7 +162,7 @@ impl Presenter {
         frame: &Frame,
     ) -> Result<(), String> {
         let bindings = self.prepare(gpu, encoder, viewport, photo, frame)?;
-        self.draw(encoder, target, bindings.as_ref());
+        self.draw(encoder, target, bindings.bindings.as_ref());
         Ok(())
     }
 
@@ -165,8 +174,9 @@ impl Presenter {
         viewport: [u32; 2],
         photo: Option<&mut Photo>,
         frame: &Frame,
-    ) -> Result<Option<wgpu::BindGroup>, String> {
-        Ok(if let Some(photo) = photo {
+    ) -> Result<Prepared, String> {
+        let mut live = false;
+        let bindings = if let Some(photo) = photo {
             let original = frame.compare;
             let needs_light = !original && frame.edit.lens.effects().needs_light();
             if needs_light
@@ -194,7 +204,18 @@ impl Presenter {
             };
             if !original {
                 let light = photo.lens_light.as_ref().map(|(_, light)| light);
-                gpu.encode(encoder, image, &frame.edit, frame_size, photo.seed, light)?;
+                live = frame.live
+                    && gpu.encode_live(
+                        encoder,
+                        image,
+                        &frame.edit,
+                        frame_size,
+                        photo.seed,
+                        light,
+                    )?;
+                if !live {
+                    gpu.encode(encoder, image, &frame.edit, frame_size, photo.seed, light)?;
+                }
             }
             let [a, b, c, d, e, f, g, h, i] = frame
                 .preview_to_source
@@ -227,7 +248,8 @@ impl Presenter {
             }))
         } else {
             None
-        })
+        };
+        Ok(Prepared { bindings, live })
     }
 
     /// Draws a prepared frame, or the background alone, to the screen.

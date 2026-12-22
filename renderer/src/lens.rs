@@ -1,5 +1,5 @@
 use crate::edit::{softness_radius, LensEffects};
-use crate::gpu::{entry, sample, storage, uniform, write, Gpu, Image, Kernel, COLOR};
+use crate::gpu::{entry, sample, storage, uniform, write, Gpu, Image, Kernel, Target, COLOR};
 use bytemuck::{Pod, Zeroable};
 use std::mem::size_of;
 use wgpu::{BindingResource as Resource, TextureFormat, TextureUsages as Usage};
@@ -143,14 +143,8 @@ impl LensPipeline {
         frame_size: [u32; 2],
         effects: LensEffects,
         light: Option<&LensLight>,
-    ) -> (wgpu::Texture, wgpu::TextureView) {
-        let output = gpu.texture(
-            image.extent,
-            COLOR,
-            "lens image",
-            Usage::STORAGE_BINDING | Usage::COPY_SRC,
-        );
-        let view = output.create_view(&Default::default());
+        (output, view): Target,
+    ) -> Target {
         let params = gpu.params(&LensUniform {
             origin: image.origin,
             frame_size,

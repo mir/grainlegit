@@ -1,11 +1,14 @@
 package dev.grainlegit.editor
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PerformanceHintManager
+import android.os.Process
 import android.os.SystemClock
 import android.os.Trace
 import android.util.Log
@@ -32,8 +35,12 @@ internal object NativeRenderer {
     @JvmStatic external fun setDetail(handle: Long, tile: SourceTile, x: Int, y: Int)
     @JvmStatic external fun draw(
         handle: Long, edit: FloatArray?, compare: Boolean, x: Float, y: Float, scale: Float, useDetail: Boolean,
-        previewToSource: FloatArray?,
-    )
+        previewToSource: FloatArray?, live: Boolean,
+    ): Int
+    /** Stops a refining draw at its next stage, or clears that request. Safe from any thread. */
+    @JvmStatic external fun interrupt(stop: Boolean)
+    /** Lets the GPU clock drop after live draws that no exact draw followed. */
+    @JvmStatic external fun relax(handle: Long)
     @JvmStatic external fun padding(edit: FloatArray, width: Int, height: Int): Int
     @JvmStatic external fun filmStocks(): String
     @JvmStatic external fun autoGrainSize(edit: FloatArray, width: Int, height: Int): Float
@@ -67,11 +74,14 @@ internal data class Frame(
     val previewToSource: FloatArray?,
 )
 
-internal class Renderer(private val reportError: (String?) -> Unit) : AutoCloseable {
+internal class Renderer(context: Context, private val reportError: (String?) -> Unit) : AutoCloseable {
     private data class Source(val generation: Long, val size: IntSize, val seed: Long, val tile: SourceTile)
 
-    private val thread = HandlerThread("Grainlegit renderer").apply { start() }
+    private val thread = HandlerThread("Grainlegit renderer", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val worker = Handler(thread.looper)
+    // Drawing for a slider comes in short bursts, which the CPU governor would run at a low clock.
+    private val performanceHints = context.getSystemService(PerformanceHintManager::class.java)
+        ?.createHintSession(intArrayOf(thread.threadId), LIVE_TARGET_NANOS)
     private val main = Handler(Looper.getMainLooper())
     private val generation = AtomicLong()
     private val detailGeneration = AtomicLong()
@@ -85,6 +95,15 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
     private var uploadedGeneration = 0L
     private var lastFrame: Frame? = null
     private var lastError: String? = null
+    // A changed edit first draws from the grain already on screen, so it follows the finger. Once
+    // requests pause, this replaces it with the exact render, which the next request can stop.
+    private val refine = Runnable {
+        NativeRenderer.interrupt(false)
+        // A request made before the line above has already replaced this frame.
+        val frame = latest.get()
+        if (frame === lastFrame) guarded { draw(frame, live = false) }
+        if (!scheduled.get() && handle != 0L) guarded { NativeRenderer.relax(handle) }
+    }
 
     fun surfaceCreated(surface: Surface) {
         mounted.set(true)
@@ -128,7 +147,7 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
                 if (clear && handle != 0L) {
                     NativeRenderer.setSource(handle, null, 0, 0, 0)
                     if (surfaceActive && mounted.get() && !closed.get()) {
-                        NativeRenderer.draw(handle, null, false, 0f, 0f, 1f, false, null)
+                        NativeRenderer.draw(handle, null, false, 0f, 0f, 1f, false, null, true)
                     }
                 }
             }
@@ -223,6 +242,7 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
 
     fun request(frame: Frame) {
         if (closed.get() || latest.getAndSet(frame) == frame) return
+        NativeRenderer.interrupt(true)
         schedule()
     }
 
@@ -254,25 +274,30 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
 
     private fun drawLatest() = draw(latest.get())
 
-    private fun draw(frame: Frame?) {
+    private fun draw(frame: Frame?, live: Boolean = true) {
         if (frame == null || frame.generation != generation.get() || !surfaceActive ||
             !mounted.get() || closed.get() || (frame.generation != 0L && uploadedGeneration != frame.generation)
         ) return
 
+        worker.removeCallbacks(refine)
         val start = SystemClock.elapsedRealtimeNanos()
         Trace.beginSection("Grainlegit preview")
-        try {
+        val result = try {
             NativeRenderer.draw(
                 handle, frame.edit.packed, frame.compare, frame.center.x, frame.center.y, frame.scale, frame.useDetail,
-                frame.previewToSource,
+                frame.previewToSource, live,
             )
         } finally {
             Trace.endSection()
         }
-        val elapsedMs = (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000.0
-        if (lastFrame == null || lastFrame != frame) {
+        val elapsed = SystemClock.elapsedRealtimeNanos() - start
+        if (result == LIVE) performanceHints?.reportActualWorkDuration(elapsed)
+        val elapsedMs = elapsed / 1_000_000.0
+        if (result != EXACT) worker.postDelayed(refine, REFINE_DELAY_MS)
+        if (!live || lastFrame == null || lastFrame != frame) {
             Log.d("Grainlegit", "Preview GPU completion ${elapsedMs.toInt()} ms zoomed=${frame.useDetail} " +
-                "original=${frame.compare} crop=${frame.previewToSource != null}")
+                "original=${frame.compare} crop=${frame.previewToSource != null} " +
+                "grain=${when (result) { LIVE -> "live"; STOPPED -> "stopped"; else -> "exact" }}")
         }
         lastFrame = frame
         report(null)
@@ -317,7 +342,17 @@ internal class Renderer(private val reportError: (String?) -> Unit) : AutoClosea
             NativeRenderer.close(handle)
             handle = 0
         }
+        performanceHints?.close()
         thread.quitSafely()
+    }
+
+    private companion object {
+        // Results of NativeRenderer.draw.
+        const val EXACT = 0
+        const val LIVE = 1
+        const val STOPPED = 2
+        const val REFINE_DELAY_MS = 120L
+        const val LIVE_TARGET_NANOS = 6_000_000L // Within one frame at 120 Hz.
     }
 }
 

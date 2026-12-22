@@ -4,16 +4,26 @@ use crate::lens::{LensLight, LensPipeline};
 use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
 use grainlegit::Settings;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::util::DeviceExt;
 use wgpu::{BindingResource as Resource, TextureFormat, TextureUsages as Usage};
 
 pub(crate) const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 const LIGHT: TextureFormat = TextureFormat::Rgba32Float;
+/// How much memory plates that are waiting for reuse may hold.
+const SPARE_LIGHT_BYTES: u64 = 192 * 1024 * 1024;
 const SCRATCH_BYTES: u64 = 32 * 1024 * 1024;
+/// Limits how long one stage holds the GPU.
+const BAND_ROWS: u32 = 128;
+
+/// Set from any thread to abandon an interruptible render at its next stage.
+pub static INTERRUPT: AtomicBool = AtomicBool::new(false);
+/// The error of a render abandoned through [INTERRUPT].
+pub const INTERRUPTED: &str = "Render interrupted";
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -60,6 +70,75 @@ impl Optics {
     };
 }
 
+// The order is shared with live.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Live {
+    curve: [f32; 3],
+    grain_colour: f32,
+    grain_strength: f32,
+    grain_tone: f32,
+    dye_contrast: f32,
+    saturation: f32,
+    saturation_before: f32,
+    balanced: u32,
+    counts: u32,
+    has_mean: u32,
+    draft: u32,
+    unused: [u32; 7],
+}
+
+/// A texture of transmitted light. The GPU works in submission order, so once nothing else holds
+/// one it can be written again, even while earlier work still reads it.
+type Light = Rc<wgpu::TextureView>;
+
+/// The plates of an exact render, which live.wgsl re-develops while a slider moves.
+struct GrainCache {
+    film: Settings,
+    frame_size: [u32; 2],
+    seed: u64,
+    exposed: wgpu::TextureView,
+    formed: Light,
+    mean: Option<Light>,
+    /// The formed plate holds 16-bit counts instead of light.
+    counts: bool,
+    /// Tone densities and saturation of [Self::film].
+    response: (Vec<[f32; 4]>, f32),
+}
+
+impl GrainCache {
+    /// Whether these settings keep every dye cloud in place, so only its density changes.
+    fn covers(&self, film: &Settings, frame_size: [u32; 2], seed: u64) -> bool {
+        let clouds = |film: &Settings| {
+            let layers = film.layer_size;
+            (
+                [film.grain, film.grain_size, film.grain_load],
+                [film.coarse_fraction, film.negative_width],
+                layers,
+            )
+        };
+        self.frame_size == frame_size
+            && self.seed == seed
+            && clouds(&self.film) == clouds(film)
+            && direct_scan(film)
+            && !film.bypass()
+    }
+}
+
+/// Whether the negative is scanned as it is, without a print or scanner optics.
+fn direct_scan(film: &Settings) -> bool {
+    film.print_medium == 0 && film.scan_blur <= 0.0 && film.scan_aperture <= 1.0
+}
+
+/// Whether the grain colour, strength or tone differ from the simulated negative.
+fn needs_balance(film: &Settings) -> bool {
+    film.grain > 1e-6
+        && (film.grain_colour < 1.0 || film.grain_strength != 1.0 || film.grain_tone != 0.0)
+}
+
+/// An 8-bit colour texture written by one stage and read by the next.
+pub(crate) type Target = (wgpu::Texture, wgpu::TextureView);
+
 pub struct Image {
     pub extent: wgpu::Extent3d,
     pub origin: [u32; 2],
@@ -68,7 +147,12 @@ pub struct Image {
     pub output: wgpu::Texture,
     pub output_view: wgpu::TextureView,
     rendered: Option<(Edit, [u32; 2], u64)>,
-    negative: Option<(NegativeKey, wgpu::TextureView)>,
+    negative: Option<(NegativeKey, Light)>,
+    grain: Option<GrainCache>,
+    /// Reused by live renders for the graded source, the lens image and the half-size draft.
+    live_targets: [Option<Target>; 3],
+    /// Keep the plates of exact renders for [Gpu::encode_live].
+    pub interactive: bool,
 }
 
 pub(crate) struct Kernel {
@@ -106,7 +190,11 @@ impl Kernel {
             layout: Some(&pipeline_layout),
             module,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            // Every kernel writes its workgroup memory before reading it.
+            compilation_options: wgpu::PipelineCompilationOptions {
+                zero_initialize_workgroup_memory: false,
+                ..Default::default()
+            },
             cache: None,
         });
         Self { layout, pipeline }
@@ -223,15 +311,27 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     form_rows: Kernel,
     scan: Kernel,
+    form_pair_rows: Kernel,
+    scan_pair: Kernel,
     blur: Kernel,
     balance: Kernel,
     read_scan: Kernel,
     adjust: Kernel,
+    live: Kernel,
+    halve: Kernel,
+    /// Whether the current render may stop early; see [INTERRUPT].
+    pub interruptible: Cell<bool>,
+    previous_stage: Cell<Option<wgpu::SubmissionIndex>>,
     lens: LensPipeline,
     pub source: SourcePipeline,
     #[cfg(target_os = "android")]
     retouch_layers: RefCell<VecDeque<(String, wgpu::Texture)>>,
     scratch: wgpu::Buffer,
+    /// Every plate in use or waiting for reuse, the most recently used last. Allocating these
+    /// large textures for each frame took longer than the film simulation itself.
+    lights: RefCell<Vec<(wgpu::Extent3d, Light)>>,
+    #[cfg(target_os = "android")]
+    clock: Option<crate::clock::Clock>,
     plates: RefCell<VecDeque<(PlateKey, Rc<Plate>)>>,
 }
 
@@ -249,18 +349,36 @@ impl Gpu {
                 ));
             }
         }
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_limits: wgpu::Limits {
-                    max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
-                    ..Default::default()
-                },
+        let descriptor = wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
                 ..Default::default()
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+            },
+            ..Default::default()
+        };
+        #[cfg(target_os = "android")]
+        let (opened, clock) = match crate::clock::open_device(adapter, &descriptor) {
+            Some((device, queue, clock)) => (Some((device, queue)), Some(clock)),
+            None => (None, None),
+        };
+        #[cfg(not(target_os = "android"))]
+        let opened = None;
+        let (device, queue) = match opened {
+            Some(opened) => opened,
+            None => adapter
+                .request_device(&descriptor)
+                .await
+                .map_err(|error| error.to_string())?,
+        };
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/negative.wgsl"));
+        // The grain loops are the hottest code, and bounds checks cost them up to a third of their
+        // time. negative.wgsl states what keeps every index in range.
+        let shader = unsafe {
+            device.create_shader_module_trusted(
+                wgpu::include_wgsl!("shaders/negative.wgsl"),
+                wgpu::ShaderRuntimeChecks::unchecked(),
+            )
+        };
         let plate = [
             (0, sample(false)),
             (1, write(LIGHT)),
@@ -270,6 +388,9 @@ impl Gpu {
         ];
         let form_rows = Kernel::new(&device, &shader, "form_rows", &plate);
         let scan = Kernel::new(&device, &shader, "scan", &plate);
+        let pair = [&plate[..], &[(5, storage(true)), (6, write(LIGHT))]].concat();
+        let form_pair_rows = Kernel::new(&device, &shader, "form_pair_rows", &pair);
+        let scan_pair = Kernel::new(&device, &shader, "scan_pair", &pair);
         // Bind groups created against the independently declared layouts have identical descriptors.
         let optics = device.create_shader_module(wgpu::include_wgsl!("shaders/optics.wgsl"));
         let params = uniform(size_of::<Optics>(), false);
@@ -312,6 +433,27 @@ impl Gpu {
                 (2, uniform(size_of::<Adjust>(), false)),
             ],
         );
+        let live_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/live.wgsl"));
+        let live = Kernel::new(
+            &device,
+            &live_shader,
+            "redevelop",
+            &[
+                (0, sample(false)),
+                (1, sample(false)),
+                (2, sample(false)),
+                (3, sample(false)),
+                (4, uniform(size_of::<Live>(), false)),
+                (5, storage(true)),
+                (6, write(COLOR)),
+            ],
+        );
+        let halve = Kernel::new(
+            &device,
+            &live_shader,
+            "halve",
+            &[(0, sample(false)), (1, write(COLOR))],
+        );
         let lens = LensPipeline::new(&device);
         let source = SourcePipeline::new(&device);
         let scratch = device.create_buffer(&wgpu::BufferDescriptor {
@@ -328,15 +470,24 @@ impl Gpu {
             queue,
             form_rows,
             scan,
+            form_pair_rows,
+            scan_pair,
             blur,
             balance,
             read_scan,
             adjust,
+            live,
+            halve,
+            interruptible: Cell::new(false),
+            previous_stage: Cell::new(None),
             lens,
             source,
             #[cfg(target_os = "android")]
             retouch_layers: RefCell::default(),
             scratch,
+            lights: RefCell::default(),
+            #[cfg(target_os = "android")]
+            clock,
             plates: RefCell::new(VecDeque::new()),
         })
     }
@@ -461,6 +612,9 @@ impl Gpu {
             output,
             rendered: None,
             negative: None,
+            grain: None,
+            live_targets: [None, None, None],
+            interactive: false,
         }
     }
 
@@ -503,7 +657,7 @@ impl Gpu {
             image.negative = None;
         }
         let graded = if cached_negative.is_none() {
-            self.grade(encoder, image, &edit.adjust)
+            self.grade(encoder, image, &edit.adjust, None)
         } else {
             None
         };
@@ -518,6 +672,7 @@ impl Gpu {
                 frame_size,
                 lens_effects,
                 lens_light,
+                self.color_target(extent),
             ))
         } else {
             None
@@ -538,14 +693,12 @@ impl Gpu {
         } else {
             let printing = film.print_medium != 0;
             let scan_optics = film.scan_blur > 0.0 || film.scan_aperture > 1.0;
-            let negative_balance = film.grain > 1e-6
-                && (film.grain_colour < 1.0
-                    || film.grain_strength != 1.0
-                    || film.grain_tone != 0.0);
+            let negative_balance = needs_balance(film);
             let negative = if let Some(view) = cached_negative {
                 view
             } else {
-                let negative = self.plate(
+                let counts = printing || scan_optics || negative_balance;
+                let (negative, formed, mean) = self.plate(
                     encoder,
                     extent,
                     image.origin,
@@ -554,9 +707,21 @@ impl Gpu {
                     seed,
                     film,
                     false,
-                    printing || scan_optics || negative_balance,
+                    counts,
                     negative_balance,
                 )?;
+                if image.interactive && direct_scan(film) {
+                    image.grain = Some(GrainCache {
+                        film: *film,
+                        frame_size,
+                        seed,
+                        exposed: view.clone(),
+                        formed,
+                        mean,
+                        counts,
+                        response: emulsion::negative_response(film),
+                    });
+                }
                 if printing {
                     image.negative = Some((key, negative.clone()));
                 }
@@ -570,7 +735,7 @@ impl Gpu {
                     negative
                 };
                 let balance = film.grain_colour < 1.0 && film.print_grain > 1e-6;
-                let print = self.plate(
+                let (print, ..) = self.plate(
                     encoder,
                     extent,
                     image.origin,
@@ -618,6 +783,155 @@ impl Gpu {
         }
         image.rendered = Some(render_key);
         Ok(())
+    }
+
+    /// Renders an edit fast enough to follow a slider. The grain comes from the last exact render,
+    /// or from a half-size draft if the edit changes the dye clouds. Returns false, without
+    /// recording any work, if the edit needs the exact render.
+    pub fn encode_live(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &mut Image,
+        edit: &Edit,
+        frame_size: [u32; 2],
+        seed: u64,
+        lens_light: Option<&LensLight>,
+    ) -> Result<bool, String> {
+        if image.rendered == Some((*edit, frame_size, seed)) {
+            return Ok(false);
+        }
+        let film = &edit.film;
+        let edge = frame_size[0].max(frame_size[1]);
+        let lens_effects = edit.lens.effects();
+        if !image.interactive
+            || !direct_scan(film)
+            || film.bypass()
+            || (lens_effects.needs_light() && lens_light.is_none())
+        {
+            return Ok(false);
+        }
+        let cache = image
+            .grain
+            .as_ref()
+            .filter(|cache| cache.covers(film, frame_size, seed));
+        if cache.is_none() && (film.grain <= 1e-6 || emulsion::padding(edge, film).is_err()) {
+            return Ok(false);
+        }
+
+        let extent = image.extent;
+        let half = wgpu::Extent3d {
+            width: extent.width.div_ceil(2),
+            height: extent.height.div_ceil(2),
+            depth_or_array_layers: 1,
+        };
+        let [graded_target, lens_target, half_target] = &mut image.live_targets;
+        let reuse = |target: &mut Option<Target>, extent| {
+            target
+                .get_or_insert_with(|| self.color_target(extent))
+                .clone()
+        };
+        let graded_target = reuse(graded_target, extent);
+        let lens_target =
+            (lens_effects != LensEffects::default()).then(|| reuse(lens_target, extent));
+        let half_target = cache.is_none().then(|| reuse(half_target, half));
+
+        let graded = self.grade(encoder, image, &edit.adjust, Some(graded_target));
+        let source = graded.as_ref().map_or(&image.source_view, |(_, view)| view);
+        let lens_image = lens_target.map(|target| {
+            self.lens.apply(
+                self,
+                encoder,
+                image,
+                source,
+                frame_size,
+                lens_effects,
+                lens_light,
+                target,
+            )
+        });
+        let exposed = lens_image.as_ref().map_or(source, |(_, view)| view);
+
+        let response = |film: &Settings| match cache {
+            Some(cache) if cache.film == *film => cache.response.clone(),
+            _ => emulsion::negative_response(film),
+        };
+        let (mut densities, saturation) = response(film);
+        let (before, saturation_before) = match cache {
+            Some(cache) => cache.response.clone(),
+            None => (densities.clone(), saturation),
+        };
+        densities.extend(before);
+        let densities = self.buffer(
+            "tone densities",
+            wgpu::BufferUsages::STORAGE,
+            bytemuck::cast_slice(&densities),
+        );
+        let mut settings = Live {
+            curve: emulsion::scan_curve(),
+            grain_colour: film.grain_colour as f32,
+            grain_strength: film.grain_strength as f32,
+            grain_tone: film.grain_tone as f32,
+            dye_contrast: 1.0,
+            saturation,
+            saturation_before,
+            balanced: u32::from(needs_balance(film)),
+            counts: 1,
+            has_mean: 1,
+            draft: 0,
+            unused: [0; 7],
+        };
+        let (exposed_before, formed, mean) = if let Some(cache) = cache {
+            // Development scales the dye in each cloud by 2^(development / 3).
+            settings.dye_contrast =
+                ((film.development - cache.film.development) / 6.0).exp2() as f32;
+            settings.counts = u32::from(cache.counts);
+            settings.has_mean = u32::from(cache.mean.is_some());
+            let mean = cache.mean.as_ref().unwrap_or(&cache.formed);
+            (&cache.exposed, cache.formed.clone(), mean.clone())
+        } else {
+            let (_, halved) = half_target.as_ref().expect("half-size target");
+            self.halve.run(
+                self,
+                encoder,
+                half,
+                &[
+                    entry(0, Resource::TextureView(exposed)),
+                    entry(1, Resource::TextureView(halved)),
+                ],
+            );
+            let half_edge = edge.div_ceil(2);
+            let plate = |mean| self.cached_plate(PlateKey::new(half_edge, film, false, mean));
+            let (formed, mean) = self.expose(
+                encoder,
+                half,
+                image.origin.map(|value| value / 2),
+                halved,
+                seed,
+                true,
+                &plate(false),
+                Some(&plate(true)),
+            )?;
+            settings.dye_contrast = emulsion::half_size_contrast(edge, film);
+            settings.draft = 1;
+            (exposed, formed, mean.expect("grain-free draft"))
+        };
+        let uniform = self.params(&settings);
+        self.live.run(
+            self,
+            encoder,
+            extent,
+            &[
+                entry(0, Resource::TextureView(exposed)),
+                entry(1, Resource::TextureView(exposed_before)),
+                entry(2, Resource::TextureView(&formed)),
+                entry(3, Resource::TextureView(&mean)),
+                entry(4, uniform.as_entire_binding()),
+                entry(5, densities.as_entire_binding()),
+                entry(6, Resource::TextureView(&image.output_view)),
+            ],
+        );
+        image.rendered = None;
+        Ok(true)
     }
 
     pub fn read_rgb(
@@ -736,11 +1050,18 @@ impl Gpu {
         overview: &Image,
         adjust: &Adjust,
     ) -> LensLight {
-        let graded = self.grade(encoder, overview, adjust);
+        let graded = self.grade(encoder, overview, adjust, None);
         let source = graded
             .as_ref()
             .map_or(&overview.source_view, |(_, view)| view);
         self.lens.prepare(self, encoder, overview.extent, source)
+    }
+
+    pub(crate) fn color_target(&self, extent: wgpu::Extent3d) -> Target {
+        let usage = Usage::STORAGE_BINDING | Usage::COPY_SRC;
+        let texture = self.texture(extent, COLOR, "graded source", usage);
+        let view = texture.create_view(&Default::default());
+        (texture, view)
     }
 
     fn grade(
@@ -748,17 +1069,12 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         image: &Image,
         adjust: &Adjust,
-    ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+        target: Option<Target>,
+    ) -> Option<Target> {
         if *adjust == Adjust::default() {
             return None;
         }
-        let texture = self.texture(
-            image.extent,
-            COLOR,
-            "graded source",
-            Usage::STORAGE_BINDING | Usage::COPY_SRC,
-        );
-        let output = texture.create_view(&Default::default());
+        let (texture, output) = target.unwrap_or_else(|| self.color_target(image.extent));
         let uniform = self.params(adjust);
         self.adjust.run(
             self,
@@ -793,9 +1109,10 @@ impl Gpu {
         plate
     }
 
-    /// Runs the work recorded so far and waits for it. A preview takes tens of milliseconds of GPU
-    /// time, and the GPU runs work from apps in submission order, so the UI can only draw between
-    /// stages that are not yet submitted.
+    /// Submits the work recorded so far and waits for the stage before it. An exact preview takes
+    /// tens of milliseconds of GPU time, and the GPU runs work from apps in submission order, so the
+    /// UI can only draw between stages that are not yet submitted. Keeping one stage queued stops
+    /// the GPU from idling, and dropping its clock, between stages.
     fn flush(&self, encoder: &mut wgpu::CommandEncoder) {
         let label = Some("film stage");
         let next = self
@@ -805,10 +1122,14 @@ impl Gpu {
             .queue
             .submit([std::mem::replace(encoder, next).finish()]);
         // A failed wait surfaces again at the final completion wait of the frame.
-        let _ = self.device.poll(wgpu::PollType::wait_for(submitted));
+        if let Some(previous) = self.previous_stage.replace(Some(submitted)) {
+            let _ = self.device.poll(wgpu::PollType::wait_for(previous));
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Exposes a plate. Returns the light it transmits after the grain balance, the formed plate
+    /// before it, and the grain-free plate if there was a balance.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn plate(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -821,14 +1142,22 @@ impl Gpu {
         print: bool,
         quantize: bool,
         balance: bool,
-    ) -> Result<wgpu::TextureView, String> {
+    ) -> Result<(Light, Light, Option<Light>), String> {
         let scan = self.cached_plate(PlateKey::new(edge, film, print, false));
-        let formed = self.expose(encoder, extent, origin, input, seed, quantize, &scan)?;
-        if !balance {
-            return Ok(formed);
-        }
-        let mean = self.cached_plate(PlateKey::new(edge, film, print, true));
-        let reference = self.expose(encoder, extent, origin, input, seed, true, &mean)?;
+        let mean = balance.then(|| self.cached_plate(PlateKey::new(edge, film, print, true)));
+        let (formed, reference) = self.expose(
+            encoder,
+            extent,
+            origin,
+            input,
+            seed,
+            quantize,
+            &scan,
+            mean.as_deref(),
+        )?;
+        let Some(reference) = reference else {
+            return Ok((formed.clone(), formed, None));
+        };
         let result = self.light(extent);
         let uniform = self.params(&Optics {
             axis: 0,
@@ -856,7 +1185,7 @@ impl Gpu {
                 entry(4, Resource::TextureView(&result)),
             ],
         );
-        Ok(result)
+        Ok((result, formed, Some(reference)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -869,11 +1198,15 @@ impl Gpu {
         seed: u64,
         quantize: bool,
         plate: &Plate,
-    ) -> Result<wgpu::TextureView, String> {
+        mean: Option<&Plate>,
+    ) -> Result<(Light, Option<Light>), String> {
         let wgpu::Extent3d { width, height, .. } = extent;
         let emulsion = &plate.info;
-        let rows = ((SCRATCH_BYTES / (u64::from(width) * 96)) as u32)
+        // Two rows of two sites in three layers, each with two floats or four half floats.
+        let row_bytes = u64::from(width) * 96;
+        let rows = ((SCRATCH_BYTES / row_bytes) as u32)
             .checked_sub(emulsion.halo)
+            .map(|rows| rows.min(BAND_ROWS))
             .filter(|rows| *rows > 0)
             .ok_or("Image width and halo exceed the GPU scratch budget")?;
         let stride = size_of::<Band>()
@@ -899,37 +1232,48 @@ impl Gpu {
         }
         let uniforms = self.buffer("film bands", wgpu::BufferUsages::UNIFORM, &bands);
         let result = self.light(extent);
+        let mean = mean.map(|mean| (mean, self.light(extent)));
+        let (form, scan) = if mean.is_some() {
+            (&self.form_pair_rows, &self.scan_pair)
+        } else {
+            (&self.form_rows, &self.scan)
+        };
+        let mut entries = vec![
+            entry(0, Resource::TextureView(input)),
+            entry(1, Resource::TextureView(&result)),
+            entry(
+                2,
+                Resource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniforms,
+                    offset: 0,
+                    size: NonZeroU64::new(size_of::<Band>() as u64),
+                }),
+            ),
+            entry(3, self.scratch.as_entire_binding()),
+            entry(4, plate.tables.as_entire_binding()),
+        ];
+        if let Some((mean, view)) = &mean {
+            entries.push(entry(5, mean.tables.as_entire_binding()));
+            entries.push(entry(6, Resource::TextureView(view)));
+        }
         let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("film plate"),
-            layout: &self.form_rows.layout,
-            entries: &[
-                entry(0, Resource::TextureView(input)),
-                entry(1, Resource::TextureView(&result)),
-                entry(
-                    2,
-                    Resource::Buffer(wgpu::BufferBinding {
-                        buffer: &uniforms,
-                        offset: 0,
-                        size: NonZeroU64::new(size_of::<Band>() as u64),
-                    }),
-                ),
-                entry(3, self.scratch.as_entire_binding()),
-                entry(4, plate.tables.as_entire_binding()),
-            ],
+            layout: &form.layout,
+            entries: &entries,
         });
         for index in 0..height.div_ceil(rows) {
             let band_height = rows.min(height - index * rows);
             let offset = index * stride as u32;
             for (pipeline, groups) in [
                 (
-                    &self.form_rows,
+                    form,
                     [
-                        (width * 2).div_ceil(32),
+                        (width * 2).div_ceil(128),
                         (band_height + emulsion.halo) * 2,
                         3,
                     ],
                 ),
-                (&self.scan, [width.div_ceil(8), band_height.div_ceil(8), 1]),
+                (scan, [width.div_ceil(8), band_height.div_ceil(8), 1]),
             ] {
                 let mut pass = encoder.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&pipeline.pipeline);
@@ -937,17 +1281,20 @@ impl Gpu {
                 pass.dispatch_workgroups(groups[0], groups[1], groups[2]);
             }
             self.flush(encoder);
+            if self.interruptible.get() && INTERRUPT.load(Ordering::Relaxed) {
+                return Err(INTERRUPTED.into());
+            }
         }
-        Ok(result)
+        Ok((result, mean.map(|(_, view)| view)))
     }
 
     fn filter(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         extent: wgpu::Extent3d,
-        input: &wgpu::TextureView,
+        input: &Light,
         weights: &[f32],
-    ) -> wgpu::TextureView {
+    ) -> Light {
         let weights_buffer = self.buffer(
             "optical weights",
             wgpu::BufferUsages::STORAGE,
@@ -980,9 +1327,53 @@ impl Gpu {
         result
     }
 
-    fn light(&self, extent: wgpu::Extent3d) -> wgpu::TextureView {
-        self.texture(extent, LIGHT, "transmitted light", Usage::STORAGE_BINDING)
-            .create_view(&Default::default())
+    fn light(&self, extent: wgpu::Extent3d) -> Light {
+        let mut lights = self.lights.borrow_mut();
+        let spare = |(size, light): &(wgpu::Extent3d, Light)| {
+            *size == extent && Rc::strong_count(light) == 1
+        };
+        let item = if let Some(index) = lights.iter().position(spare) {
+            lights.remove(index)
+        } else {
+            let usage = Usage::STORAGE_BINDING;
+            let texture = self.texture(extent, LIGHT, "transmitted light", usage);
+            (extent, Rc::new(texture.create_view(&Default::default())))
+        };
+        let light = Rc::clone(&item.1);
+        lights.push(item);
+        drop(lights);
+        self.trim(SPARE_LIGHT_BYTES);
+        light
+    }
+
+    /// Frees the plates waiting for reuse, the least recently used first, down to a size in bytes.
+    pub(crate) fn trim(&self, limit: u64) {
+        let mut kept = 0;
+        let mut lights = self.lights.borrow_mut();
+        for index in (0..lights.len()).rev() {
+            let (size, light) = &lights[index];
+            if Rc::strong_count(light) == 1 {
+                let bytes = u64::from(size.width) * u64::from(size.height) * 16;
+                if kept + bytes > limit {
+                    lights.remove(index);
+                } else {
+                    kept += bytes;
+                }
+            }
+        }
+    }
+
+    /// Holds the GPU's top clock while a slider moves, where the GPU supports it.
+    #[cfg(target_os = "android")]
+    pub fn raise_clock(&self, raised: bool) {
+        if let Some(clock) = &self.clock {
+            clock.raise(raised);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn has_clock(&self) -> bool {
+        self.clock.is_some()
     }
 
     pub(crate) fn params(&self, values: &impl Pod) -> wgpu::Buffer {

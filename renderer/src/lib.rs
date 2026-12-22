@@ -11,6 +11,8 @@ mod preview;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod clock;
 #[cfg(any(target_os = "android", all(test, target_os = "macos")))]
 mod detail;
 #[cfg(all(test, target_os = "macos"))]
