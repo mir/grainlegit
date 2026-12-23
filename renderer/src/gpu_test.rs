@@ -991,23 +991,26 @@ fn baked_grain_residual_matches_two_independent_renders() {
         let upload = || gpu.upload([128, 64], [128, 32], 128 * 4, &pixels).unwrap();
         let region = [12, 12, 80, 32];
         let frame = [1024, 720];
-        let mut edit = Edit::default();
-        edit.film.negative_stock = 2;
-        let grainy = gpu
-            .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
-            .unwrap();
-        let encoded = gpu
-            .read_grain_residual(&mut upload(), &edit, frame, SEED, region)
-            .unwrap();
-        edit.film.grain = 0.0;
-        let clean = gpu
-            .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
-            .unwrap();
+        for film_model in [1, 2] {
+            let mut edit = Edit::default();
+            edit.film.film_model = film_model;
+            edit.film.negative_stock = 2;
+            let grainy = gpu
+                .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
+                .unwrap();
+            let encoded = gpu
+                .read_grain_residual(&mut upload(), &edit, frame, SEED, region)
+                .unwrap();
+            edit.film.grain = 0.0;
+            let clean = gpu
+                .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
+                .unwrap();
 
-        assert!(encoded.iter().any(|&v| v != 128));
-        for ((&with, &without), &residual) in grainy.iter().zip(&clean).zip(&encoded) {
-            let expected = (i16::from(with) - i16::from(without) + 128).clamp(0, 255) as u8;
-            assert_eq!(residual, expected);
+            assert!(encoded.iter().any(|&v| v != 128));
+            for ((&with, &without), &residual) in grainy.iter().zip(&clean).zip(&encoded) {
+                let expected = (i16::from(with) - i16::from(without) + 128).clamp(0, 255) as u8;
+                assert_eq!(residual, expected);
+            }
         }
     });
 }
