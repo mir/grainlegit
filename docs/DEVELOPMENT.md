@@ -54,6 +54,14 @@ Use `scripts/android logs` for the adapter and driver, Vulkan setup, and render-
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
 
+### Film model versions
+
+`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `src/controls.rs`, which is version 2 and reads `profiles/emulsions.json`. Version 1 must keep rendering the same bytes, so saved edits don't change and Erase can still match the grain in old exports. A change that alters the look of version 2 after a release needs a new version.
+
+`scripts/fit-film-model.py` writes the negatives of version 2 from the datasheets. See the [calibration notes](../profiles/grain-calibration.md).
+
+To render photos with chosen edits on macOS, set `GRAINLEGIT_JOBS` to a JSON file and run `(cd renderer && cargo test --locked write_render_jobs)`. The comment on that test in `renderer/src/gpu_test.rs` describes the format.
+
 ## Test on macOS
 
 ```sh

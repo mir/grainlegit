@@ -63,7 +63,7 @@ The fewer clouds there are in a patch, the more the luck of the draw shows. With
 - **Film stock.** Fast film needs big crystals to work in low light, and they make coarser grain. In the app: **Stock**.
 - **Negative size.** A small negative is enlarged more, and its clouds with it. In the app: **Format**.
 - **Development.** Developing for longer, called pushing, adds contrast and grain. In the app: **Development**.
-- **Exposure.** Underexposed colour negative relies on its big, fast crystals and looks grainier. Extra exposure brings in the small ones and looks smoother, up to a point. In the app, **Exposure** changes the density but does not copy this smoothing (see below).
+- **Exposure.** Underexposed colour negative relies on its big, fast crystals and looks grainier. Extra exposure brings in the small ones and looks smoother, up to a point. In the app: **Exposure** in the Film tab.
 - **The clouds themselves.** In real film, their size and strength are set by how it is made and developed. In the app you can change them directly: **Size**, **Dye per cloud**, **Coarse fraction**, and **Red / Green / Blue size**.
 
 **Amount**, **Strength**, **Tone** and **Colour** go beyond what a film lab could do. They let you set the grain to taste.
@@ -85,9 +85,10 @@ Here is the effect of format and stock in the app:
   <sub>The clouds and the grain are enlarged here so that you can see them.</sub>
 </p>
 
-1. **Expose.** The stock's tone curve turns the red, green and blue light of each pixel into a dye density for each layer.
-2. **Scatter clouds.** The app works out how many clouds that density needs, then draws a random count at every point of the film. Each layer gets its own mix of small and large clouds. In a 24-megapixel photo on 35 mm Portra 400, a mid-grey pixel holds dozens of overlapping clouds in each layer.
-3. **Scan.** It adds up the clouds, works out how much light gets through, and inverts the negative into a photo.
+1. **Expose.** The stock's tone curves turn the red, green and blue light of each pixel into a dye density for each layer. If your phone stored an HDR gain map with the photo, lowering the exposure brings back the highlights it holds.
+2. **Develop.** A layer that forms a lot of dye holds back its neighbours, as in real colour film. That makes colours purer and edges a little crisper.
+3. **Scatter clouds.** The app works out how many clouds that density needs, then draws a random count at every point of the film. Each layer gets its own mix of small and large clouds, and the mix shifts from large to small as exposure rises. Even unexposed film gets a few clouds, called fog, so pure black has a trace of grain too. In a 24-megapixel photo on 35 mm Portra 400, a mid-grey pixel holds dozens of overlapping clouds in each layer.
+4. **Scan.** It adds up the clouds, works out how much light gets through, and inverts the negative into a photo.
 
 Cloud sizes are set in thousandths of a millimetre on the film, which is why **Format** changes the grain as it would in a camera.
 
@@ -95,7 +96,7 @@ There are eight stocks: Kodak Portra 160, 400 and 800, Gold 200, Ektar 100, Ultr
 
 The settled preview and the full-resolution export use the same renderer and the same clouds, so what you see is what you save.
 
-**What it simplifies.** Grainlegit simulates the finished dye clouds. It does not simulate the crystals, the latent image or the chemistry that lead to them. It also keeps the same mix of small and large clouds from shadows to highlights. Real film shifts from large to small as exposure rises, so extra exposure in the app does not smooth the grain. For that look, lower **Size** or **Strength**.
+**What it simplifies.** Grainlegit simulates the finished dye clouds. It does not simulate the crystals or the latent image that lead to them, and it reduces the chemistry between the layers to one strength per stock, which is an estimate. How the grain changes with exposure follows Kodak's published curve for Vision3 500T, and the other stocks borrow its shape. In the deepest shadows the app keeps the grain well below that curve, because its scan shows shadows more openly than a real one and the full amount would look like noise.
 
 ## A lens you control with the aperture
 
@@ -106,8 +107,8 @@ A perfect lens would send all the light from one point of the scene to one point
 </p>
 
 - **Vignetting: dark corners.** Light for the corners enters at a slant, and the lens barrel blocks part of it. Even without a barrel, slanted light lands more weakly. Control: **Vignette**.
-- **Glow and haze: halos and milky shadows.** Bare glass reflects about 4% of the light at every surface, and old lenses have few or no coatings to stop it. Over the years, oils from the lubricant can also settle on the glass as a thin haze. Both scatter light: some stays close to bright areas as a halo, and the rest spreads over the whole picture and lifts the blacks. Controls: **Glow** for the halos, which keep the colour of their light, and **Haze** for the veil.
-- **Softness: blurred detail.** Simple curved glass bends the rays at its edge too strongly, so they miss the focus. Other errors grow towards the corners of the picture. Control: **Softness**, which blurs the corners and leaves the centre sharp.
+- **Glow and haze: halos and milky shadows.** Bare glass reflects about 4% of the light at every surface, and old lenses have few or no coatings to stop it. Over the years, oils from the lubricant can also settle on the glass as a thin haze. Both scatter light: some stays close to bright areas as a halo, and the rest spreads over the whole picture and lifts the blacks. Controls: **Glow** for the halos, which keep the colour of their light, and **Haze** for the veil. The veil takes its strength and colour from the light in the scene, so a bright sky washes out the shadows and a night street stays dark.
+- **Softness: blurred detail.** Simple curved glass bends the rays at its edge too strongly, so they miss the focus. Other errors grow towards the corners of the picture. Control: **Softness**, which blurs the corners most. Wide open, the centre softens a little too.
 - **Desaturation: paler colours.** The scattered light is a mix of everything in the scene, so it is often close to white. Added to a pure red, it gives a paler red. Controls: **Haze** pales the whole picture, and **Edge saturation** adjusts the colour towards the edges.
 
 Two more controls complete the look. **Edge warmth** warms the centre and cools the edges. Real old lenses often have a warm tint from yellowed glass, but it covers the whole picture. **Ghosts** adds faint discs opposite the brightest highlight, like light bouncing between glass surfaces.
@@ -139,7 +140,7 @@ Tap an object and SAM 3.1 selects it on the phone's NPU, or paint over it with t
 - **Liquid glass interface:** controls float over the photo as refracting glass, so more of the photo stays visible while you edit.
 - **Hold to compare** with the original, pinch to zoom to 100%, and undo or redo any step.
 - **Auto grain** ✦ picks a grain size that is just visible at your photo's size.
-- **Recent edits** reopen with all their settings and the same grain.
+- **Recent edits** reopen with all their settings and the same grain. Edits made in 0.19 or earlier keep the look they were saved with. Tap **Update look** in the Film or Lens tab to switch one to the current film and lens, and undo to go back.
 - **Save copy** exports a full-resolution JPEG to `Pictures/Grainlegit`, with your film settings stored in the file. Your original photo is never changed.
 
 ## Film controls
