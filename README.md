@@ -19,10 +19,56 @@ Grainlegit doesn't lay a grain texture over your photo. It exposes the photo ont
 
 ## Why it looks real
 
-- **Grain from physics, not a texture.** Each pixel becomes density on a negative. Denser areas grow more dye clouds, so the grain's texture changes naturally with tone and colour, just as it does on film.
-- **Eight real film stocks.** Kodak Portra 160, 400 and 800, Gold 200, Ektar 100, UltraMax 400, Vision3 500T and Fujicolor Superia X-TRA 400. Each has its own grain, tone curve and colour, based on scan measurements and published data. [How the stocks were calibrated](profiles/grain-calibration.md)
-- **Film format sets the grain.** Choose Super 16, 110, 35 mm, 120, 4×5 or 8×10. Grain is sized in micrometres on the film, so a smaller negative gives bigger grain, just like in a real camera.
-- **What you see is what you save.** The preview and the full-resolution export use the same renderer and the same grain, down to each individual cloud.
+Most grain effects lay a noise texture over a photo. Grainlegit works more like film does: the grain is what the picture is made of. To see why that matters, follow the light through a real piece of colour negative film.
+
+### How grain appears in real film
+
+<p align="center">
+  <img src="docs/readme/film-layers.webp" width="640" alt="Colour film from the side: light enters from above through a blue-sensitive layer that makes yellow dye, a green-sensitive layer that makes magenta dye and a red-sensitive layer that makes cyan dye, on a clear plastic base. Each layer has large crystals above small ones.">
+  <br>
+  <sub>A simplified colour negative. The thin yellow band is a filter that keeps blue light out of the layers below.</sub>
+</p>
+
+Film is a clear plastic strip coated with gelatin. Scattered through the gelatin are crystals of silver halide, a compound of silver that reacts to light. Most are about 0.2 to 2 thousandths of a millimetre across. Colour film has three groups of layers, one each for blue, green and red light. Here is what happens inside one of them:
+
+<p align="center">
+  <img src="docs/readme/film-stages.webp" width="640" alt="Four sketches of the same patch of film. 1: scattered crystals, large and small. 2: some crystals, mostly large ones, have a dark speck after exposure. 3: the marked crystals are black silver, each inside a soft magenta cloud. 4: only the magenta clouds remain.">
+</p>
+
+1. **Crystals.** They land at random when the film is coated, and they come in many sizes.
+2. **Exposure.** Light knocks a few silver atoms loose inside a crystal. As few as four together are enough to mark it. A big crystal catches more light, so it is more likely to be marked. The marks are far too small to see, and together they are called the *latent image*.
+3. **Development.** The developer turns each marked crystal into solid silver and leaves the others alone. In colour film, the used-up developer then reacts with chemicals nearby and forms a small cloud of dye around the crystal.
+4. **Bleach and fix.** These baths remove the silver and the leftover crystals. Only the dye clouds stay, each a few thousandths of a millimetre wide.
+
+The result is a negative: more light makes more clouds, so bright parts of the scene end up dense and dark. A scan or a print shines light through it and turns the tones back round.
+
+### Why we can see it
+
+A single cloud is usually too small to see, even in a big print. What you notice is that the clouds are **scattered unevenly**.
+
+<p align="center">
+  <img src="docs/readme/why-grain.webp" width="640" alt="Evenly spaced clouds look like a flat tone from further away. The same number of clouds scattered at random looks mottled and grainy from further away.">
+</p>
+
+Think of rain on paving stones. Every stone gets about the same amount of rain, but never exactly the same number of drops. Film is like that too: in a plain blue sky, one tiny patch happens to get a few more clouds and its neighbour a few less. Your eye reads those small differences as grain.
+
+The fewer clouds there are in a patch, the more the luck of the draw shows. With 100 clouds, the count typically varies by about 10%. With 10,000, it varies by about 1%. So anything that makes the clouds larger, or spreads fewer of them over the picture, makes grain easier to see.
+
+### What controls the grain
+
+<p align="center">
+  <img src="docs/readme/film-formats.webp" width="640" alt="Super 16, 35 mm and 120 6×6 frames drawn to scale. For the same 30 cm wide print they are enlarged 24, 8.3 and 5.4 times, so the same clouds look largest from Super 16 and smallest from 120.">
+</p>
+
+- **Film stock.** Fast film needs big crystals to work in low light, and they make coarser grain. In the app: **Stock**.
+- **Negative size.** A small negative is enlarged more, and its clouds with it. In the app: **Format**.
+- **Development.** Developing for longer, called pushing, adds contrast and grain. In the app: **Development**.
+- **Exposure.** Underexposed colour negative relies on its big, fast crystals and looks grainier. Extra exposure brings in the small ones and looks smoother, up to a point. In the app, **Exposure** changes the density but does not copy this smoothing (see below).
+- **The clouds themselves.** In real film, their size and strength are set by how it is made and developed. In the app you can change them directly: **Size**, **Dye per cloud**, **Coarse fraction**, and **Red / Green / Blue size**.
+
+**Amount**, **Strength**, **Tone** and **Colour** go beyond what a film lab could do. They let you set the grain to taste.
+
+Here is the effect of format and stock in the app:
 
 <p align="center">
   <img src="docs/readme/grain-formats.webp" alt="100% crops of a headlight: the source, then Portra 400 on Super 16, 35 mm and 120 6×6, with grain shrinking as the format grows">
@@ -31,9 +77,42 @@ Grainlegit doesn't lay a grain texture over your photo. It exposes the photo ont
   <sub>Top row: the source, then Portra 400 on Super 16, 35 mm and 120. Bottom row: Ektar 100, Portra 400, Gold 200 and Vision3 500T on 35 mm.</sub>
 </p>
 
+### How Grainlegit does it
+
+<p align="center">
+  <img src="docs/readme/app-grain.webp" width="640" alt="Four steps on a drawn sunset. 1: the photo. 2: its negative. 3: a close-up of random cyan, magenta and yellow clouds, dense where the sky is bright and sparse where the land is dark. 4: the finished scan with visible grain.">
+  <br>
+  <sub>The clouds and the grain are enlarged here so that you can see them.</sub>
+</p>
+
+1. **Expose.** The stock's tone curve turns the red, green and blue light of each pixel into a dye density for each layer.
+2. **Scatter clouds.** The app works out how many clouds that density needs, then draws a random count at every point of the film. Each layer gets its own mix of small and large clouds. In a 24-megapixel photo on 35 mm Portra 400, a mid-grey pixel holds dozens of overlapping clouds in each layer.
+3. **Scan.** It adds up the clouds, works out how much light gets through, and inverts the negative into a photo.
+
+Cloud sizes are set in thousandths of a millimetre on the film, which is why **Format** changes the grain as it would in a camera.
+
+There are eight stocks: Kodak Portra 160, 400 and 800, Gold 200, Ektar 100, UltraMax 400, Vision3 500T and Fujicolor Superia X-TRA 400. Each has its own grain, tone curve and colour, based on scan measurements, published data and estimates. [How the stocks were calibrated](profiles/grain-calibration.md)
+
+The settled preview and the full-resolution export use the same renderer and the same clouds, so what you see is what you save.
+
+**What it simplifies.** Grainlegit simulates the finished dye clouds. It does not simulate the crystals, the latent image or the chemistry that lead to them. It also keeps the same mix of small and large clouds from shadows to highlights. Real film shifts from large to small as exposure rises, so extra exposure in the app does not smooth the grain. For that look, lower **Size** or **Strength**.
+
 ## A lens you control with the aperture
 
-Open **Lens** and drag **Aperture** from f/5.6 toward f/1.4. Corners fall off and soften, the centre warms, and bright areas start to glow in the colour of their light. Fine-tune **Vignette**, **Glow**, **Haze**, **Softness** and **Edge warmth**, or turn up **Ghosts** for flare opposite the brightest highlight. The lens works before the film, so grain stays crisp even where the lens softens the image.
+A perfect lens would send all the light from one point of the scene to one point on the film. Older lenses let some of it go astray, and that is where their character comes from. The effects are strongest with the aperture wide open, because light then passes through the whole width of the glass. Closing the aperture blocks the outer rays, which cause most of the trouble.
+
+<p align="center">
+  <img src="docs/readme/lens-character.webp" width="640" alt="Four sketches. Vignetting: the lens barrel blocks part of a slanted beam. Glow and haze: haze and reflections inside the lens scatter light across the film. Softness: rays through the edge of the glass cross before they reach the film. Desaturation: red, green and blue each turn paler when white is added.">
+</p>
+
+- **Vignetting: dark corners.** Light for the corners enters at a slant, and the lens barrel blocks part of it. Even without a barrel, slanted light lands more weakly. Control: **Vignette**.
+- **Glow and haze: halos and milky shadows.** Bare glass reflects about 4% of the light at every surface, and old lenses have few or no coatings to stop it. Over the years, oils from the lubricant can also settle on the glass as a thin haze. Both scatter light: some stays close to bright areas as a halo, and the rest spreads over the whole picture and lifts the blacks. Controls: **Glow** for the halos, which keep the colour of their light, and **Haze** for the veil.
+- **Softness: blurred detail.** Simple curved glass bends the rays at its edge too strongly, so they miss the focus. Other errors grow towards the corners of the picture. Control: **Softness**, which blurs the corners and leaves the centre sharp.
+- **Desaturation: paler colours.** The scattered light is a mix of everything in the scene, so it is often close to white. Added to a pure red, it gives a paler red. Controls: **Haze** pales the whole picture, and **Edge saturation** adjusts the colour towards the edges.
+
+Two more controls complete the look. **Edge warmth** warms the centre and cools the edges. Real old lenses often have a warm tint from yellowed glass, but it covers the whole picture. **Ghosts** adds faint discs opposite the brightest highlight, like light bouncing between glass surfaces.
+
+Open **Lens** and drag **Aperture** from f/5.6 toward f/1.4 to bring the effects in together, then adjust each one. Ghosts start at zero and appear only wider than f/2.8. The app is tidier than a real lens: at f/5.6 its default look is completely clean, while real haze and some corner darkening remain at any aperture. The lens works before the film, so grain stays crisp even where the lens softens the image.
 
 <p align="center">
   <img src="docs/readme/lens-f56.webp" width="32%" alt="Railway landscape in Grainlegit's Lens tab at f/5.6 with no lens falloff">
