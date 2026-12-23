@@ -439,7 +439,10 @@ internal fun Editor() {
     }
 
     val visible = if (fullResolution && viewport.width > 0 && viewport.height > 0) {
-        view.pixelAligned(viewport).visibleRegion(photoSize, viewport)
+        // The renderer only uses a tile that covers its whole surface, which runs under the controls.
+        view.pixelAligned(viewport).visibleRegion(photoSize, viewport).apply {
+            bottom = (bottom + controlsInset).coerceAtMost(photoSize.height)
+        }
     } else null
     val padding = remember(nativeEdit, photoSize, visible != null) {
         if (visible != null && photoSize != null) runCatching {

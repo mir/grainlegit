@@ -99,9 +99,9 @@ internal class Renderer(context: Context, private val reportError: (String?) -> 
     // requests pause, this replaces it with the exact render, which the next request can stop.
     private val refine = Runnable {
         NativeRenderer.interrupt(false)
-        // A request made before the line above has already replaced this frame.
+        // A request made before the line above has already replaced this frame, unless it asked for the same one.
         val frame = latest.get()
-        if (frame === lastFrame) guarded { draw(frame, live = false) }
+        if (frame == lastFrame) guarded { draw(frame, live = false) }
         if (!scheduled.get() && handle != 0L) guarded { NativeRenderer.relax(handle) }
     }
 
