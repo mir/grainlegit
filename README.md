@@ -60,13 +60,11 @@ The fewer clouds there are in a patch, the more the luck of the draw shows. With
   <img src="docs/readme/film-formats.webp" width="640" alt="Super 16, 35 mm and 120 6×6 frames drawn to scale. For the same 30 cm wide print they are enlarged 24, 8.3 and 5.4 times, so the same clouds look largest from Super 16 and smallest from 120.">
 </p>
 
-| In real film | What it does to grain | In the app |
-| --- | --- | --- |
-| **Film stock** | Fast film needs big crystals to work in low light, and they make coarser grain. | **Stock** |
-| **Negative size** | A small negative is enlarged more, and its clouds with it. | **Format** |
-| **Development** | Developing for longer (pushing) adds contrast and grain. | **Development** |
-| **Exposure** | Underexposed colour negative relies on its big, fast crystals and looks grainier. Extra exposure brings in the small ones and looks smoother, up to a point. | **Exposure** changes the density. It does not copy this smoothing (see below). |
-| **The clouds themselves** | Their size and strength are fixed when the film is made and developed. | **Size**, **Dye per cloud**, **Coarse fraction**, and **Red / Green / Blue size** |
+- **Film stock.** Fast film needs big crystals to work in low light, and they make coarser grain. In the app: **Stock**.
+- **Negative size.** A small negative is enlarged more, and its clouds with it. In the app: **Format**.
+- **Development.** Developing for longer, called pushing, adds contrast and grain. In the app: **Development**.
+- **Exposure.** Underexposed colour negative relies on its big, fast crystals and looks grainier. Extra exposure brings in the small ones and looks smoother, up to a point. In the app, **Exposure** changes the density but does not copy this smoothing (see below).
+- **The clouds themselves.** In real film, their size and strength are set by how it is made and developed. In the app you can change them directly: **Size**, **Dye per cloud**, **Coarse fraction**, and **Red / Green / Blue size**.
 
 **Amount**, **Strength**, **Tone** and **Colour** go beyond what a film lab could do. They let you set the grain to taste.
 
@@ -108,7 +106,7 @@ A perfect lens would send all the light from one point of the scene to one point
 </p>
 
 - **Vignetting: dark corners.** Light for the corners enters at a slant, and the lens barrel blocks part of it. Even without a barrel, slanted light lands more weakly. Control: **Vignette**.
-- **Glow and haze: halos and milky shadows.** Bare glass reflects about 4% of the light at every surface, and old lenses have few or no coatings to stop it. Over the years, oils from the lubricant can also settle on the glass as a fine film. Both scatter light: some stays close to bright areas as a halo, and the rest spreads over the whole picture and lifts the blacks. Controls: **Glow** for the halos, which keep the colour of their light, and **Haze** for the veil.
+- **Glow and haze: halos and milky shadows.** Bare glass reflects about 4% of the light at every surface, and old lenses have few or no coatings to stop it. Over the years, oils from the lubricant can also settle on the glass as a thin haze. Both scatter light: some stays close to bright areas as a halo, and the rest spreads over the whole picture and lifts the blacks. Controls: **Glow** for the halos, which keep the colour of their light, and **Haze** for the veil.
 - **Softness: blurred detail.** Simple curved glass bends the rays at its edge too strongly, so they miss the focus. Other errors grow towards the corners of the picture. Control: **Softness**, which blurs the corners and leaves the centre sharp.
 - **Desaturation: paler colours.** The scattered light is a mix of everything in the scene, so it is often close to white. Added to a pure red, it gives a paler red. Controls: **Haze** pales the whole picture, and **Edge saturation** adjusts the colour towards the edges.
 
