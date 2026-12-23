@@ -992,4 +992,48 @@ mod tests {
         };
         assert!(padding(17321, &sized).is_ok());
     }
+
+    #[test]
+    fn grain_peaks_in_the_toe_and_neutrals_keep_their_tone() {
+        for stock in 0..=grainlegit::negative_stocks().len() as u32 {
+            let settings = Settings {
+                negative_stock: stock,
+                film_model: 2,
+                ..Settings::default()
+            };
+            // A 48 µm pixel, so the RMS compares with published granularity.
+            let plate = Emulsion::new(750, &settings, false, true);
+            let rms = |density: f32, layer: usize| {
+                let row = (density.sqrt() * plate.row_scale).round() as usize;
+                plate.noise[row][layer]
+            };
+            for layer in 0..3 {
+                assert!(rms(0.3, layer) > 1.5 * rms(0.02, layer), "{stock} {layer}");
+                // Kodak's curve for the green layer of Vision3 500T is nearly level here.
+                assert!(1.1 * rms(0.3, layer) > rms(1.5, layer), "{stock} {layer}");
+            }
+
+            let mut old = settings;
+            old.film_model = 1;
+            let (before, _) = negative_response(&old);
+            let response = response(&settings);
+            for tone in (0..256).step_by(15) {
+                let signal = tone as f32 / 255.0;
+                let linear = if signal <= 0.04045 {
+                    signal / 12.92
+                } else {
+                    ((signal + 0.055) / 1.055).powf(2.4)
+                };
+                let coupled = response.contrast * (linear * response.gain / response.knee).asinh();
+                let node = coupled / response.span * (RESPONSE_NODES - 1) as f32;
+                let mean = |row: [f32; 4]| (row[0] + row[1] + row[2]) / 3.0;
+                let after = mean(response.layers[node.round() as usize]);
+                assert!(
+                    (after - mean(before[tone])).abs() < 0.03,
+                    "{stock} {tone}: {after} {}",
+                    mean(before[tone])
+                );
+            }
+        }
+    }
 }
