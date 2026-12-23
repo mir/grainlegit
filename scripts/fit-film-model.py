@@ -25,6 +25,8 @@ LOG_10 = math.log(10)
 
 # Net density of the nodes of `dye_load_by_density` and `coarse_shift`.
 DENSITY = np.array([0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5])
+# Random fog density of every layer. An estimate: datasheets give base plus fog as one number.
+FOG = 0.08
 # The scan reads the model's toe as linear light, where film has a real toe and scanners a black
 # point. Kodak's full toe granularity would make shadows about four times as grainy on screen as
 # middle grey, so the target follows this power of the model's contrast there. See the notes.
@@ -142,7 +144,7 @@ def fit_layer(job):
     fraction = layer[1][2]
 
     def rms(level, load):
-        return rms_of_clouds(layer, coarse_fraction(fraction, level), max(level, 0.02), load)
+        return rms_of_clouds(layer, coarse_fraction(fraction, level), level + FOG, load)
 
     at = lambda level: math.exp(np.interp(level, density, shape))
     base = brentq(lambda load: rms(reference, load) - target, 1e-3, 40, rtol=1e-6)
@@ -186,6 +188,7 @@ def main():
     profiles["coarse_shift"] = np.round(coarse_shift(DENSITY), 3).tolist()
     for index, (old, new, name) in enumerate(stocks):
         fit = fits[3 * index:3 * index + 3]
+        new["fog_grain"] = FOG
         new["layers"] = [[[size, float(f"{peak * scale:.4g}"), fraction] for size, peak, fraction in layer]
                          for layer, (scale, _) in zip(old["layers"], fit)]
         new["dye_load_by_density"] = [np.round(loads, 3).tolist() for _, loads in fit]

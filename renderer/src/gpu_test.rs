@@ -1179,6 +1179,61 @@ fn flat(size: [u32; 2], colour: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
         .collect()
 }
 
+/// Mean of each channel, and the RMS of the green one.
+fn statistics(rgb: &[u8]) -> ([f64; 3], f64) {
+    let count = (rgb.len() / 3) as f64;
+    let mean = std::array::from_fn(|channel| {
+        let values = rgb.iter().skip(channel).step_by(3);
+        values.map(|&value| f64::from(value)).sum::<f64>() / count
+    });
+    let green = rgb.iter().skip(1).step_by(3);
+    let variance = green.map(|&value| (f64::from(value) - mean[1]).powi(2));
+    (mean, (variance.sum::<f64>() / count).sqrt())
+}
+
+#[test]
+fn black_has_neutral_grain_without_a_lift() {
+    let gpu = pollster::block_on(metal());
+    let size = [256, 256];
+    let whole = [0, 0, 256, 256];
+    for stock in ["generic", "portra-800", "vision3-500t"] {
+        for (colour, strength) in [(1.0, 1.0), (0.25, 1.0), (0.25, 2.0)] {
+            let mut edit = current(stock);
+            edit.film.grain_size = 3.0;
+            edit.film.grain_colour = colour;
+            edit.film.grain_strength = strength;
+            let mut image = gpu
+                .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
+                .unwrap();
+            let rgb = gpu
+                .read_rgb(&mut image, &edit, [6000, 4000], SEED, whole, None)
+                .unwrap();
+            let (mean, grain) = statistics(&rgb);
+            eprintln!("{stock} {colour} {strength}: mean {mean:.2?} grain {grain:.2}");
+            assert!(grain > 1.0, "{stock}: no grain in black");
+            assert!(
+                mean.iter().all(|&mean| mean < 2.5),
+                "{stock}: lifted {mean:?}"
+            );
+            let spread = mean.iter().fold(0.0, |a: f64, &b| a.max(b))
+                - mean.iter().fold(255.0, |a: f64, &b| a.min(b));
+            assert!(spread < 1.0, "{stock}: tinted {mean:?}");
+
+            edit.film.grain = 0.0;
+            let mut image = gpu
+                .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
+                .unwrap();
+            let clean = gpu
+                .read_rgb(&mut image, &edit, [6000, 4000], SEED, whole, None)
+                .unwrap();
+            assert!(
+                clean.iter().all(|&value| value == 0),
+                "{stock}: fog without grain"
+            );
+        }
+    }
+}
+
 #[test]
 fn film_and_lens_effects_match_across_tiles() {
     let gpu = pollster::block_on(metal());
