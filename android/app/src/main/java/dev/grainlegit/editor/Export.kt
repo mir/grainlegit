@@ -24,7 +24,7 @@ internal fun Photo.outputTile(
     val region = layout.sourceRegion(output)
     val source = region?.let { reader?.decode(it) ?: decodeDetail(resolver, it) }
     return SourceTile.build(source, region ?: Rect(), output, IntSize(output.width(), output.height()),
-        ownsBitmap = true, retouches = retouches, outputToSource = layout.outputToSource())
+        ownsBitmap = true, retouches = retouches, outputToSource = layout.outputToSource(), photo = this)
 }
 
 internal suspend fun savePhoto(

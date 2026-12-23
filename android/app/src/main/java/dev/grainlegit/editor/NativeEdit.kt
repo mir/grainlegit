@@ -9,7 +9,7 @@ internal class NativeEdit private constructor(internal val packed: FloatArray) {
         var offset = 0
         for (field in FilmField.entries) {
             val value = when (field) {
-                FilmField.PrintMedium, FilmField.NegativeStock -> packed[offset].toInt()
+                FilmField.PrintMedium, FilmField.NegativeStock, FilmField.FilmModel -> packed[offset].toInt()
                 FilmField.LayerSize, FilmField.PrintLights ->
                     JSONArray(List(field.defaults.size) { packed[offset + it].toDouble() })
                 else -> packed[offset].toDouble()
@@ -38,7 +38,7 @@ internal class NativeEdit private constructor(internal val packed: FloatArray) {
                 if (printing) get(Tool.PrintGrain) else 1f,
                 get(Tool.ScanBlur), get(Tool.Aperture), get(Tool.GrainColour),
                 get(Tool.GrainStrength), get(Tool.GrainTone), get(Tool.StockStrength),
-                medium.toFloat(), stockIndex.toFloat(),
+                medium.toFloat(), stockIndex.toFloat(), filmModel.toFloat(),
             )
             val adjustments = floatArrayOf(
                 get(Tool.Exposure), get(Tool.Brightness), get(Tool.Highlights), get(Tool.Shadows),
@@ -100,4 +100,5 @@ private enum class FilmField(val key: String, vararg val defaults: Float) {
     StockStrength("stock_strength", 1f),
     PrintMedium("print_medium", 0f),
     NegativeStock("negative_stock", 0f),
+    FilmModel("film_model", 1f),
 }

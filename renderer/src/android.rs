@@ -1,6 +1,7 @@
 use crate::detail;
 use crate::edit::{AndroidEdit, Edit};
-use crate::gpu::{Gpu, INTERRUPT, INTERRUPTED};
+use crate::gain::GainMap;
+use crate::gpu::{Gpu, Image, INTERRUPT, INTERRUPTED};
 use crate::preview::{Frame, Photo, Presenter};
 use crate::source::{self, Patch, PatchGrain};
 use jni::objects::{
@@ -149,7 +150,7 @@ struct Engine {
     gpu: Gpu,
     photo: Option<Photo>,
     export_lens: Option<crate::lens::LensLight>,
-    stock_source: Option<(jlong, wgpu::Texture)>,
+    stock_source: Option<(jlong, (wgpu::Texture, Option<GainMap>))>,
 }
 
 impl Engine {
@@ -435,6 +436,31 @@ fn prepare_source(env: &JNIEnv, gpu: &Gpu, tile: &JObject) -> Result<wgpu::Textu
     Ok(texture)
 }
 
+/// The photo's HDR gain map, placed over the tile's output.
+fn prepare_gain(env: &JNIEnv, gpu: &Gpu, tile: &JObject) -> Result<Option<GainMap>, String> {
+    let mut env = unsafe { env.unsafe_clone() };
+    let bitmap = object_field(&mut env, tile, "gain", "Landroid/graphics/Bitmap;")?;
+    if bitmap.is_null() {
+        return Ok(None);
+    }
+    let settings = JFloatArray::from(object_field(&mut env, tile, "gainSettings", "[F")?);
+    let settings: [f32; 18] = float_array(&env, &settings)?;
+    let map = LockedBitmap::new(&env, &bitmap)?.upload(gpu)?;
+    let half = |start: usize| std::array::from_fn(|index| settings[start + index]);
+    GainMap::new(&map, half(0), half(9)).map(Some)
+}
+
+fn prepare_image(
+    env: &JNIEnv,
+    gpu: &Gpu,
+    tile: &JObject,
+    origin: [u32; 2],
+) -> Result<Image, String> {
+    let mut image = gpu.image(prepare_source(env, gpu, tile)?, origin);
+    image.gain = prepare_gain(env, gpu, tile)?;
+    Ok(image)
+}
+
 fn patch_layer(
     env: &mut JNIEnv,
     gpu: &Gpu,
@@ -590,9 +616,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_setSource(
             if width <= 0 || height <= 0 {
                 return Err("Invalid source dimensions".into());
             }
-            let mut fit = engine
-                .gpu
-                .image(prepare_source(env, &engine.gpu, &tile)?, [0, 0]);
+            let mut fit = prepare_image(env, &engine.gpu, &tile, [0, 0])?;
             fit.interactive = true;
             engine.photo = Some(Photo {
                 size: [width as u32, height as u32],
@@ -627,6 +651,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_setDetail(
                     return Err("Preview crop is outside the photo".into());
                 }
                 let mut detail = engine.gpu.image(source, [x as u32, y as u32]);
+                detail.gain = prepare_gain(env, &engine.gpu, &tile)?;
                 detail.interactive = true;
                 photo.detail = Some(detail);
             }
@@ -817,19 +842,28 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_stockPreview(
                 .get_field(&tile, "token", "J")
                 .and_then(|field| field.j())
                 .map_err(|e| e.to_string())?;
-            let source = match &engine.stock_source {
+            let (source, gain) = match &engine.stock_source {
                 Some((previous, prepared)) if *previous == token => prepared.clone(),
                 _ => {
-                    let prepared = prepare_source(env, gpu, &tile)?;
+                    let prepared = (
+                        prepare_source(env, gpu, &tile)?,
+                        prepare_gain(env, gpu, &tile)?,
+                    );
                     engine.stock_source = Some((token, prepared.clone()));
                     prepared
                 }
             };
             let mut image = gpu.image(source, [0, 0]);
+            image.gain = gain;
             let size = [image.extent.width, image.extent.height];
-            let light = edit.lens.effects().needs_light().then(|| {
+            let light = edit.needs_light().then(|| {
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                let light = gpu.prepare_lens_light(&mut encoder, &image, &edit.adjust);
+                let light = gpu.prepare_lens_light(
+                    &mut encoder,
+                    &image,
+                    &edit.adjust,
+                    edit.film.film_model,
+                );
                 gpu.queue.submit([encoder.finish()]);
                 light
             });
@@ -863,10 +897,8 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_prepareExportLe
                 return Ok(());
             }
             let edit = parse_edit(env, &edit)?;
-            if edit.lens.effects().needs_light() {
-                let source = engine
-                    .gpu
-                    .image(prepare_source(env, &engine.gpu, &tile)?, [0, 0]);
+            if edit.needs_light() {
+                let source = prepare_image(env, &engine.gpu, &tile, [0, 0])?;
                 let mut encoder = engine
                     .gpu
                     .device
@@ -875,6 +907,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_prepareExportLe
                     &mut encoder,
                     &source,
                     &edit.adjust,
+                    edit.film.film_model,
                 ));
                 engine.gpu.queue.submit([encoder.finish()]);
             }
@@ -904,10 +937,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_exportTile(
     call(env, |env| {
         let edit = parse_edit(env, &edit)?;
         let pixels = with_engine(handle, |engine| {
-            let mut image = engine.gpu.image(
-                prepare_source(env, &engine.gpu, &tile)?,
-                [x as u32, y as u32],
-            );
+            let mut image = prepare_image(env, &engine.gpu, &tile, [x as u32, y as u32])?;
             let frame = [frame_width as u32, frame_height as u32];
             let region = [left as u32, top as u32, width as u32, height as u32];
             if grain_residual != 0 {

@@ -1,4 +1,5 @@
-use crate::edit::Edit;
+use crate::edit::{Edit, Lens};
+use crate::gain::GainMap;
 use crate::gpu::{Gpu, Image};
 use crate::preview::{Frame, Photo, Presenter};
 
@@ -676,7 +677,8 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             ..Default::default()
         };
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let light = gpu.prepare_lens_light(&mut encoder, &full, &clean.adjust);
+        let light =
+            gpu.prepare_lens_light(&mut encoder, &full, &clean.adjust, clean.film.film_model);
         gpu.queue.submit([encoder.finish()]);
         let rect = [0, 0, width, height];
         let mut render = |lens| {
@@ -800,7 +802,7 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             ..edit
         };
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let light = gpu.prepare_lens_light(&mut encoder, &full, &edit.adjust);
+        let light = gpu.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
         gpu.queue.submit([encoder.finish()]);
         let expected = gpu
             .read_rgb(&mut full, &edit, size, SEED, rect, Some(&light))
@@ -989,23 +991,26 @@ fn baked_grain_residual_matches_two_independent_renders() {
         let upload = || gpu.upload([128, 64], [128, 32], 128 * 4, &pixels).unwrap();
         let region = [12, 12, 80, 32];
         let frame = [1024, 720];
-        let mut edit = Edit::default();
-        edit.film.negative_stock = 2;
-        let grainy = gpu
-            .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
-            .unwrap();
-        let encoded = gpu
-            .read_grain_residual(&mut upload(), &edit, frame, SEED, region)
-            .unwrap();
-        edit.film.grain = 0.0;
-        let clean = gpu
-            .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
-            .unwrap();
+        for film_model in [1, 2] {
+            let mut edit = Edit::default();
+            edit.film.film_model = film_model;
+            edit.film.negative_stock = 2;
+            let grainy = gpu
+                .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
+                .unwrap();
+            let encoded = gpu
+                .read_grain_residual(&mut upload(), &edit, frame, SEED, region)
+                .unwrap();
+            edit.film.grain = 0.0;
+            let clean = gpu
+                .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
+                .unwrap();
 
-        assert!(encoded.iter().any(|&v| v != 128));
-        for ((&with, &without), &residual) in grainy.iter().zip(&clean).zip(&encoded) {
-            let expected = (i16::from(with) - i16::from(without) + 128).clamp(0, 255) as u8;
-            assert_eq!(residual, expected);
+            assert!(encoded.iter().any(|&v| v != 128));
+            for ((&with, &without), &residual) in grainy.iter().zip(&clean).zip(&encoded) {
+                let expected = (i16::from(with) - i16::from(without) + 128).clamp(0, 255) as u8;
+                assert_eq!(residual, expected);
+            }
         }
     });
 }
@@ -1063,8 +1068,16 @@ fn live_preview_matches_exact_grain() {
             (mean, variance.sqrt())
         };
 
-        for (stock, colour) in [("generic", 1.0), ("generic", 0.4), ("portra-400", 0.4)] {
+        for (film_model, stock, colour) in [
+            (1, "generic", 1.0),
+            (1, "generic", 0.4),
+            (1, "portra-400", 0.4),
+            (2, "generic", 1.0),
+            (2, "portra-400", 0.4),
+            (2, "vision3-500t", 0.25),
+        ] {
             let mut start = Edit::default();
+            start.film.film_model = film_model;
             start.film.set("--negative-stock", stock).unwrap();
             start.film.grain_colour = colour;
             start.film.grain_size = 6.0; // Strong grain, so errors in it stand out.
@@ -1114,11 +1127,17 @@ fn live_preview_matches_exact_grain() {
         }
 
         // New clouds come from a half-size draft, whose grain only has to look alike.
-        for (grain, grain_size) in [(1.0, 2.0), (1.0, 5.0), (2.5, 3.0), (1.0, 12.0)] {
+        let drafts = [(1.0, 2.0), (1.0, 5.0), (2.5, 3.0), (1.0, 12.0)];
+        for (film_model, (grain, grain_size)) in
+            [1, 2].into_iter().flat_map(|m| drafts.map(|d| (m, d)))
+        {
             let mut edit = Edit::default();
+            edit.film.film_model = film_model;
             edit.film.grain = grain;
             edit.film.grain_size = grain_size;
-            let approximate = live(&Edit::default(), &edit);
+            let mut start = Edit::default();
+            start.film.film_model = film_model;
+            let approximate = live(&start, &edit);
             let expected = exact(&edit);
             for tone in 0..8 {
                 let (mean, grain_rms) = measure(&approximate, tone);
@@ -1133,6 +1152,332 @@ fn live_preview_matches_exact_grain() {
                     "draft {grain_size} {tone} grain"
                 );
             }
+        }
+    });
+}
+
+async fn metal() -> Gpu {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::METAL,
+        ..Default::default()
+    });
+    let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+    Gpu::new(&adapter).await.unwrap()
+}
+
+/// An edit in the current film model.
+fn current(stock: &str) -> Edit {
+    let mut edit = Edit::default();
+    edit.film.film_model = grainlegit::FILM_MODEL;
+    edit.film.set("--negative-stock", stock).unwrap();
+    edit
+}
+
+fn flat(size: [u32; 2], colour: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+    (0..size[0] * size[1])
+        .flat_map(|i| {
+            let [r, g, b] = colour(i % size[0], i / size[0]);
+            [r, g, b, 255]
+        })
+        .collect()
+}
+
+/// Mean of each channel, and the RMS of the green one.
+fn statistics(rgb: &[u8]) -> ([f64; 3], f64) {
+    let count = (rgb.len() / 3) as f64;
+    let mean = std::array::from_fn(|channel| {
+        let values = rgb.iter().skip(channel).step_by(3);
+        values.map(|&value| f64::from(value)).sum::<f64>() / count
+    });
+    let green = rgb.iter().skip(1).step_by(3);
+    let variance = green.map(|&value| (f64::from(value) - mean[1]).powi(2));
+    (mean, (variance.sum::<f64>() / count).sqrt())
+}
+
+#[test]
+fn black_has_neutral_grain_without_a_lift() {
+    let gpu = pollster::block_on(metal());
+    let size = [256, 256];
+    let whole = [0, 0, 256, 256];
+    for stock in ["generic", "portra-800", "vision3-500t"] {
+        for (colour, strength) in [(1.0, 1.0), (0.25, 1.0), (0.25, 2.0)] {
+            let mut edit = current(stock);
+            edit.film.grain_size = 3.0;
+            edit.film.grain_colour = colour;
+            edit.film.grain_strength = strength;
+            let mut image = gpu
+                .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
+                .unwrap();
+            let rgb = gpu
+                .read_rgb(&mut image, &edit, [6000, 4000], SEED, whole, None)
+                .unwrap();
+            let (mean, grain) = statistics(&rgb);
+            eprintln!("{stock} {colour} {strength}: mean {mean:.2?} grain {grain:.2}");
+            assert!(grain > 1.0, "{stock}: no grain in black");
+            assert!(
+                mean.iter().all(|&mean| mean < 2.5),
+                "{stock}: lifted {mean:?}"
+            );
+            let spread = mean.iter().fold(0.0, |a: f64, &b| a.max(b))
+                - mean.iter().fold(255.0, |a: f64, &b| a.min(b));
+            assert!(spread < 1.0, "{stock}: tinted {mean:?}");
+
+            edit.film.grain = 0.0;
+            let mut image = gpu
+                .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
+                .unwrap();
+            let clean = gpu
+                .read_rgb(&mut image, &edit, [6000, 4000], SEED, whole, None)
+                .unwrap();
+            assert!(
+                clean.iter().all(|&value| value == 0),
+                "{stock}: fog without grain"
+            );
+        }
+    }
+}
+
+#[test]
+fn film_and_lens_effects_match_across_tiles() {
+    let gpu = pollster::block_on(metal());
+    let size = [600, 400];
+    let photo = |x: u32, y: u32| {
+        let edge = if (x / 50 + y / 40) % 2 == 0 { 30 } else { 220 };
+        [edge, (x * 255 / 599) as u8, (y * 255 / 399) as u8]
+    };
+    let map = gpu
+        .upload_texture(
+            [75, 50],
+            300,
+            &flat([75, 50], |x, y| [(x * 3 + y) as u8; 3]),
+        )
+        .unwrap();
+    let ratios = [1.0, 1.0, 1.0, 6.0, 6.0, 6.0, 1.0, 1.0, 1.0];
+    let gain = |[left, top]: [u32; 2]| {
+        let to_map = [
+            0.125,
+            0.0,
+            0.125 * left as f32,
+            0.0,
+            0.125,
+            0.125 * top as f32,
+            0.0,
+            0.0,
+            1.0,
+        ];
+        Some(GainMap::new(&map, to_map, ratios).unwrap())
+    };
+    let mut edit = current("portra-400");
+    edit.adjust.light[0] = -1.0;
+    edit.adjust.tones[3] = 1.0;
+    edit.film.grain_colour = 0.25;
+    edit.film.grain_size = 2.0;
+    edit.film.stock_strength = 2.0;
+    // A narrow film makes the inhibitor spread over several pixels.
+    edit.film.negative_width = 4.0;
+    edit.lens = Lens {
+        aperture: 1.4,
+        vignette: -2.0,
+        glow: 0.4,
+        haze: 0.12,
+        softness: 1.0,
+        warmth: 0.3,
+        saturation: -0.3,
+        ghosts: 1.0,
+    };
+    let mut full = gpu.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
+    full.gain = gain([0, 0]);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let light = gpu.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
+    gpu.queue.submit([encoder.finish()]);
+    let expected = gpu
+        .read_rgb(&mut full, &edit, size, SEED, [0, 0, 600, 400], Some(&light))
+        .unwrap();
+
+    let padding = edit.padding(size).unwrap();
+    for inside in [[0, 0, 300, 200], [300, 0, 300, 200], [150, 120, 280, 160]] {
+        let [x, y, width, height]: [u32; 4] = inside;
+        let [left, top] = [x.saturating_sub(padding), y.saturating_sub(padding)];
+        let right = (x + width + padding).min(size[0]);
+        let bottom = (y + height + padding).min(size[1]);
+        let outer = [right - left, bottom - top];
+        let source = flat(outer, |x, y| photo(left + x, top + y));
+        let mut tile = gpu
+            .upload(outer, [left, top], outer[0] * 4, &source)
+            .unwrap();
+        tile.gain = gain([left, top]);
+        let region = [x - left, y - top, width, height];
+        let actual = gpu
+            .read_rgb(&mut tile, &edit, size, SEED, region, Some(&light))
+            .unwrap();
+        let worst = (0..height)
+            .flat_map(|row| {
+                let start = (((y + row) * size[0] + x) * 3) as usize;
+                let expected = &expected[start..start + width as usize * 3];
+                let actual = &actual[(row * width * 3) as usize..];
+                expected.iter().zip(actual).map(|(a, b)| a.abs_diff(*b))
+            })
+            .max();
+        assert!(worst.unwrap() <= 1, "tile {inside:?} differs by {worst:?}");
+    }
+}
+
+#[test]
+fn lower_exposure_restores_highlights_from_the_gain_map() {
+    let gpu = pollster::block_on(metal());
+    let size = [64, 16];
+    // White everywhere in the photo; the scene is four times brighter on the right.
+    let white = flat(size, |_, _| [255; 3]);
+    let map = gpu
+        .upload_texture(
+            size,
+            256,
+            &flat(size, |x, _| [if x < 32 { 0 } else { 255 }; 3]),
+        )
+        .unwrap();
+    let to_map = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let ratios = [1.0, 1.0, 1.0, 4.0, 4.0, 4.0, 1.0, 1.0, 1.0];
+    for grain in [0.0, 1e-3] {
+        let render = |exposure: f32, film_exposure: f64, film_model: u32| {
+            let mut edit = current("generic");
+            edit.film.film_model = film_model;
+            edit.film.grain = grain;
+            edit.film.exposure = film_exposure;
+            edit.adjust.light[0] = exposure;
+            let mut image = gpu.upload(size, [0, 0], 256, &white).unwrap();
+            image.gain = Some(GainMap::new(&map, to_map, ratios).unwrap());
+            let rgb = gpu
+                .read_rgb(&mut image, &edit, size, SEED, [0, 0, 64, 16], None)
+                .unwrap();
+            [rgb[(8 * 64 + 8) * 3 + 1], rgb[(8 * 64 + 56) * 3 + 1]]
+        };
+        assert_eq!(
+            render(0.0, 0.0, 2),
+            [255, 255],
+            "the default keeps the photo"
+        );
+        let [plain, bright] = render(-1.0, 0.0, 2);
+        assert!(plain.abs_diff(188) <= 1 && bright > 245, "{plain} {bright}");
+        let [plain, bright] = render(-3.0, 0.0, 2);
+        assert!(bright > plain + 50 && bright < 200, "{plain} {bright}");
+        let [plain, bright] = render(0.0, -1.0, 2);
+        assert!(bright > plain + 50, "film exposure: {plain} {bright}");
+        let [plain, bright] = render(-1.0, 0.0, 1);
+        assert_eq!(plain, bright, "0.19 edits ignore the gain map");
+    }
+}
+
+#[test]
+fn light_above_white_survives_until_the_film() {
+    let gpu = pollster::block_on(metal());
+    let size = [16, 16];
+    let mut edit = current("generic");
+    edit.film.grain = 0.0;
+    edit.adjust.light[0] = 1.0;
+    edit.film.exposure = -1.0;
+    let render = |edit: &Edit| {
+        let source = flat(size, |_, _| [230; 3]);
+        let mut image = gpu.upload(size, [0, 0], 64, &source).unwrap();
+        gpu.read_rgb(&mut image, edit, size, SEED, [0, 0, 16, 16], None)
+            .unwrap()[0]
+    };
+    assert!(render(&edit).abs_diff(230) <= 1);
+    edit.film.film_model = 1;
+    assert!(render(&edit) < 200, "0.19 clips between the steps");
+}
+
+#[test]
+fn haze_takes_its_light_from_the_scene() {
+    let gpu = pollster::block_on(metal());
+    let size = [64, 64];
+    let render = |colour: [u8; 3], aperture: f32| {
+        let source = flat(size, |x, _| if x < 48 { colour } else { [0; 3] });
+        let mut edit = current("generic");
+        edit.film.grain = 0.0;
+        edit.lens.aperture = aperture;
+        edit.lens.haze = 0.12;
+        let mut image = gpu.upload(size, [0, 0], 256, &source).unwrap();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let light =
+            gpu.prepare_lens_light(&mut encoder, &image, &edit.adjust, edit.film.film_model);
+        gpu.queue.submit([encoder.finish()]);
+        let rgb = gpu
+            .read_rgb(&mut image, &edit, size, SEED, [56, 32, 1, 1], Some(&light))
+            .unwrap();
+        [rgb[0], rgb[1], rgb[2]]
+    };
+    let [bright, night] = [render([230; 3], 1.4)[0], render([40; 3], 1.4)[0]];
+    assert!(bright > 40 && night < 10, "{bright} {night}");
+    let [red, _, blue] = render([230, 120, 40], 1.4);
+    assert!(red > blue + 10, "{red} {blue}");
+    assert_eq!(render([230; 3], 5.6), [0; 3], "clean at f/5.6");
+}
+
+/// Renders the jobs listed in a JSON file, for scripts that compare or measure the film model.
+///
+/// Each job has `input` and `output` paths of raw RGB files, `size`, an `edit` and optionally
+/// `gain`: the path of a raw RGB gain map, its size, and its nine ratios.
+#[test]
+fn write_render_jobs() {
+    #[derive(serde::Deserialize)]
+    struct Job {
+        input: std::path::PathBuf,
+        output: std::path::PathBuf,
+        size: [u32; 2],
+        /// Size of the whole photo, if the input is its top left corner.
+        frame: Option<[u32; 2]>,
+        edit: Edit,
+        /// An RGB gain map, its size, and the ratios that GainMap takes.
+        gain: Option<(std::path::PathBuf, [u32; 2], [f32; 9])>,
+    }
+    let Some(jobs) = std::env::var_os("GRAINLEGIT_JOBS") else {
+        return;
+    };
+    let jobs: Vec<Job> = serde_json::from_slice(&std::fs::read(jobs).unwrap()).unwrap();
+    pollster::block_on(async {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::METAL,
+            ..Default::default()
+        });
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        let gpu = Gpu::new(&adapter).await.unwrap();
+        for job in jobs {
+            let rgb = std::fs::read(&job.input).unwrap();
+            let rgba: Vec<_> = rgb
+                .chunks_exact(3)
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+                .collect();
+            let [width, height] = job.size;
+            let mut image = gpu.upload(job.size, [0, 0], width * 4, &rgba).unwrap();
+            if let Some((path, size, ratios)) = &job.gain {
+                let rgb = std::fs::read(path).unwrap();
+                let rgba: Vec<_> = rgb
+                    .chunks_exact(3)
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
+                    .collect();
+                let map = gpu.upload_texture(*size, size[0] * 4, &rgba).unwrap();
+                let scale = [0, 1].map(|axis| size[axis] as f32 / job.size[axis] as f32);
+                let to_map = [scale[0], 0.0, 0.0, 0.0, scale[1], 0.0, 0.0, 0.0, 1.0];
+                image.gain = Some(GainMap::new(&map, to_map, *ratios).unwrap());
+            }
+            let edit = job.edit;
+            let light = edit.needs_light().then(|| {
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let light = gpu.prepare_lens_light(
+                    &mut encoder,
+                    &image,
+                    &edit.adjust,
+                    edit.film.film_model,
+                );
+                gpu.queue.submit([encoder.finish()]);
+                light
+            });
+            let frame = job.frame.unwrap_or(job.size);
+            let whole = [0, 0, width, height];
+            let rgb = gpu
+                .read_rgb(&mut image, &edit, frame, SEED, whole, light.as_ref())
+                .unwrap();
+            std::fs::write(&job.output, rgb).unwrap();
         }
     });
 }

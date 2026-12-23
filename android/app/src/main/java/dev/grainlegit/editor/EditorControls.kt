@@ -142,6 +142,7 @@ internal fun EditControls(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    UpdateModelChip(edit, commit)
                     lensTools.forEach { entry ->
                         EditorChip(entry.title, selected = entry == tool, value = entry.display(edit[entry])) { selectTool(entry) }
                     }
@@ -150,6 +151,7 @@ internal fun EditControls(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    UpdateModelChip(edit, commit)
                     if (autoGrain != null) {
                         AutoGrainButton(applied = autoGrain == edit) {
                             commit(autoGrain)
@@ -179,6 +181,14 @@ private val editorTabs = listOf(
     GlassTab("Erase", EditorSymbol.Erase), GlassTab(Panel.Lens.title, EditorSymbol.Lens),
     GlassTab(Panel.Negative.title, EditorSymbol.Film), GlassTab(Panel.Adjust.title, EditorSymbol.Adjust),
 )
+
+// Edits made in 0.19 or earlier keep its film and lens until the user asks for the current ones.
+@Composable
+private fun UpdateModelChip(edit: Edit, commit: (Edit) -> Unit) {
+    if (edit.filmModel < FILM_MODEL) {
+        EditorChip("Made in 0.19", value = "Update look", onClick = { commit(edit.copy(filmModel = FILM_MODEL)) })
+    }
+}
 
 // Sets grain size so the grain is clearly visible with the whole photo on screen.
 @Composable

@@ -127,6 +127,9 @@ internal val formatWidths = listOf(12.5f, 17f, 36f, 56f, 120f, 245f)
 internal val printMedia = listOf("Direct scan", "Paper", "Print film")
 internal val neutralCurve = List(5) { it / 4f }
 
+/** The film and lens model of new edits. The renderer keeps version 1 for edits made in 0.19 or earlier. */
+internal const val FILM_MODEL = 2
+
 internal data class Edit(
     val values: Map<Tool, Float> = emptyMap(),
     val stockId: String = "generic",
@@ -137,6 +140,7 @@ internal data class Edit(
     val geometry: Geometry = Geometry(),
     val useCoarseProfile: Boolean = true,
     val retouches: List<Retouch> = emptyList(),
+    val filmModel: Int = FILM_MODEL,
 ) {
     private val stockIndex get() = filmStocks.indexOfFirst { it.id == stockId }.coerceAtLeast(0)
     val stock get() = filmStocks[stockIndex]
@@ -174,6 +178,7 @@ internal data class Edit(
             .put("curves", JSONArray(curves.map { curve -> JSONArray(curve.map(Float::toDouble)) }))
             .put("geometry", geometry.encode()).put("useCoarseProfile", useCoarseProfile)
             .put("retouches", retouches.encode()).put("stockStrengthDefault", defaultValue(Tool.StockStrength).toDouble())
+            .put("filmModel", filmModel)
             .toString()
     }
 
@@ -192,6 +197,8 @@ internal data class Edit(
                 geometry = Geometry.decode(json.getJSONObject("geometry")),
                 useCoarseProfile = json.optBoolean("useCoarseProfile", true),
                 retouches = Retouch.decodeAll(json.optJSONArray("retouches")),
+                // Edits from 0.19 and earlier keep the look they were saved with.
+                filmModel = json.optInt("filmModel", 1),
             )
             // Edits omit a strength left at its default. If the default has changed since (it was 1×,
             // and stocks that cap their range now default lower), keep the saved look.

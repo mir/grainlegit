@@ -40,7 +40,8 @@ pub struct Photo {
     pub seed: u64,
     pub fit: Image,
     pub detail: Option<Image>,
-    pub lens_light: Option<(Adjust, LensLight)>,
+    /// The light map, and the adjustments and film model it was made for.
+    pub lens_light: Option<((Adjust, u32), LensLight)>,
 }
 
 impl Photo {
@@ -178,15 +179,16 @@ impl Presenter {
         let mut live = false;
         let bindings = if let Some(photo) = photo {
             let original = frame.compare;
-            let needs_light = !original && frame.edit.lens.effects().needs_light();
+            let needs_light = !original && frame.edit.needs_light();
+            let light_key = (frame.edit.adjust, frame.edit.film.film_model);
             if needs_light
                 && !photo
                     .lens_light
                     .as_ref()
-                    .is_some_and(|(adjust, _)| *adjust == frame.edit.adjust)
+                    .is_some_and(|(key, _)| *key == light_key)
             {
-                let light = gpu.prepare_lens_light(encoder, &photo.fit, &frame.edit.adjust);
-                photo.lens_light = Some((frame.edit.adjust, light));
+                let light = gpu.prepare_lens_light(encoder, &photo.fit, &light_key.0, light_key.1);
+                photo.lens_light = Some((light_key, light));
             }
             let detail = frame.use_detail
                 && frame.preview_to_source.is_none()

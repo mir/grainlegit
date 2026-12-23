@@ -26,7 +26,7 @@ from scipy.special import ndtr
 from scipy.signal import convolve2d, fftconvolve
 import tifffile
 
-PROFILES = json.loads((Path(__file__).resolve().parents[1] / "profiles" / "emulsions.json").read_bytes())
+PROFILES = json.loads((Path(__file__).resolve().parents[1] / "profiles" / "negatives-0.19.json").read_bytes())
 NEGATIVE_STOCKS = {stock["id"]: stock for stock in PROFILES["negative_stocks"]}
 LOG_10 = math.log(10)
 

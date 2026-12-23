@@ -24,7 +24,11 @@ struct Live {
     counts: u32,
     has_mean: u32,
     draft: u32,
-    unused: vec3<u32>,
+    // Density of the negative's random fog, which the scan subtracts.
+    fog: f32,
+    // Rows of the grain tables per square root of density.
+    row_scale: f32,
+    unused: u32,
 }
 
 @group(0) @binding(0) var exposed: texture_2d<f32>;
@@ -53,16 +57,19 @@ fn redevelop(@builtin(global_invocation_id) at: vec3<u32>) {
     let point = vec2<i32>(at.xy);
     let after = density(textureLoad(exposed, point, 0).rgb, info.saturation, 0u);
     let before = density(textureLoad(exposed_before, point, 0).rgb, info.saturation_before, 256u);
+    let contrast = clamp(info.dye_contrast * sqrt(after / max(before, vec3(1e-4))),
+        vec3(0.0), vec3(3.0));
+    scan(point, before, after, contrast, vec3(0.0));
+}
 
+fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f32>, offset: vec3<f32>) {
     // Work in the 16-bit counts of the exact render.
     let unit = select(65535.0, 1.0, info.counts != 0u);
     let site = point / select(1, 2, info.draft != 0u);
     let plate = max(textureLoad(formed, site, 0).rgb * unit, vec3(1.0));
-    var base = max(65535.0 * exp2(-LOG_TWO_OF_TEN * before), vec3(1.0));
+    var base = max(65535.0 * exp2(-LOG_TWO_OF_TEN * (before + info.fog)), vec3(1.0));
     let sharp_base = base;
     if info.has_mean != 0u { base = max(textureLoad(mean, site, 0).rgb, vec3(1.0)); }
-    let contrast = clamp(info.dye_contrast * sqrt(after / max(before, vec3(1e-4))),
-        vec3(0.0), vec3(3.0));
     let shift = log2(plate / base) * contrast;
     if info.draft != 0u { base = sharp_base; }
     base *= exp2(LOG_TWO_OF_TEN * (before - after));
@@ -72,7 +79,8 @@ fn redevelop(@builtin(global_invocation_id) at: vec3<u32>) {
         // Matches balance in optics.wgsl.
         let neutral = dot(shift, vec3(0.2126, 0.7152, 0.0722));
         let mixed = base * exp2(mix(vec3(neutral), shift, info.grain_colour));
-        let depth = clamp(-log2(max(base, vec3(1.0)) / 65535.0) / (LOG_TWO_OF_TEN * info.density_range),
+        let depth = clamp(-log2(max(base, vec3(1.0)) / 65535.0) / (LOG_TWO_OF_TEN * info.density_range)
+                - info.fog / info.density_range,
             vec3(0.0), vec3(1.0));
         let weight = info.grain_strength * exp2(info.grain_tone * (2.0 * depth - 1.0));
         light = max(round(clamp(base + (mixed - base) * weight, vec3(0.0), vec3(65535.0))), vec3(1.0));
@@ -81,12 +89,33 @@ fn redevelop(@builtin(global_invocation_id) at: vec3<u32>) {
     }
 
     // Matches read_scan in optics.wgsl.
-    let fraction = clamp(-log2(light / 65535.0) / (LOG_TWO_OF_TEN * info.density_range), vec3(0.0), vec3(1.0));
+    let fraction = clamp(-log2(light / 65535.0) / (LOG_TWO_OF_TEN * info.density_range) - (info.fog + offset) / info.density_range,
+        vec3(0.0), vec3(1.0));
     let curve = exp(fraction * info.exposure_span);
     let linear = info.knee * 0.5 * (curve - 1.0 / curve);
     let srgb = select(fma(vec3(1.055), pow(linear, vec3(1.0 / 2.4)), vec3(-0.055)),
         linear * 12.92, linear <= vec3(0.0031308));
     textureStore(rgb, point, vec4(srgb, 1.0));
+}
+
+// The current film model exposes the photo to density beforehand, and lists its grain by density:
+// the RMS for the new settings, their black offsets, then the RMS for the cached plate.
+@group(0) @binding(5) var<storage, read> grain: array<vec4<f32>, 768>;
+
+fn grain_at(density: vec3<f32>, table: u32) -> vec3<f32> {
+    let row = table + vec3<u32>(min(sqrt(density) * info.row_scale + 0.5, vec3(255.0)));
+    return vec3(grain[row.r].r, grain[row.g].g, grain[row.b].b);
+}
+
+@compute @workgroup_size(8, 8)
+fn redevelop_density(@builtin(global_invocation_id) at: vec3<u32>) {
+    if any(at.xy >= textureDimensions(exposed)) { return; }
+    let point = vec2<i32>(at.xy);
+    let after = textureLoad(exposed, point, 0).rgb;
+    let before = textureLoad(exposed_before, point, 0).rgb;
+    let contrast = clamp(info.dye_contrast * grain_at(after, 0u) / max(grain_at(before, 512u), vec3(1e-6)),
+        vec3(0.0), vec3(8.0));
+    scan(point, before, after, contrast, grain_at(after, 256u));
 }
 
 @group(0) @binding(0) var full: texture_2d<f32>;

@@ -10,7 +10,10 @@ struct Optics {
     grain_colour: f32,
     grain_strength: f32,
     grain_tone: f32,
-    unused: vec2<u32>,
+    // Density of the negative's random fog, which the scan subtracts.
+    fog: f32,
+    // Rows of black_offsets per square root of density, or 0 to leave black alone.
+    row_scale: f32,
 }
 
 @group(0) @binding(0) var input: texture_2d<f32>;
@@ -19,6 +22,14 @@ struct Optics {
 @group(0) @binding(3) var<storage, read> weights: array<f32>;
 @group(0) @binding(4) var light: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(5) var rgb: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(6) var density: texture_2d<f32>;
+@group(0) @binding(7) var<storage, read> black_offsets: array<vec4<f32>, 256>;
+
+fn black_offset(point: vec2<i32>) -> vec3<f32> {
+    if info.row_scale == 0.0 { return vec3(0.0); }
+    let row = vec3<u32>(min(sqrt(textureLoad(density, point, 0).rgb) * info.row_scale + 0.5, vec3(255.0)));
+    return vec3(black_offsets[row.r].r, black_offsets[row.g].g, black_offsets[row.b].b);
+}
 
 @compute @workgroup_size(8, 8)
 fn convolve(@builtin(global_invocation_id) at: vec3<u32>) {
@@ -45,9 +56,9 @@ fn balance(@builtin(global_invocation_id) at: vec3<u32>) {
     let mixed = base * exp2(mix(vec3(neutral), shift, info.grain_colour));
     // Strength and tone scale the deviation in light, which keeps the mean light. The tone weight
     // follows the negative's density: dense negative is a bright scan.
-    let density = clamp(-log2(max(base, vec3(1.0)) / 65535.0) / (3.3219280949 * info.density_range),
+    let depth = clamp(-log2(max(base, vec3(1.0)) / 65535.0) / (3.3219280949 * info.density_range) - info.fog / info.density_range,
         vec3(0.0), vec3(1.0));
-    let weight = info.grain_strength * exp2(info.grain_tone * (2.0 * density - 1.0));
+    let weight = info.grain_strength * exp2(info.grain_tone * (2.0 * depth - 1.0));
     let balanced = max(base + (mixed - base) * weight, vec3(0.0));
     textureStore(light, point, vec4(round(clamp(balanced, vec3(0.0), vec3(65535.0))), 1.0));
 }
@@ -59,7 +70,9 @@ fn read_scan(@builtin(global_invocation_id) at: vec3<u32>) {
     var linear = textureLoad(input, point, 0).rgb;
     if info.quantized != 0u { linear = max(linear, vec3(1.0)) / 65535.0; }
     if info.print_scan == 0u {
-        let fraction = clamp(-log2(linear) / (3.3219280949 * info.density_range), vec3(0.0), vec3(1.0));
+        let base = info.fog + black_offset(point);
+        let fraction = clamp(-log2(linear) / (3.3219280949 * info.density_range) - base / info.density_range,
+            vec3(0.0), vec3(1.0));
         let curve = exp(fraction * info.exposure_span);
         linear = info.knee * 0.5 * (curve - 1.0 / curve);
     }
