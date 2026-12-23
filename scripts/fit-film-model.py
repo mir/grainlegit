@@ -2,10 +2,10 @@
 # requires-python = ">=3.14"
 # dependencies = ["numpy>=2.4,<3", "pymupdf>=1.26,<2", "scipy>=1.17,<2"]
 # ///
-"""Fit exposure-dependent grain, and write it to profiles/emulsions.json.
+"""Fit exposure-dependent grain and per-layer tone curves, and write them to profiles/emulsions.json.
 
-Reads the Kodak Vision3 500T datasheet listed in profiles/grain-calibration.md from one directory.
-Its curves are vector artwork, so the script reads path coordinates instead of pixels.
+Reads the manufacturers' datasheets listed in profiles/grain-calibration.md from one directory.
+Every curve in them is vector artwork, so the script reads path coordinates instead of pixels.
 """
 
 import argparse
@@ -22,9 +22,12 @@ from scipy.special import ndtr
 
 PROFILES = Path(__file__).resolve().parents[1] / "profiles"
 LOG_10 = math.log(10)
+STOP = math.log10(2)
 
 # Net density of the nodes of `dye_load_by_density` and `coarse_shift`.
 DENSITY = np.array([0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.45, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5])
+# Stops from middle grey of the nodes of `layer_shift_ev`.
+STOPS = np.arange(-6, 7)
 # Random fog density of every layer. An estimate: datasheets give base plus fog as one number.
 FOG = 0.08
 # The scan reads the model's toe as linear light, where film has a real toe and scanners a black
@@ -32,6 +35,13 @@ FOG = 0.08
 # middle grey, so the target follows this power of the model's contrast there. See the notes.
 TOE_POWER = 0.6
 TOE_FLOOR = 0.2
+
+# Density that a layer gains per unit it exceeds the blurred density of the other two layers, and of
+# itself. Estimates: published interimage measurements imply several times more, but they include the
+# crosstalk of real dyes and sensitisers, which the model leaves out. See the notes.
+INTERLAYER = {"portra-400": 0.22, "gold-200": 0.30, "ektar-100": 0.35, "vision3-500t": 0.18,
+              "portra-160": 0.20, "portra-800": 0.22, "ultramax-400": 0.30, "superia-xtra-400": 0.28}
+INTRALAYER = 0.10
 
 # Net density and RMS × 1000 (R, G, B) that the grain of each stock was calibrated to. The grey
 # tone 128 of the stock sets the density where it is None.
@@ -46,10 +56,58 @@ TARGETS = {
     "superia-xtra-400": (1.0, [4.00, 4.00, 4.00]),
 }
 
+# Characteristic curves: file, page, plot frame (left, right, log exposure at both, top, bottom,
+# density at the top), log exposure of middle grey, and the path numbers of red, green and blue.
+CURVES = {
+    "portra-400": ("portra400.pdf", 4, (81.2, 265.9, -4, 1, 102.9, 287.6, 4), -1.44, (43, 42, 41)),
+    "ektar-100": ("ektar.pdf", 4, (81.2, 265.7, -3, 2, 107.9, 292.4, 4), -0.84, (40, 39, 38)),
+    "portra-160": ("portra160.pdf", 4, (81.4, 266.0, -4, 1, 102.1, 286.6, 4), -1.051, (40, 39, 38)),
+    "portra-800": ("portra800.pdf", 4, (81.6, 266.2, -4, 1, 74.5, 258.9, 4), -1.74, (16, 15, 14)),
+    "ultramax-400": ("ultramax.pdf", 4, (81.1, 265.9, -4, 1, 112.7, 297.4, 4), -1.44, (39, 38, 37)),
+    "gold-200": ("gold200.pdf", 4, (81.7, 266.2, -3, 1, 101.3, 285.8, 4), -1.14, (48, 47, 46)),
+    "vision3-500t": ("v500t.pdf", 4, (353.6, 538.2, -8 * STOP, 8 * STOP, 122.3, 306.8, 3), 0.0, (118, 116, 117)),
+    # Fujifilm draws all three curves in one path and gives no reference exposure. This one
+    # assumes Kodak's value for an ISO 400 film.
+    "superia-xtra-400": ("superia.pdf", 6, (84.4, 303.4, -4, 1, 104.3, 276.2, 4), -1.44,
+                         (slice(0, 3), slice(6, 8), slice(3, 6))),
+}
+
 
 def drawings(path, page):
     with pymupdf.open(path) as document:
         return {item["seqno"]: item for item in document[page - 1].get_drawings()}
+
+
+def points(items):
+    result = []
+    for item in items:
+        if item[0] == "l":
+            result += [(point.x, point.y) for point in item[1:3]]
+        elif item[0] == "c":
+            control = np.array([(point.x, point.y) for point in item[1:5]])
+            t = np.linspace(0, 1, 17)[:, None]
+            basis = np.hstack([(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t**3])
+            result += [tuple(point) for point in basis @ control]
+    result = np.array(result)
+    x, first = np.unique(result[:, 0], return_index=True)
+    return x, result[first, 1]
+
+
+def layer_shifts(directory, stock):
+    """How far each layer's curve runs ahead of the mean of the three, in stops, by exposure."""
+    file, page, (left, right, low, high, top, bottom, range_), grey, layers = CURVES[stock]
+    paths = drawings(directory / file, page)
+    relative = []
+    for layer in layers:
+        items = paths[52]["items"][layer] if isinstance(layer, slice) else paths[layer]["items"]
+        x, y = points(items)
+        exposure = (low + (x - left) / (right - left) * (high - low) - grey) / STOP
+        density = (bottom - y) / (bottom - top) * range_
+        middle = np.linspace(-2, 3, 51)
+        slope, level = np.polyfit(middle, np.interp(middle, exposure, density), 1)
+        relative.append((np.interp(STOPS, exposure, density) - level) / slope)
+    shift = np.array(relative) - np.mean(relative, axis=0)
+    return shift - shift[:, (STOPS >= -2) & (STOPS <= 2)].mean(axis=1, keepdims=True)
 
 
 def kodak_granularity(directory):
@@ -192,9 +250,14 @@ def main():
         new["layers"] = [[[size, float(f"{peak * scale:.4g}"), fraction] for size, peak, fraction in layer]
                          for layer, (scale, _) in zip(old["layers"], fit)]
         new["dye_load_by_density"] = [np.round(loads, 3).tolist() for _, loads in fit]
+        if name in INTERLAYER:
+            new["interlayer"], new["intralayer"] = INTERLAYER[name], INTRALAYER
+        if name in CURVES:
+            new["layer_shift_ev"] = np.round(layer_shifts(args.datasheets, name), 3).tolist()
         print(name, "scale", [round(scale, 2) for scale, _ in fit])
         for _, loads in fit:
             print("   load", np.round(loads, 2))
+        print("   shift", new.get("layer_shift_ev"))
     path.write_text(dump(profiles) + "\n")
 
 
