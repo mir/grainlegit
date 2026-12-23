@@ -90,7 +90,7 @@ private fun fitTile(
     val size = IntSize((output.width * scale).roundToInt().coerceAtLeast(1),
         (output.height * scale).roundToInt().coerceAtLeast(1))
     return SourceTile.build(input.bitmap, input.photo.size.bounds(), output.bounds(), size,
-        ownsBitmap = false, retouches = retouches, outputToSource = layout.outputToSource())
+        ownsBitmap = false, retouches = retouches, outputToSource = layout.outputToSource(), photo = input.photo)
 }
 
 private fun selectionTile(input: ImportedPhoto, photo: ActivePhoto): SourceTile =
@@ -677,8 +677,7 @@ internal fun Editor() {
         progress = 0f
         val snapshot = state.edit
         val exportEdit = snapshot.nativeSettings()
-        val prepareLens = snapshot[Tool.LensGlow] > 0f ||
-            (snapshot[Tool.LensAperture] < 2.8f && snapshot[Tool.LensGhosts] > 0f)
+        val prepareLens = snapshot[Tool.LensGlow] > 0f || snapshot[Tool.LensAperture] < Tool.LensAperture.max
         val exportSeed = state.seed
         exportJob = scope.launch(start = CoroutineStart.LAZY) {
             try {

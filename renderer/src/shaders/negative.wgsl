@@ -4,7 +4,7 @@
 // - emulsion::padding rejects halos over 256, and no cloud radius exceeds the halo, so `sites`
 //   holds each row and its halos.
 // - Gpu::expose picks `rows` so that three layers of sample_rows() * pitch() fit in `scratch`.
-// - Tones are clamped to the table size. Alias tables exist whenever `stochastic` is set.
+// - Tones and density rows are clamped to the table size. Alias tables exist whenever `stochastic` is set.
 // - Input textures are at least `width` by `height`, which clamp every coordinate.
 struct Band {
     width: u32,
@@ -19,7 +19,9 @@ struct Band {
     quantize: u32,
     saturation: f32,
     base_light: f32,
-    unused: vec2<u32>,
+    // Table rows per square root of density, or 0 for tables indexed by 8-bit tone.
+    row_scale: f32,
+    unused: u32,
 }
 
 const RATE_START = 18u;
@@ -112,11 +114,15 @@ fn poisson(row: u32, initial_state: u32) -> f32 {
     return round(rate);
 }
 
-// The emulsion table row with this site's event rate for the fine clouds.
-fn site_row(x: i32, y: i32, layer: u32) -> u32 {
+fn site_pixel(x: i32, y: i32) -> vec3<f32> {
     let source_x = clamp(x, 0, i32(2u * band.width - 1u)) >> 1u;
     let source_y = clamp(y, 0, i32(2u * band.height - 1u)) >> 1u;
-    let pixel = textureLoad(source, vec2(source_x, source_y), 0).rgb;
+    return textureLoad(source, vec2(source_x, source_y), 0).rgb;
+}
+
+// The emulsion table row with this site's event rate for the fine clouds.
+fn site_row(x: i32, y: i32, layer: u32) -> u32 {
+    let pixel = site_pixel(x, y);
     var tone: u32;
     if band.tones == 256u {
         let rgb = vec3<u32>(round(255.0 * pixel));
@@ -128,14 +134,44 @@ fn site_row(x: i32, y: i32, layer: u32) -> u32 {
     return 2u * layer * band.tones + tone;
 }
 
-fn sample_events(row: u32, x: i32, y: i32, layer: u32) -> vec2<f32> {
-    let position = mix_bits(bitcast<u32>(x) + 2u * band.origin.x + band.seed.x)
+fn site_seed(x: i32, y: i32, layer: u32) -> u32 {
+    return mix_bits(bitcast<u32>(x) + 2u * band.origin.x + band.seed.x)
         ^ mix_bits(bitcast<u32>(y) + 2u * band.origin.y + band.seed.y + layer * 0x9e3779b9u);
+}
+
+fn sample_events(row: u32, x: i32, y: i32, layer: u32) -> vec2<f32> {
+    let position = site_seed(x, y, layer);
     return vec2(poisson(row, mix_bits(position + 0x682f0161u)),
                 poisson(row + band.tones, mix_bits(position + 0x963a412fu)));
 }
 
+// Where this site's density falls between the rows of the tables.
+fn density_row(x: i32, y: i32, layer: u32) -> f32 {
+    return min(sqrt(max(site_pixel(x, y)[layer], 0.0)) * band.row_scale, f32(band.tones - 1u));
+}
+
+// Dye at a site, from tables indexed by density, relative to the load of one cloud. The site picks
+// one of the two nearest rows at random, so smooth tones do not step from row to row.
+fn sample_dye(position: f32, x: i32, y: i32, layer: u32) -> vec2<f32> {
+    let seed = site_seed(x, y, layer);
+    let random = f32(mix_bits(seed + 0x3c6ef372u) >> 9u) / 8388608.0;
+    let row = min(u32(position + random), band.tones - 1u);
+    let first = 2u * layer * band.tones + row;
+    let dye = bitcast<f32>(emulsion[RATE_START + 6u * band.tones * (1u + LANES) + layer * band.tones + row]);
+    return dye * vec2(poisson(first, mix_bits(seed + 0x682f0161u)),
+                      poisson(first + band.tones, mix_bits(seed + 0x963a412fu)));
+}
+
 fn sample_sites(x: i32, y: i32, layer: u32) -> vec2<f32> {
+    if band.row_scale > 0.0 {
+        let position = density_row(x, y, layer);
+        if band.stochastic != 0u { return sample_dye(position, x, y, layer); }
+        let row = u32(position);
+        let first = RATE_START + 2u * layer * band.tones + row;
+        let next = first + select(0u, 1u, row + 1u < band.tones);
+        return mix(vec2(bitcast<f32>(emulsion[first]), bitcast<f32>(emulsion[first + band.tones])),
+            vec2(bitcast<f32>(emulsion[next]), bitcast<f32>(emulsion[next + band.tones])), fract(position));
+    }
     return sample_events(site_row(x, y, layer), x, y, layer);
 }
 
@@ -220,6 +256,18 @@ fn form_pair_rows(@builtin(global_invocation_id) at: vec3<u32>,
     let y = i32(2u * band.first_row + at.y) - i32(band.halo);
     for (var offset = lane.x; offset < LANES + 2u * band.halo; offset += LANES) {
         let x = start + i32(offset);
+        if band.row_scale > 0.0 {
+            let position = density_row(x, y, at.z);
+            let row = u32(position);
+            let first = RATE_START + 2u * at.z * band.tones + row;
+            let next = first + select(0u, 1u, row + 1u < band.tones);
+            let mean = mix(
+                vec2(bitcast<f32>(mean_emulsion[first]), bitcast<f32>(mean_emulsion[first + band.tones])),
+                vec2(bitcast<f32>(mean_emulsion[next]), bitcast<f32>(mean_emulsion[next + band.tones])),
+                fract(position));
+            pair_sites[offset] = vec4(sample_dye(position, x, y, at.z), mean);
+            continue;
+        }
         let row = site_row(x, y, at.z);
         pair_sites[offset] = vec4(sample_events(row, x, y, at.z),
             bitcast<f32>(mean_emulsion[RATE_START + row]),

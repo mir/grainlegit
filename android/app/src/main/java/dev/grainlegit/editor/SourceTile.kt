@@ -14,6 +14,8 @@ internal class SourceTile private constructor(
     @JvmField val layers: Array<Bitmap?>,
     @JvmField val layerKeys: Array<String?>,
     @JvmField val patchSettings: FloatArray,
+    @JvmField val gain: Bitmap?,
+    @JvmField val gainSettings: FloatArray?,
     private val ownsBitmap: Boolean,
 ) {
     @JvmField val token = nextToken.incrementAndGet()
@@ -26,13 +28,16 @@ internal class SourceTile private constructor(
         fun build(
             bitmap: Bitmap?, region: Rect, output: Rect, size: IntSize, ownsBitmap: Boolean,
             retouches: List<Retouch> = emptyList(), outputToSource: Matrix? = null, clampEdges: Boolean = false,
+            photo: Photo? = null,
         ): SourceTile {
             val sx = if (bitmap != null) bitmap.width.toFloat() / region.width() else 1f
             val sy = if (bitmap != null) bitmap.height.toFloat() / region.height() else 1f
-            val transform = Matrix().apply {
+            val toPhoto = Matrix().apply {
                 setScale(output.width().toFloat() / size.width, output.height().toFloat() / size.height)
                 postTranslate(output.left.toFloat(), output.top.toFloat())
                 if (outputToSource != null) postConcat(outputToSource)
+            }
+            val transform = Matrix(toPhoto).apply {
                 postTranslate(-region.left.toFloat(), -region.top.toFloat())
                 postScale(sx, sy)
             }
@@ -76,7 +81,14 @@ internal class SourceTile private constructor(
                 if (ownsBitmap) bitmap?.recycle()
                 throw error
             }
-            return SourceTile(bitmap, size, spec, layers, keys, params, ownsBitmap)
+            // The gain map covers the whole photo, so it needs the pixels before any cropping.
+            val gain = photo?.gain
+            val gainSettings = gain?.let {
+                val toGain = Matrix(toPhoto).apply { postConcat(it.fromPhoto(photo.size)) }
+                FloatArray(9).also(toGain::getValues) + it.ratios
+            }
+            return SourceTile(bitmap, size, spec, layers, keys, params, gain?.without(retouches, photo.size),
+                gainSettings, ownsBitmap)
         }
 
         private val nextToken = AtomicLong()

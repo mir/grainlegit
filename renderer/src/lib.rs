@@ -3,6 +3,8 @@ mod edit;
 #[cfg(any(target_os = "android", all(test, target_os = "macos")))]
 mod emulsion;
 #[cfg(any(target_os = "android", all(test, target_os = "macos")))]
+mod gain;
+#[cfg(any(target_os = "android", all(test, target_os = "macos")))]
 mod gpu;
 #[cfg(any(target_os = "android", all(test, target_os = "macos")))]
 mod lens;

@@ -8,12 +8,35 @@ const ALIAS_THREADS: usize = 4;
 pub const MAX_HALO: usize = 256;
 pub const PRINT_SEED_MASK: u64 = 0xd1b54a32d192ed03;
 
+/// Rows of a negative's grain tables. In the current film model they are spaced evenly in the square
+/// root of density, which spends them on the toe, where the grain changes fastest.
+pub const ROWS: usize = 256;
+/// Nodes of the table that turns coupled density into the density of each layer.
+pub const RESPONSE_NODES: usize = 512;
+const DENSITY_NODES: usize = 14;
+/// Stops from middle grey of the first and last node of `layer_shift_ev`.
+const SHIFT_STOPS: [f64; 2] = [-6.0, 6.0];
+const SHIFT_NODES: usize = 13;
+/// Middle grey in linear light.
+const GREY: f64 = 0.18;
+
 #[derive(Deserialize)]
 struct Profiles {
     negative: Material,
     negative_stocks: Vec<Material>,
     paper: Material,
     film: Material,
+    /// Net densities of the nodes of [Material::dye_load_by_density] and `coarse_shift`.
+    density_nodes: [f64; DENSITY_NODES],
+    /// Change of the coarse fraction's log-odds with density.
+    coarse_shift: [f64; DENSITY_NODES],
+}
+
+/// The negatives of app version 0.19, which older edits and exports keep.
+#[derive(Deserialize)]
+struct FirstNegatives {
+    negative: Material,
+    negative_stocks: Vec<Material>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -34,7 +57,29 @@ struct Material {
     #[serde(default = "one")]
     saturation: f64,
     fog_density: f64,
+    /// Density of the randomly developed fog in each layer, which the scan subtracts on average.
+    #[serde(default)]
+    fog_grain: f64,
+    /// Dye per cloud by density, relative to the loads in `layers`.
+    #[serde(default = "even_loads")]
+    dye_load_by_density: [[f64; DENSITY_NODES]; 3],
+    /// How far each layer's tone curve runs ahead of the mean of the three, in stops.
+    #[serde(default)]
+    layer_shift_ev: [[f64; SHIFT_NODES]; 3],
+    /// Density each layer gains per unit that it exceeds the blurred density of the other two.
+    #[serde(default)]
+    interlayer: f64,
+    /// Density each layer gains per unit that it exceeds its own blurred density.
+    #[serde(default)]
+    intralayer: f64,
+    /// The part of `interlayer` that acts at edges, which exaggerating the stock leaves alone.
+    #[serde(skip)]
+    coupled_edges: f64,
     layers: [[[f64; 3]; 2]; 3],
+}
+
+fn even_loads() -> [[f64; DENSITY_NODES]; 3] {
+    [[1.0; DENSITY_NODES]; 3]
 }
 
 fn one() -> f64 {
@@ -46,6 +91,11 @@ static PROFILES: LazyLock<Profiles> = LazyLock::new(|| {
         .expect("bundled emulsion profiles")
 });
 
+static FIRST_NEGATIVES: LazyLock<FirstNegatives> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../profiles/negatives-0.19.json"))
+        .expect("bundled 0.19 negative profiles")
+});
+
 fn material(settings: &Settings, print: bool) -> Material {
     if print {
         return if settings.print_medium == 1 {
@@ -54,14 +104,21 @@ fn material(settings: &Settings, print: bool) -> Material {
             PROFILES.film
         };
     }
-    let generic = PROFILES.negative;
+    let (generic, stocks) = if settings.film_model < 2 {
+        (FIRST_NEGATIVES.negative, &FIRST_NEGATIVES.negative_stocks)
+    } else {
+        (PROFILES.negative, &PROFILES.negative_stocks)
+    };
     let index = settings.effective_negative_stock();
     if index == 0 {
         return generic;
     }
-    let stock = PROFILES.negative_stocks[index as usize - 1];
+    let stock = stocks[index as usize - 1];
     if settings.stock_strength == 1.0 {
-        return stock;
+        return Material {
+            coupled_edges: stock.interlayer,
+            ..stock
+        };
     }
 
     // Strengths above 1 (up to 4) exaggerate the stock's
@@ -74,7 +131,24 @@ fn material(settings: &Settings, print: bool) -> Material {
         std::array::from_fn(|index| blend(base[index], target[index]).max(0.0))
     };
     let grain_strength = strength.min(1.0);
+    let blend_table = |strength: f64, base: &[f64], target: &[f64], index: usize| {
+        blend_by(strength, base[index], target[index])
+    };
     Material {
+        fog_grain: blend_by(grain_strength, generic.fog_grain, stock.fog_grain),
+        dye_load_by_density: std::array::from_fn(|layer| {
+            let [base, target] =
+                [&generic, &stock].map(|material| &material.dye_load_by_density[layer]);
+            std::array::from_fn(|index| blend_table(grain_strength, base, target, index))
+        }),
+        layer_shift_ev: std::array::from_fn(|layer| {
+            let [base, target] = [&generic, &stock].map(|material| &material.layer_shift_ev[layer]);
+            std::array::from_fn(|index| blend_table(grain_strength, base, target, index))
+        }),
+        // Couplers much stronger than real ones clip saturated colours.
+        interlayer: blend_by(strength.min(2.0), generic.interlayer, stock.interlayer),
+        coupled_edges: blend_by(grain_strength, generic.interlayer, stock.interlayer),
+        intralayer: blend_by(grain_strength, generic.intralayer, stock.intralayer),
         fog_density: blend(generic.fog_density, stock.fog_density).max(0.0),
         image_density_range: blend(generic.image_density_range, stock.image_density_range).max(0.1),
         exposure_knee: blend(generic.exposure_knee, stock.exposure_knee).max(0.0),
@@ -192,6 +266,9 @@ pub fn padding(edge: u32, settings: &Settings) -> Result<u32, String> {
     if settings.print_medium != 0 {
         total += (4.0 * enlarger_sigma(edge, settings)).ceil() as u32;
     }
+    if let Some(coupling) = coupling(edge, settings) {
+        total += (4.0 * coupling.sigma).ceil() as u32;
+    }
     total += (4.0 * settings.scan_blur).ceil() as u32;
     total += ((settings.scan_aperture - 1.0) / 2.0).ceil() as u32;
     Ok(total)
@@ -213,10 +290,17 @@ pub struct Emulsion {
     pub stochastic: bool,
     pub saturation: f32,
     pub base_light: f32,
+    /// Table rows per square root of density, or 0 for tables indexed by 8-bit tone.
+    pub row_scale: f32,
+    /// RMS density of a pixel's grain in each layer, by row. Empty for a print.
+    pub noise: Vec<[f32; 4]>,
 }
 
 impl Emulsion {
     pub fn new(edge: u32, settings: &Settings, print: bool, reference: bool) -> Self {
+        if !print && settings.film_model >= 2 {
+            return Self::negative(edge, settings, reference);
+        }
         let profile = material(settings, print);
         let active = active(settings, print);
         let stochastic = active && !reference;
@@ -305,26 +389,7 @@ impl Emulsion {
             }
         }
         if stochastic {
-            // These tables take milliseconds, and a slider that changes the clouds needs new ones
-            // for every frame, so share them between threads.
-            let rows = (POPULATIONS * tones).div_ceil(ALIAS_THREADS);
-            let (rates, aliases) = words[rate_start..].split_at_mut(POPULATIONS * tones);
-            let aliases = &mut aliases[..POPULATIONS * tones * ALIAS_SIZE];
-            std::thread::scope(|scope| {
-                for (rates, aliases) in rates
-                    .chunks(rows)
-                    .zip(aliases.chunks_mut(rows * ALIAS_SIZE))
-                {
-                    scope.spawn(move || {
-                        for (rate, table) in rates.iter().zip(aliases.chunks_mut(ALIAS_SIZE)) {
-                            let rate = f32::from_bits(*rate);
-                            if rate > 0.0 && rate <= 64.0 {
-                                fill_aliases(f64::from(rate), table);
-                            }
-                        }
-                    });
-                }
-            });
+            fill_alias_tables(&mut words[rate_start..], POPULATIONS * tones);
         }
 
         let fog = if print || settings.print_medium != 0 {
@@ -339,8 +404,371 @@ impl Emulsion {
             stochastic,
             saturation: profile.saturation as f32,
             base_light: 10_f32.powf(-(fog as f32)),
+            row_scale: 0.0,
+            noise: Vec::new(),
         }
     }
+
+    /// The current film model's negative. Its tables are indexed by density, so exposure leaves
+    /// them alone, and the mix and dye load of the clouds change with density.
+    ///
+    /// The words hold the same header, rates and alias tables as above, then the dye per event of
+    /// each layer and row relative to the load in the header.
+    fn negative(edge: u32, settings: &Settings, reference: bool) -> Self {
+        let profile = material(settings, false);
+        let active = active(settings, false);
+        let stochastic = active && !reference;
+        let limit = density_limit(&profile);
+        let load = settings.grain_load * (settings.development / 3.0).exp2();
+        let densities: [f64; ROWS] =
+            std::array::from_fn(|row| limit * (row as f64 / (ROWS - 1) as f64).powi(2));
+        let rate_start = POPULATIONS * 3;
+        let scale_start = rate_start + POPULATIONS * ROWS * (1 + ALIAS_SIZE);
+        let mut words = vec![
+            0;
+            if stochastic {
+                scale_start + 3 * ROWS
+            } else {
+                rate_start + POPULATIONS * ROWS
+            }
+        ];
+        let mut noise = vec![[0.0; 4]; ROWS];
+        let mut halo = 0;
+        for (layer, clouds) in profile.layers.iter().enumerate() {
+            let scales = densities
+                .map(|density| at_density(&profile.dye_load_by_density[layer], density).max(1e-3));
+            let coarse = if settings.coarse_fraction >= 0.0 {
+                settings.coarse_fraction
+            } else {
+                clouds[1][2]
+            };
+            let mut variance = [0.0; ROWS];
+            for (population, &[size, peak, _]) in clouds.iter().enumerate() {
+                let cloud = 2 * layer + population;
+                let sigma = if active {
+                    sigma(edge, settings, false, layer, size)
+                } else {
+                    0.0
+                };
+                let radius = cloud_radius(sigma);
+                halo = halo.max(radius);
+                let weights = gaussian(sigma, radius);
+                let dye_load = if active {
+                    peak * load * 2.0 * std::f64::consts::PI * sigma * sigma
+                } else {
+                    1.0
+                };
+                words[cloud * 3] = radius as u32;
+                words[cloud * 3 + 1] = words.len() as u32;
+                words[cloud * 3 + 2] = (dye_load as f32).to_bits();
+                words.extend(weights.iter().map(|&weight| (weight as f32).to_bits()));
+
+                let mass = CloudMass::new(&weights, dye_load, &scales);
+                // Share of one cloud's dye that lands in a pixel, squared and summed over the
+                // sites around it. A pixel averages two by two sites.
+                let spread: f64 = (0..=weights.len())
+                    .map(|index| {
+                        let at = |index: usize| weights.get(index).copied().unwrap_or(0.0);
+                        (0.5 * (at(index) + at(index.wrapping_sub(1)))).powi(2)
+                    })
+                    .sum();
+                for (row, &density) in densities.iter().enumerate() {
+                    let coarse = coarse_at_density(coarse, density);
+                    let fraction = match (active, population) {
+                        (false, _) => f64::from(population == 0),
+                        (true, 0) => 1.0 - coarse,
+                        (true, _) => coarse,
+                    };
+                    let amount = (density + profile.fog_grain) * fraction;
+                    let rate = if active {
+                        amount * std::f64::consts::LN_10 / mass.at(scales[row])
+                    } else {
+                        amount
+                    };
+                    if active {
+                        variance[row] += rate * (dye_load * scales[row] * spread).powi(2);
+                    }
+                    let value = if stochastic || !active {
+                        rate
+                    } else {
+                        amount / dye_load
+                    };
+                    words[rate_start + cloud * ROWS + row] = (value as f32).to_bits();
+                }
+            }
+            for row in 0..ROWS {
+                noise[row][layer] = variance[row].sqrt() as f32;
+                if stochastic {
+                    words[scale_start + layer * ROWS + row] = (scales[row] as f32).to_bits();
+                }
+            }
+        }
+        if stochastic {
+            fill_alias_tables(&mut words[rate_start..], POPULATIONS * ROWS);
+        }
+        // A print sees the whole base. A scan subtracts it, apart from the random fog.
+        let base = if settings.print_medium != 0 {
+            (profile.fog_density - profile.fog_grain).max(0.0)
+        } else {
+            0.0
+        };
+        Self {
+            words,
+            halo: halo as u32,
+            tones: ROWS as u32,
+            stochastic,
+            saturation: 1.0,
+            base_light: 10_f32.powf(-(base as f32)),
+            row_scale: ((ROWS - 1) as f64 / limit.sqrt()) as f32,
+            noise,
+        }
+    }
+}
+
+/// These tables take milliseconds, and a slider that changes the clouds needs new ones for every
+/// frame, so share them between threads. `words` holds the rates, then room for their tables.
+fn fill_alias_tables(words: &mut [u32], rows: usize) {
+    let (rates, aliases) = words.split_at_mut(rows);
+    let aliases = &mut aliases[..rows * ALIAS_SIZE];
+    let chunk = rows.div_ceil(ALIAS_THREADS);
+    std::thread::scope(|scope| {
+        for (rates, aliases) in rates
+            .chunks(chunk)
+            .zip(aliases.chunks_mut(chunk * ALIAS_SIZE))
+        {
+            scope.spawn(move || {
+                for (rate, table) in rates.iter().zip(aliases.chunks_mut(ALIAS_SIZE)) {
+                    let rate = f32::from_bits(*rate);
+                    if rate > 0.0 && rate <= 64.0 {
+                        fill_aliases(f64::from(rate), table);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Light that one cloud removes, summed over its sites, as a function of its dye load.
+struct CloudMass {
+    logs: [f64; Self::NODES],
+    /// Mass relative to the load, which changes slowly.
+    ratios: [f64; Self::NODES],
+}
+
+impl CloudMass {
+    const NODES: usize = 9;
+
+    fn new(weights: &[f64], dye_load: f64, scales: &[f64]) -> Self {
+        let low = scales.iter().copied().fold(f64::MAX, f64::min).ln();
+        let high = scales.iter().copied().fold(f64::MIN, f64::max).ln();
+        let half = weights.len() / 2;
+        let logs: [f64; Self::NODES] =
+            std::array::from_fn(|i| low + (high - low) * i as f64 / (Self::NODES - 1) as f64);
+        let mut ratios = [0.0; Self::NODES];
+        for (i, ratio) in ratios.iter_mut().enumerate() {
+            *ratio = dye_load * mass_ratio(weights, half, dye_load * logs[i].exp());
+        }
+        Self { logs, ratios }
+    }
+
+    fn at(&self, scale: f64) -> f64 {
+        scale * interpolate(&self.logs, &self.ratios, scale.ln())
+    }
+}
+
+/// Light that a cloud with this load removes, per unit of load. Clouds are symmetric, so a quarter
+/// of the sites is enough.
+fn mass_ratio(weights: &[f64], half: usize, load: f64) -> f64 {
+    let mut mass = 0.0;
+    for (i, &x) in weights[half..].iter().enumerate() {
+        for (j, &y) in weights[half..].iter().enumerate() {
+            let copies = if i == 0 { 1.0 } else { 2.0 } * if j == 0 { 1.0 } else { 2.0 };
+            mass -= copies * (-std::f64::consts::LN_10 * load * x * y).exp_m1();
+        }
+    }
+    mass / load
+}
+
+fn interpolate(nodes: &[f64], values: &[f64], at: f64) -> f64 {
+    let upper = nodes
+        .partition_point(|&node| node < at)
+        .clamp(1, nodes.len() - 1);
+    let [low, high] = [nodes[upper - 1], nodes[upper]];
+    let t = if high > low {
+        ((at - low) / (high - low)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    values[upper - 1] + t * (values[upper] - values[upper - 1])
+}
+
+fn at_density(values: &[f64], density: f64) -> f64 {
+    interpolate(&PROFILES.density_nodes, values, density)
+}
+
+/// The share of density in coarse clouds, given their share at middle grey.
+fn coarse_at_density(coarse: f64, density: f64) -> f64 {
+    if coarse <= 0.0 || coarse >= 1.0 {
+        return coarse;
+    }
+    let odds = (coarse / (1.0 - coarse)).ln() + at_density(&PROFILES.coarse_shift, density);
+    1.0 / (1.0 + (-odds).exp())
+}
+
+/// The highest density a layer can reach.
+fn density_limit(profile: &Material) -> f64 {
+    profile.image_density_range + profile.shoulder_range
+}
+
+/// Development inhibitor that a layer releases into itself and its neighbours.
+pub struct Coupling {
+    pub interlayer: f64,
+    pub edges: f64,
+    pub intralayer: f64,
+    /// How far the inhibitor spreads, in pixels.
+    pub sigma: f64,
+}
+
+/// How far development inhibitor spreads from the dye it was released with, in micrometres. An
+/// estimate that puts the edge effect at the 10–20 cycles/mm where Kodak's MTF curves exceed 100%.
+const INHIBITOR_SIGMA: f64 = 15.0;
+
+pub fn coupling(edge: u32, settings: &Settings) -> Option<Coupling> {
+    if settings.film_model < 2 {
+        return None;
+    }
+    let profile = material(settings, false);
+    (profile.interlayer > 0.0 || profile.intralayer > 0.0).then(|| Coupling {
+        interlayer: profile.interlayer,
+        edges: profile.coupled_edges,
+        intralayer: profile.intralayer,
+        sigma: INHIBITOR_SIGMA * f64::from(edge) / (1000.0 * settings.negative_width),
+    })
+}
+
+/// How a negative turns light into density, before and after the coupling between its layers.
+pub struct Response {
+    pub gain: f32,
+    pub knee: f32,
+    /// Density per unit of asinh(light / knee), before the shoulder.
+    pub contrast: f32,
+    /// Applied to the light in sRGB code values, net of the saturation that the couplers add.
+    pub saturation: f32,
+    /// The density at the last node of [Self::layers].
+    pub span: f32,
+    /// Density of each layer by coupled density: development, colour balance, the layer's own
+    /// curve and the shoulder.
+    pub layers: Vec<[f32; 4]>,
+}
+
+pub fn response(settings: &Settings) -> Response {
+    let profile = material(settings, false);
+    let knee = profile.exposure_knee;
+    let contrast = profile.image_density_range / (1.0 / knee).asinh();
+    // Scene light reaches 16× white in a photo with a gain map.
+    let span = contrast * (16.0 * settings.exposure.exp2().max(1.0) / knee).asinh();
+    let slopes = profile
+        .development_sensitivity
+        .map(|sensitivity| (settings.development * sensitivity / 2.0).exp2());
+    let stops: [f64; SHIFT_NODES] = std::array::from_fn(|index| {
+        let t = index as f64 / (SHIFT_NODES - 1) as f64;
+        SHIFT_STOPS[0] + t * (SHIFT_STOPS[1] - SHIFT_STOPS[0])
+    });
+    let mut layers: Vec<[f32; 4]> = (0..RESPONSE_NODES)
+        .map(|node| {
+            let coupled = span * node as f64 / (RESPONSE_NODES - 1) as f64;
+            let light = knee * (coupled / contrast).sinh();
+            let scene = (light.max(1e-9) / GREY).log2();
+            let mut densities = [0.0; 4];
+            for layer in 0..3 {
+                let shift = profile.exposure_balance_ev[layer]
+                    + interpolate(&stops, &profile.layer_shift_ev[layer], scene);
+                densities[layer] = develop(&profile, light * shift.exp2(), slopes[layer]) as f32;
+            }
+            densities
+        })
+        .collect();
+    // An exaggerated stock may shift its toe faster than the exposure rises.
+    for node in 1..layers.len() {
+        for layer in 0..3 {
+            layers[node][layer] = layers[node][layer].max(layers[node - 1][layer]);
+        }
+    }
+    Response {
+        gain: settings.exposure.exp2() as f32,
+        knee: knee as f32,
+        contrast: contrast as f32,
+        // Each layer gains 1.5 × interlayer of its distance from the mean of the three.
+        saturation: (profile.saturation / (1.0 + 1.5 * profile.interlayer)) as f32,
+        span: span as f32,
+        layers,
+    }
+}
+
+/// Random fog that the scan subtracts from each layer.
+pub fn fog(settings: &Settings) -> f32 {
+    if settings.film_model < 2 {
+        0.0
+    } else {
+        material(settings, false).fog_grain as f32
+    }
+}
+
+/// How far the scan's black point sits above the fog, by density row, so that grain which would
+/// scan darker than black does not lift the shadows.
+///
+/// Grain in black is a random density around the fog, and a scan cannot go below black. Clipping
+/// alone would lift black by 0.4 of the RMS, by a different amount in each layer. This offset holds
+/// the mean at the grain-free tone, up to one 8-bit level in pure black, and equally in all layers.
+pub fn black_offsets(settings: &Settings, noise: &[[f32; 4]], row_scale: f32) -> Vec<[f32; 4]> {
+    /// Density of the first sRGB level above black.
+    const LIFT: f64 = 0.0009;
+    let colour = settings.grain_colour;
+    let strength = settings.grain_strength * (-settings.grain_tone).exp2();
+    noise
+        .iter()
+        .enumerate()
+        .map(|(row, rms)| {
+            let density = (row as f64 / f64::from(row_scale)).powi(2);
+            let variance: [f64; 3] = std::array::from_fn(|layer| f64::from(rms[layer]).powi(2));
+            let mut offsets = [0.0; 4];
+            for layer in 0..3 {
+                // Matches the grain balance in optics.wgsl.
+                let mixed: f64 = (0..3)
+                    .map(|other| {
+                        let own = if other == layer { colour } else { 0.0 };
+                        (own + (1.0 - colour) * LUMA[other]).powi(2) * variance[other]
+                    })
+                    .sum();
+                let sigma = strength * mixed.sqrt();
+                let target = density.hypot(LIFT);
+                if sigma > 1e-7 && target < 4.0 * sigma {
+                    offsets[layer] =
+                        (density - sigma * clipped_normal_mean_inverse(target / sigma)) as f32;
+                }
+            }
+            offsets
+        })
+        .collect()
+}
+
+/// The mean of a normal distribution with unit variance whose positive part averages `target`.
+fn clipped_normal_mean_inverse(target: f64) -> f64 {
+    let positive_part = |mean: f64| {
+        let tail = 0.5 * libm::erfc(-mean / std::f64::consts::SQRT_2);
+        let peak = (-0.5 * mean * mean).exp() / (2.0 * std::f64::consts::PI).sqrt();
+        mean * tail + peak
+    };
+    let (mut low, mut high) = (-6.0, target);
+    for _ in 0..32 {
+        let middle = 0.5 * (low + high);
+        if positive_part(middle) < target {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    0.5 * (low + high)
 }
 
 /// How much less contrast grain has in pixels twice as wide, as a factor that restores it.
@@ -390,9 +818,14 @@ fn target_density(profile: &Material, signal: f64, gain: f64, slope: f64, print:
     } else {
         ((signal + 0.055) / 1.055).powf(2.4)
     };
+    develop(profile, linear * gain, slope)
+}
+
+/// Density of one layer for its exposure in linear light.
+fn develop(profile: &Material, exposure: f64, slope: f64) -> f64 {
     let range = profile.image_density_range;
     let knee = profile.exposure_knee;
-    let density = range * (linear * gain / knee).asinh() * slope / (1.0 / knee).asinh();
+    let density = range * (exposure / knee).asinh() * slope / (1.0 / knee).asinh();
     if density > range {
         range - profile.shoulder_range * (-(density - range) / profile.shoulder_range).exp_m1()
     } else {

@@ -30,7 +30,12 @@ pub struct Settings {
     pub stock_strength: f64,
     pub print_medium: u32,
     pub negative_stock: u32,
+    /// 1 is the film and lens model of app version 0.19, which edits and exports without this
+    /// field keep. 2 is the current one.
+    pub film_model: u32,
 }
+
+pub const FILM_MODEL: u32 = 2;
 
 pub const MEDIA: [&str; 3] = ["direct", "paper", "film"];
 
@@ -86,6 +91,7 @@ impl Default for Settings {
             stock_strength: 1.0,
             print_medium: 0,
             negative_stock: 0,
+            film_model: 1,
         }
     }
 }
@@ -123,6 +129,9 @@ impl Settings {
             return Err(
                 "select --print-medium paper or film to use optical printing controls".into(),
             );
+        }
+        if !(1..=FILM_MODEL).contains(&self.film_model) {
+            return Err("This edit needs a newer version of Grainlegit".into());
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 use crate::edit::{Adjust, Edit, LensEffects};
 use crate::emulsion::{self, Emulsion, PRINT_SEED_MASK};
+use crate::gain::{GainMap, GainUniform};
 use crate::lens::{LensLight, LensPipeline};
 use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
@@ -14,6 +15,10 @@ use wgpu::{BindingResource as Resource, TextureFormat, TextureUsages as Usage};
 
 pub(crate) const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 const LIGHT: TextureFormat = TextureFormat::Rgba32Float;
+/// Linear light before the film, and the density of its layers.
+pub(crate) const LINEAR: TextureFormat = TextureFormat::Rgba16Float;
+/// Stops of a gain map that light the lens, whatever the exposure.
+const FULL_HEADROOM: f32 = 16.0;
 /// How much memory plates that are waiting for reuse may hold.
 const SPARE_LIGHT_BYTES: u64 = 192 * 1024 * 1024;
 const SCRATCH_BYTES: u64 = 32 * 1024 * 1024;
@@ -39,7 +44,8 @@ struct Band {
     quantize: u32,
     saturation: f32,
     base_light: f32,
-    unused: [u32; 2],
+    row_scale: f32,
+    unused: u32,
 }
 
 #[repr(C)]
@@ -53,7 +59,8 @@ struct Optics {
     grain_colour: f32,
     grain_strength: f32,
     grain_tone: f32,
-    unused: [u32; 2],
+    fog: f32,
+    row_scale: f32,
 }
 
 impl Optics {
@@ -66,7 +73,8 @@ impl Optics {
         grain_colour: 0.0,
         grain_strength: 1.0,
         grain_tone: 0.0,
-        unused: [0; 2],
+        fog: 0.0,
+        row_scale: 0.0,
     };
 }
 
@@ -85,7 +93,25 @@ struct Live {
     counts: u32,
     has_mean: u32,
     draft: u32,
-    unused: [u32; 7],
+    fog: f32,
+    row_scale: f32,
+    unused: [u32; 5],
+}
+
+// The order is shared with develop.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Develop {
+    gain: f32,
+    knee: f32,
+    contrast: f32,
+    saturation: f32,
+    interlayer: f32,
+    intralayer: f32,
+    edges: f32,
+    nodes: f32,
+    radius: u32,
+    unused: [u32; 3],
 }
 
 /// A texture of transmitted light. The GPU works in submission order, so once nothing else holds
@@ -97,12 +123,13 @@ struct GrainCache {
     film: Settings,
     frame_size: [u32; 2],
     seed: u64,
-    exposed: wgpu::TextureView,
+    /// The light that exposed the plate, or in the current film model the density of its layers.
+    exposed: Light,
     formed: Light,
     mean: Option<Light>,
     /// The formed plate holds 16-bit counts instead of light.
     counts: bool,
-    /// Tone densities and saturation of [Self::film].
+    /// Tone densities and saturation of [Self::film] in the 0.19 film model.
     response: (Vec<[f32; 4]>, f32),
 }
 
@@ -119,6 +146,7 @@ impl GrainCache {
         };
         self.frame_size == frame_size
             && self.seed == seed
+            && self.film.film_model == film.film_model
             && clouds(&self.film) == clouds(film)
             && direct_scan(film)
             && !film.bypass()
@@ -146,6 +174,9 @@ pub struct Image {
     pub source_view: wgpu::TextureView,
     pub output: wgpu::Texture,
     pub output_view: wgpu::TextureView,
+    pub gain: Option<GainMap>,
+    /// The density of the negative's layers, and the edit it was developed for.
+    density: Option<(Edit, [u32; 2], Light)>,
     rendered: Option<(Edit, [u32; 2], u64)>,
     negative: Option<(NegativeKey, Light)>,
     grain: Option<GrainCache>,
@@ -273,7 +304,12 @@ impl PlateKey {
                 coarse_fraction: film.coarse_fraction,
                 layer_size: film.layer_size,
                 negative_width: film.negative_width,
-                exposure: film.exposure,
+                // The current model's tables are indexed by density.
+                exposure: if film.film_model < 2 {
+                    film.exposure
+                } else {
+                    0.0
+                },
                 development: film.development,
                 negative_stock,
                 stock_strength: if negative_stock == 0 {
@@ -281,6 +317,7 @@ impl PlateKey {
                 } else {
                     film.stock_strength
                 },
+                film_model: film.film_model,
                 print_medium: u32::from(film.print_medium != 0),
                 ..Settings::default()
             }
@@ -301,9 +338,92 @@ struct NegativeKey {
     lens: LensEffects,
     frame_size: [u32; 2],
     seed: u64,
+    exposure: f64,
     grain_colour: f64,
     grain_strength: f64,
     grain_tone: f64,
+}
+
+/// The steps of the current film model between the photo and the grain.
+struct DevelopPipeline {
+    grade: Kernel,
+    expose: Kernel,
+    spread: Kernel,
+    couple: Kernel,
+    encode: Kernel,
+    halve: Kernel,
+    sampler: wgpu::Sampler,
+    no_gain: wgpu::TextureView,
+}
+
+impl DevelopPipeline {
+    fn new(device: &wgpu::Device, adjust: &wgpu::ShaderModule) -> Self {
+        let module = device.create_shader_module(wgpu::include_wgsl!("shaders/develop.wgsl"));
+        let params = uniform(size_of::<Develop>(), false);
+        let kernel = |entry, bindings: &[_]| Kernel::new(device, &module, entry, bindings);
+        let step = [(0, sample(false)), (1, write(LINEAR))];
+        let filtered = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let no_gain = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("no gain map"),
+            size: wgpu::Extent3d::default(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR,
+            usage: Usage::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        Self {
+            grade: Kernel::new(
+                device,
+                adjust,
+                "grade_linear",
+                &[
+                    (0, sample(false)),
+                    (1, write(LINEAR)),
+                    (2, uniform(size_of::<Adjust>(), false)),
+                    (3, uniform(size_of::<GainUniform>(), false)),
+                    (4, sample(true)),
+                    (5, filtered),
+                ],
+            ),
+            expose: kernel("expose", &[&step[..], &[(2, params)]].concat()),
+            spread: kernel(
+                "spread",
+                &[&step[..], &[(2, params), (3, storage(true))]].concat(),
+            ),
+            couple: kernel(
+                "couple",
+                &[
+                    &step[..],
+                    &[
+                        (2, params),
+                        (3, storage(true)),
+                        (4, sample(false)),
+                        (5, storage(true)),
+                    ],
+                ]
+                .concat(),
+            ),
+            encode: kernel("encode", &[(0, sample(false)), (1, write(COLOR))]),
+            halve: kernel("halve", &step),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+            no_gain: no_gain.create_view(&Default::default()),
+        }
+    }
+}
+
+/// How the scan of a negative finds black: its density before the grain, and [black offsets].
+///
+/// [black offsets]: emulsion::black_offsets
+struct Black {
+    density: Light,
+    offsets: wgpu::Buffer,
+    row_scale: f32,
 }
 
 pub struct Gpu {
@@ -319,6 +439,8 @@ pub struct Gpu {
     adjust: Kernel,
     live: Kernel,
     halve: Kernel,
+    develop: DevelopPipeline,
+    live_density: Kernel,
     /// Whether the current render may stop early; see [INTERRUPT].
     pub interruptible: Cell<bool>,
     previous_stage: Cell<Option<wgpu::SubmissionIndex>>,
@@ -327,9 +449,10 @@ pub struct Gpu {
     #[cfg(target_os = "android")]
     retouch_layers: RefCell<VecDeque<(String, wgpu::Texture)>>,
     scratch: wgpu::Buffer,
+    no_offsets: wgpu::Buffer,
     /// Every plate in use or waiting for reuse, the most recently used last. Allocating these
     /// large textures for each frame took longer than the film simulation itself.
-    lights: RefCell<Vec<(wgpu::Extent3d, Light)>>,
+    lights: RefCell<Vec<(wgpu::Extent3d, TextureFormat, Light)>>,
     #[cfg(target_os = "android")]
     clock: Option<crate::clock::Clock>,
     plates: RefCell<VecDeque<(PlateKey, Rc<Plate>)>>,
@@ -338,7 +461,7 @@ pub struct Gpu {
 impl Gpu {
     pub async fn new(adapter: &wgpu::Adapter) -> Result<Self, String> {
         let usage = Usage::STORAGE_BINDING | Usage::TEXTURE_BINDING;
-        for format in [COLOR, LIGHT] {
+        for format in [COLOR, LIGHT, LINEAR] {
             if !adapter
                 .get_texture_format_features(format)
                 .allowed_usages
@@ -420,7 +543,13 @@ impl Gpu {
             &device,
             &optics,
             "read_scan",
-            &[(0, sample(false)), (2, params), (5, write(COLOR))],
+            &[
+                (0, sample(false)),
+                (2, params),
+                (5, write(COLOR)),
+                (6, sample(false)),
+                (7, storage(true)),
+            ],
         );
         let adjust_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/adjust.wgsl"));
         let adjust = Kernel::new(
@@ -434,20 +563,23 @@ impl Gpu {
             ],
         );
         let live_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/live.wgsl"));
-        let live = Kernel::new(
-            &device,
-            &live_shader,
-            "redevelop",
-            &[
-                (0, sample(false)),
-                (1, sample(false)),
-                (2, sample(false)),
-                (3, sample(false)),
-                (4, uniform(size_of::<Live>(), false)),
-                (5, storage(true)),
-                (6, write(COLOR)),
-            ],
-        );
+        let develop = DevelopPipeline::new(&device, &adjust_shader);
+        let [live, live_density] = ["redevelop", "redevelop_density"].map(|name| {
+            Kernel::new(
+                &device,
+                &live_shader,
+                name,
+                &[
+                    (0, sample(false)),
+                    (1, sample(false)),
+                    (2, sample(false)),
+                    (3, sample(false)),
+                    (4, uniform(size_of::<Live>(), false)),
+                    (5, storage(true)),
+                    (6, write(COLOR)),
+                ],
+            )
+        });
         let halve = Kernel::new(
             &device,
             &live_shader,
@@ -459,6 +591,12 @@ impl Gpu {
         let scratch = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grain band scratch"),
             size: SCRATCH_BYTES,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let no_offsets = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("no black offsets"),
+            size: 16 * emulsion::ROWS as u64,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -478,6 +616,8 @@ impl Gpu {
             adjust,
             live,
             halve,
+            develop,
+            live_density,
             interruptible: Cell::new(false),
             previous_stage: Cell::new(None),
             lens,
@@ -485,6 +625,7 @@ impl Gpu {
             #[cfg(target_os = "android")]
             retouch_layers: RefCell::default(),
             scratch,
+            no_offsets,
             lights: RefCell::default(),
             #[cfg(target_os = "android")]
             clock,
@@ -610,6 +751,8 @@ impl Gpu {
             output_view: output.create_view(&Default::default()),
             source,
             output,
+            gain: None,
+            density: None,
             rendered: None,
             negative: None,
             grain: None,
@@ -634,8 +777,9 @@ impl Gpu {
         let (extent, film) = (image.extent, &edit.film);
         let edge = frame_size[0].max(frame_size[1]);
         emulsion::padding(edge, film)?;
-        let lens_effects = edit.lens.effects();
-        if lens_effects.needs_light() && lens_light.is_none() {
+        let current = film.film_model >= 2;
+        let lens_effects = edit.lens_effects();
+        if edit.needs_light() && lens_light.is_none() {
             return Err("Missing full-frame lens light".into());
         }
         let key = NegativeKey {
@@ -644,6 +788,7 @@ impl Gpu {
             lens: lens_effects,
             frame_size,
             seed,
+            exposure: film.exposure,
             grain_colour: film.grain_colour,
             grain_strength: film.grain_strength,
             grain_tone: film.grain_tone,
@@ -656,27 +801,29 @@ impl Gpu {
         if cached_negative.is_none() {
             image.negative = None;
         }
-        let graded = if cached_negative.is_none() {
+        let mut black = None;
+        let graded = if cached_negative.is_none() && !current {
             self.grade(encoder, image, &edit.adjust, None)
         } else {
             None
         };
         self.flush(encoder);
-        let lens_image = if cached_negative.is_none() && lens_effects != LensEffects::default() {
-            let source = graded.as_ref().map_or(&image.source_view, |(_, view)| view);
-            Some(self.lens.apply(
-                self,
-                encoder,
-                image,
-                source,
-                frame_size,
-                lens_effects,
-                lens_light,
-                self.color_target(extent),
-            ))
-        } else {
-            None
-        };
+        let lens_image =
+            if cached_negative.is_none() && !current && lens_effects != LensEffects::default() {
+                let source = graded.as_ref().map_or(&image.source_view, |(_, view)| view);
+                Some(self.lens.apply(
+                    self,
+                    encoder,
+                    image,
+                    source,
+                    frame_size,
+                    lens_effects,
+                    lens_light,
+                    self.color_target(extent),
+                ))
+            } else {
+                None
+            };
         self.flush(encoder);
         let (source, view) = lens_image
             .as_ref()
@@ -684,7 +831,19 @@ impl Gpu {
             .map_or((&image.source, &image.source_view), |(texture, view)| {
                 (texture, view)
             });
-        if film.bypass() {
+        let untouched = edit.adjust == Adjust::default() && lens_effects == LensEffects::default();
+        if film.bypass() && current && !untouched {
+            let linear = self.trace(encoder, image, edit, frame_size, lens_light);
+            self.develop.encode.run(
+                self,
+                encoder,
+                extent,
+                &[
+                    entry(0, Resource::TextureView(&linear)),
+                    entry(1, Resource::TextureView(&image.output_view)),
+                ],
+            );
+        } else if film.bypass() {
             encoder.copy_texture_to_texture(
                 source.as_image_copy(),
                 image.output.as_image_copy(),
@@ -698,11 +857,30 @@ impl Gpu {
                 view
             } else {
                 let counts = printing || scan_optics || negative_balance;
+                let exposed = if current {
+                    let density = self.density(encoder, image, edit, frame_size, lens_light);
+                    self.flush(encoder);
+                    density
+                } else {
+                    Rc::new(view.clone())
+                };
+                if current && !printing {
+                    let plate = self.cached_plate(PlateKey::new(edge, film, false, false));
+                    let Emulsion {
+                        noise, row_scale, ..
+                    } = &plate.info;
+                    let offsets = emulsion::black_offsets(film, noise, *row_scale);
+                    black = Some(Black {
+                        density: exposed.clone(),
+                        offsets: self.table("black offsets", &offsets),
+                        row_scale: *row_scale,
+                    });
+                }
                 let (negative, formed, mean) = self.plate(
                     encoder,
                     extent,
                     image.origin,
-                    view,
+                    &exposed,
                     edge,
                     seed,
                     film,
@@ -715,11 +893,15 @@ impl Gpu {
                         film: *film,
                         frame_size,
                         seed,
-                        exposed: view.clone(),
+                        exposed,
                         formed,
                         mean,
                         counts,
-                        response: emulsion::negative_response(film),
+                        response: if current {
+                            Default::default()
+                        } else {
+                            emulsion::negative_response(film)
+                        },
                     });
                 }
                 if printing {
@@ -768,7 +950,12 @@ impl Gpu {
                 radius: 0,
                 curve: emulsion::scan_curve(),
                 grain_colour: 0.0,
+                fog: if printing { 0.0 } else { emulsion::fog(film) },
+                row_scale: black.as_ref().map_or(0.0, |black| black.row_scale),
                 ..Optics::NEUTRAL
+            });
+            let (density, offsets) = black.as_ref().map_or((&scan, &self.no_offsets), |black| {
+                (&black.density, &black.offsets)
             });
             self.read_scan.run(
                 self,
@@ -778,6 +965,8 @@ impl Gpu {
                     entry(0, Resource::TextureView(&scan)),
                     entry(2, uniform.as_entire_binding()),
                     entry(5, Resource::TextureView(&image.output_view)),
+                    entry(6, Resource::TextureView(density)),
+                    entry(7, offsets.as_entire_binding()),
                 ],
             );
         }
@@ -802,11 +991,12 @@ impl Gpu {
         }
         let film = &edit.film;
         let edge = frame_size[0].max(frame_size[1]);
-        let lens_effects = edit.lens.effects();
+        let current = film.film_model >= 2;
+        let lens_effects = edit.lens_effects();
         if !image.interactive
             || !direct_scan(film)
             || film.bypass()
-            || (lens_effects.needs_light() && lens_light.is_none())
+            || (edit.needs_light() && lens_light.is_none())
         {
             return Ok(false);
         }
@@ -824,6 +1014,10 @@ impl Gpu {
             height: extent.height.div_ceil(2),
             depth_or_array_layers: 1,
         };
+        if current {
+            self.redevelop(encoder, image, edit, frame_size, seed, lens_light, half)?;
+            return Ok(true);
+        }
         let [graded_target, lens_target, half_target] = &mut image.live_targets;
         let reuse = |target: &mut Option<Target>, extent| {
             target
@@ -878,7 +1072,9 @@ impl Gpu {
             counts: 1,
             has_mean: 1,
             draft: 0,
-            unused: [0; 7],
+            fog: 0.0,
+            row_scale: 0.0,
+            unused: [0; 5],
         };
         let (exposed_before, formed, mean) = if let Some(cache) = cache {
             // Development scales the dye in each cloud by 2^(development / 3).
@@ -887,7 +1083,7 @@ impl Gpu {
             settings.counts = u32::from(cache.counts);
             settings.has_mean = u32::from(cache.mean.is_some());
             let mean = cache.mean.as_ref().unwrap_or(&cache.formed);
-            (&cache.exposed, cache.formed.clone(), mean.clone())
+            (&*cache.exposed, cache.formed.clone(), mean.clone())
         } else {
             let (_, halved) = half_target.as_ref().expect("half-size target");
             self.halve.run(
@@ -934,6 +1130,289 @@ impl Gpu {
         Ok(true)
     }
 
+    /// Records a live frame of the current film model; see [Self::encode_live].
+    #[allow(clippy::too_many_arguments)]
+    fn redevelop(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &mut Image,
+        edit: &Edit,
+        frame_size: [u32; 2],
+        seed: u64,
+        lens_light: Option<&LensLight>,
+        half: wgpu::Extent3d,
+    ) -> Result<(), String> {
+        let film = &edit.film;
+        let edge = frame_size[0].max(frame_size[1]);
+        let extent = image.extent;
+        let exposed = self.density(encoder, image, edit, frame_size, lens_light);
+        let cache = image
+            .grain
+            .as_ref()
+            .filter(|cache| cache.covers(film, frame_size, seed));
+        let half_edge = edge.div_ceil(2);
+        let half_plate = |mean| self.cached_plate(PlateKey::new(half_edge, film, false, mean));
+
+        // The RMS of the grain by density. A draft reads it from its own plate, because a second
+        // set of tables for every frame of the Size slider would take too long.
+        let (row_scale, noise, dye_contrast) = if cache.is_some() {
+            let info = &self
+                .cached_plate(PlateKey::new(edge, film, false, true))
+                .info;
+            (info.row_scale, info.noise.clone(), 1.0)
+        } else {
+            let info = &half_plate(false).info;
+            let contrast = emulsion::half_size_contrast(edge, film);
+            let noise = info.noise.iter().map(|rms| rms.map(|rms| rms * contrast));
+            (info.row_scale, noise.collect(), contrast)
+        };
+        let offsets = emulsion::black_offsets(film, &noise, row_scale);
+        let mut grain = [noise, offsets].concat();
+        let mut settings = Live {
+            curve: emulsion::scan_curve(),
+            grain_colour: film.grain_colour as f32,
+            grain_strength: film.grain_strength as f32,
+            grain_tone: film.grain_tone as f32,
+            dye_contrast,
+            saturation: 1.0,
+            saturation_before: 1.0,
+            balanced: u32::from(needs_balance(film)),
+            counts: 1,
+            has_mean: 1,
+            draft: 0,
+            fog: emulsion::fog(film),
+            row_scale,
+            unused: [0; 5],
+        };
+        let (before, formed, mean) = if let Some(cache) = cache {
+            let plate = self.cached_plate(PlateKey::new(edge, &cache.film, false, true));
+            grain.extend(&plate.info.noise);
+            settings.counts = u32::from(cache.counts);
+            settings.has_mean = u32::from(cache.mean.is_some());
+            let mean = cache.mean.as_ref().unwrap_or(&cache.formed);
+            (cache.exposed.clone(), cache.formed.clone(), mean.clone())
+        } else {
+            grain.extend_from_within(..emulsion::ROWS);
+            let halved = self.linear(half);
+            self.develop.halve.run(
+                self,
+                encoder,
+                half,
+                &[
+                    entry(0, Resource::TextureView(&exposed)),
+                    entry(1, Resource::TextureView(&halved)),
+                ],
+            );
+            let (formed, mean) = self.expose(
+                encoder,
+                half,
+                image.origin.map(|value| value / 2),
+                &halved,
+                seed,
+                true,
+                &half_plate(false),
+                Some(&half_plate(true)),
+            )?;
+            settings.draft = 1;
+            (exposed.clone(), formed, mean.expect("grain-free draft"))
+        };
+        let uniform = self.params(&settings);
+        let grain = self.table("grain by density", &grain);
+        self.live_density.run(
+            self,
+            encoder,
+            extent,
+            &[
+                entry(0, Resource::TextureView(&exposed)),
+                entry(1, Resource::TextureView(&before)),
+                entry(2, Resource::TextureView(&formed)),
+                entry(3, Resource::TextureView(&mean)),
+                entry(4, uniform.as_entire_binding()),
+                entry(5, grain.as_entire_binding()),
+                entry(6, Resource::TextureView(&image.output_view)),
+            ],
+        );
+        image.rendered = None;
+        Ok(())
+    }
+
+    /// The density of the layers for an edit in the current model. Edits that only change the grain
+    /// reuse it.
+    fn density(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &mut Image,
+        edit: &Edit,
+        frame_size: [u32; 2],
+        lens_light: Option<&LensLight>,
+    ) -> Light {
+        let ungrained = Settings::default();
+        let key = Edit {
+            film: Settings {
+                grain: ungrained.grain,
+                grain_size: ungrained.grain_size,
+                grain_load: ungrained.grain_load,
+                coarse_fraction: ungrained.coarse_fraction,
+                layer_size: ungrained.layer_size,
+                grain_colour: ungrained.grain_colour,
+                grain_strength: ungrained.grain_strength,
+                grain_tone: ungrained.grain_tone,
+                ..edit.film
+            },
+            ..*edit
+        };
+        if let Some((previous, size, density)) = &image.density {
+            if *previous == key && *size == frame_size {
+                return density.clone();
+            }
+        }
+        image.density = None;
+        let edge = frame_size[0].max(frame_size[1]);
+        let linear = self.trace(encoder, image, edit, frame_size, lens_light);
+        let density = self.develop(encoder, image.extent, &linear, &edit.film, edge);
+        image.density = Some((key, frame_size, density.clone()));
+        density
+    }
+
+    /// The light that reaches the film in the current model, after the adjustments and the lens.
+    fn trace(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &Image,
+        edit: &Edit,
+        frame_size: [u32; 2],
+        lens_light: Option<&LensLight>,
+    ) -> Light {
+        // Film exposure restores highlights too: both controls set how much light the film gets.
+        let exposure = edit.adjust.light[0] + edit.film.exposure as f32;
+        let graded = self.grade_linear(encoder, image, &edit.adjust, (-exposure).max(0.0));
+        let effects = edit.lens_effects();
+        if effects == LensEffects::default() {
+            return graded;
+        }
+        let traced = self.linear(image.extent);
+        self.lens.apply_linear(
+            self, encoder, image, &graded, frame_size, effects, lens_light, &traced,
+        );
+        traced
+    }
+
+    fn grade_linear(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &Image,
+        adjust: &Adjust,
+        headroom: f32,
+    ) -> Light {
+        let output = self.linear(image.extent);
+        let (map, gain) = image
+            .gain
+            .as_ref()
+            .map_or((&self.develop.no_gain, GainUniform::default()), |gain| {
+                (&gain.view, gain.uniform(headroom))
+            });
+        let [adjust, gain] = [self.params(adjust), self.params(&gain)];
+        self.develop.grade.run(
+            self,
+            encoder,
+            image.extent,
+            &[
+                entry(0, Resource::TextureView(&image.source_view)),
+                entry(1, Resource::TextureView(&output)),
+                entry(2, adjust.as_entire_binding()),
+                entry(3, gain.as_entire_binding()),
+                entry(4, Resource::TextureView(map)),
+                entry(5, Resource::Sampler(&self.develop.sampler)),
+            ],
+        );
+        output
+    }
+
+    /// Density of each layer of the negative, before its grain.
+    fn develop(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        light: &Light,
+        film: &Settings,
+        edge: u32,
+    ) -> Light {
+        let response = emulsion::response(film);
+        let coupling = emulsion::coupling(edge, film);
+        let weights = coupling
+            .as_ref()
+            .map_or(vec![1.0], |coupling| emulsion::optics(coupling.sigma, 1.0));
+        let params = self.params(&Develop {
+            gain: response.gain,
+            knee: response.knee,
+            contrast: response.contrast,
+            saturation: response.saturation,
+            interlayer: coupling.as_ref().map_or(0.0, |c| c.interlayer as f32),
+            intralayer: coupling.as_ref().map_or(0.0, |c| c.intralayer as f32),
+            edges: coupling.as_ref().map_or(0.0, |c| c.edges as f32),
+            nodes: (emulsion::RESPONSE_NODES - 1) as f32 / response.span,
+            radius: weights.len() as u32 / 2,
+            unused: [0; 3],
+        });
+        let weights = self.buffer(
+            "inhibitor spread",
+            wgpu::BufferUsages::STORAGE,
+            bytemuck::cast_slice(&weights),
+        );
+        let layers = self.table("layer response", &response.layers);
+        let exposed = self.linear(extent);
+        self.develop.expose.run(
+            self,
+            encoder,
+            extent,
+            &[
+                entry(0, Resource::TextureView(light)),
+                entry(1, Resource::TextureView(&exposed)),
+                entry(2, params.as_entire_binding()),
+            ],
+        );
+        let blurred = if coupling.is_some() {
+            let blurred = self.linear(extent);
+            self.develop.spread.run(
+                self,
+                encoder,
+                extent,
+                &[
+                    entry(0, Resource::TextureView(&exposed)),
+                    entry(1, Resource::TextureView(&blurred)),
+                    entry(2, params.as_entire_binding()),
+                    entry(3, weights.as_entire_binding()),
+                ],
+            );
+            blurred
+        } else {
+            exposed.clone()
+        };
+        let density = self.linear(extent);
+        self.develop.couple.run(
+            self,
+            encoder,
+            extent,
+            &[
+                entry(0, Resource::TextureView(&exposed)),
+                entry(1, Resource::TextureView(&density)),
+                entry(2, params.as_entire_binding()),
+                entry(3, weights.as_entire_binding()),
+                entry(4, Resource::TextureView(&blurred)),
+                entry(5, layers.as_entire_binding()),
+            ],
+        );
+        density
+    }
+
+    fn table(&self, label: &str, rows: &[[f32; 4]]) -> wgpu::Buffer {
+        self.buffer(
+            label,
+            wgpu::BufferUsages::STORAGE,
+            bytemuck::cast_slice(rows),
+        )
+    }
+
     pub fn read_rgb(
         &self,
         image: &mut Image,
@@ -962,6 +1441,7 @@ impl Gpu {
             return Err("Invalid baked grain crop".into());
         }
         let mut clean = self.image(image.source.clone(), image.origin);
+        clean.gain = image.gain.clone();
         let mut without_grain = *edit;
         without_grain.film.grain = 0.0;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -1049,12 +1529,20 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         overview: &Image,
         adjust: &Adjust,
+        film_model: u32,
     ) -> LensLight {
+        if film_model >= 2 {
+            let light = self.grade_linear(encoder, overview, adjust, FULL_HEADROOM);
+            return self
+                .lens
+                .prepare(self, encoder, overview.extent, &light, true);
+        }
         let graded = self.grade(encoder, overview, adjust, None);
         let source = graded
             .as_ref()
             .map_or(&overview.source_view, |(_, view)| view);
-        self.lens.prepare(self, encoder, overview.extent, source)
+        self.lens
+            .prepare(self, encoder, overview.extent, source, false)
     }
 
     pub(crate) fn color_target(&self, extent: wgpu::Extent3d) -> Target {
@@ -1172,7 +1660,8 @@ impl Gpu {
                 film.grain_strength as f32
             },
             grain_tone: if print { 0.0 } else { film.grain_tone as f32 },
-            unused: [0; 2],
+            fog: if print { 0.0 } else { emulsion::fog(film) },
+            row_scale: 0.0,
         });
         self.balance.run(
             self,
@@ -1226,7 +1715,8 @@ impl Gpu {
                 quantize: u32::from(quantize),
                 saturation: emulsion.saturation,
                 base_light: emulsion.base_light,
-                unused: [0; 2],
+                row_scale: emulsion.row_scale,
+                unused: 0,
             };
             chunk[..size_of::<Band>()].copy_from_slice(bytemuck::bytes_of(&band));
         }
@@ -1328,18 +1818,27 @@ impl Gpu {
     }
 
     fn light(&self, extent: wgpu::Extent3d) -> Light {
+        self.pooled(extent, LIGHT)
+    }
+
+    fn linear(&self, extent: wgpu::Extent3d) -> Light {
+        self.pooled(extent, LINEAR)
+    }
+
+    fn pooled(&self, extent: wgpu::Extent3d, format: TextureFormat) -> Light {
         let mut lights = self.lights.borrow_mut();
-        let spare = |(size, light): &(wgpu::Extent3d, Light)| {
-            *size == extent && Rc::strong_count(light) == 1
+        let spare = |(size, kind, light): &(wgpu::Extent3d, TextureFormat, Light)| {
+            *size == extent && *kind == format && Rc::strong_count(light) == 1
         };
         let item = if let Some(index) = lights.iter().position(spare) {
             lights.remove(index)
         } else {
             let usage = Usage::STORAGE_BINDING;
-            let texture = self.texture(extent, LIGHT, "transmitted light", usage);
-            (extent, Rc::new(texture.create_view(&Default::default())))
+            let texture = self.texture(extent, format, "transmitted light", usage);
+            let view = texture.create_view(&Default::default());
+            (extent, format, Rc::new(view))
         };
-        let light = Rc::clone(&item.1);
+        let light = Rc::clone(&item.2);
         lights.push(item);
         drop(lights);
         self.trim(SPARE_LIGHT_BYTES);
@@ -1351,9 +1850,10 @@ impl Gpu {
         let mut kept = 0;
         let mut lights = self.lights.borrow_mut();
         for index in (0..lights.len()).rev() {
-            let (size, light) = &lights[index];
+            let (size, format, light) = &lights[index];
             if Rc::strong_count(light) == 1 {
-                let bytes = u64::from(size.width) * u64::from(size.height) * 16;
+                let texel = if *format == LIGHT { 16 } else { 8 };
+                let bytes = u64::from(size.width) * u64::from(size.height) * texel;
                 if kept + bytes > limit {
                     lights.remove(index);
                 } else {

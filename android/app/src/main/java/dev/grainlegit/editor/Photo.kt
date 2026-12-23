@@ -19,6 +19,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal const val FIT_LONG_EDGE = 1536
+/** Decoding a smaller photo shrinks its gain map as well, below what an export needs. */
+private const val GAIN_LONG_EDGE = 4096
 private val srgb = ColorSpace.get(ColorSpace.Named.SRGB)
 
 internal data class Photo(
@@ -27,6 +29,7 @@ internal data class Photo(
     private val rawToOriented: Matrix,
     private val heif: Boolean,
     private val embeddedColour: ColorSpace?,
+    val gain: HdrGain? = null,
 ) {
     fun openRegions(resolver: ContentResolver): PhotoRegions {
         val fallback: ((Rect) -> Bitmap)? = if (heif) ({ region ->
@@ -116,23 +119,39 @@ internal fun importPhoto(resolver: ContentResolver, uri: Uri): ImportedPhoto {
     val photo = Photo(uri, IntSize(oriented.width().roundToInt(), oriented.height().roundToInt()),
         matrix, heif, embeddedColour)
 
-    val bitmap = decodeSrgb(resolver, uri, embeddedColour) { decoder ->
-        val ratio = (FIT_LONG_EDGE.toFloat() / max(photo.size.width, photo.size.height)).coerceAtMost(1f)
+    fun fitTo(decoder: ImageDecoder, longEdge: Int) {
+        val ratio = (longEdge.toFloat() / max(photo.size.width, photo.size.height)).coerceAtMost(1f)
         decoder.setTargetSize(
             (photo.size.width * ratio).roundToInt().coerceAtLeast(1),
             (photo.size.height * ratio).roundToInt().coerceAtLeast(1),
         )
     }
-    return ImportedPhoto(photo, bitmap)
+    var hdr = false
+    val bitmap = decodeSrgb(resolver, uri, embeddedColour, { hdr = it.hasGainmap() }) { fitTo(it, FIT_LONG_EDGE) }
+    val gain = if (hdr) readGain(resolver, uri) { fitTo(it, GAIN_LONG_EDGE) } else null
+    return ImportedPhoto(photo.copy(gain = gain), bitmap)
+}
+
+private fun readGain(resolver: ContentResolver, uri: Uri, configure: (ImageDecoder) -> Unit): HdrGain? = try {
+    val whole = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, _, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        configure(decoder)
+    }
+    HdrGain.of(whole.gainmap).also { whole.recycle() }
+} catch (error: Exception) {
+    // The photo is complete without its gain map.
+    android.util.Log.w("Grainlegit", "Could not read the photo's HDR gain map", error)
+    null
 }
 
 private fun decodeSrgb(
-    resolver: ContentResolver, uri: Uri, embeddedColour: ColorSpace?, configure: (ImageDecoder) -> Unit,
+    resolver: ContentResolver, uri: Uri, embeddedColour: ColorSpace?, inspect: (Bitmap) -> Unit = {},
+    configure: (ImageDecoder) -> Unit,
 ): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, _, _ ->
     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     if (embeddedColour == null) decoder.setTargetColorSpace(srgb)
     configure(decoder)
-}.toSrgb(embeddedColour)
+}.also(inspect).toSrgb(embeddedColour)
 
 private fun Bitmap.toSrgb(embeddedColour: ColorSpace?): Bitmap {
     if (embeddedColour != null && !embeddedColour.isSrgb && colorSpace?.isSrgb != false) {
