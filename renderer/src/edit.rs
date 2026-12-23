@@ -131,10 +131,10 @@ impl AndroidEdit {
 }
 
 /// Share of the light that scatters, per unit of the Haze control.
-const VEIL: f32 = 0.0;
+const VEIL: f32 = 0.6;
 /// Blur in the middle of the frame wide open, relative to the corners. It clears faster than the
 /// corners as the lens stops down.
-const CENTRE_SOFTNESS: f32 = 0.0;
+const CENTRE_SOFTNESS: f32 = 0.12;
 
 /// Corner blur radius at full Softness, in pixels of the frame.
 pub fn softness_radius([width, height]: [u32; 2]) -> f32 {

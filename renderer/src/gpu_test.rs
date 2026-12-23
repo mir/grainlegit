@@ -1328,6 +1328,33 @@ fn light_above_white_survives_until_the_film() {
     assert!(render(&edit) < 200, "0.19 clips between the steps");
 }
 
+#[test]
+fn haze_takes_its_light_from_the_scene() {
+    let gpu = pollster::block_on(metal());
+    let size = [64, 64];
+    let render = |colour: [u8; 3], aperture: f32| {
+        let source = flat(size, |x, _| if x < 48 { colour } else { [0; 3] });
+        let mut edit = current("generic");
+        edit.film.grain = 0.0;
+        edit.lens.aperture = aperture;
+        edit.lens.haze = 0.12;
+        let mut image = gpu.upload(size, [0, 0], 256, &source).unwrap();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let light =
+            gpu.prepare_lens_light(&mut encoder, &image, &edit.adjust, edit.film.film_model);
+        gpu.queue.submit([encoder.finish()]);
+        let rgb = gpu
+            .read_rgb(&mut image, &edit, size, SEED, [56, 32, 1, 1], Some(&light))
+            .unwrap();
+        [rgb[0], rgb[1], rgb[2]]
+    };
+    let [bright, night] = [render([230; 3], 1.4)[0], render([40; 3], 1.4)[0]];
+    assert!(bright > 40 && night < 10, "{bright} {night}");
+    let [red, _, blue] = render([230, 120, 40], 1.4);
+    assert!(red > blue + 10, "{red} {blue}");
+    assert_eq!(render([230; 3], 5.6), [0; 3], "clean at f/5.6");
+}
+
 /// Renders the jobs listed in a JSON file, for scripts that compare or measure the film model.
 ///
 /// Each job has `input` and `output` paths of raw RGB files, `size`, an `edit` and optionally
