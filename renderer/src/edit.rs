@@ -1,5 +1,7 @@
+//! Everything that an edit does to the light of a photo.
+
+use crate::settings::Settings;
 use bytemuck::{Pod, Zeroable};
-use grainlegit::Settings;
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Deserialize, Default, PartialEq)]

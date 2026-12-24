@@ -3,20 +3,11 @@
 use crate::geometry::{Geometry, Layout, Matrix};
 use crate::removal::{Baked, Read, Reader};
 use crate::retouch::Retouch;
-use crate::state::Sample;
-use grainlegit_renderer::embed;
+use grainlegit_renderer::{Gain, Patch, Pixels, Sample, white_balance};
 use std::sync::Arc;
 
 /// Longest side of the image that the preview develops.
 pub const PREVIEW_EDGE: u32 = 1536;
-
-/// How much brighter than its pixels each part of an HDR photo is.
-pub struct Gain {
-    pub extent: [u32; 2],
-    pub rgba: Vec<u8>,
-    /// The lowest gain, the highest gain and the gamma of each channel.
-    pub ratios: [f32; 9],
-}
 
 pub trait Source: Send + Sync {
     /// Size of the upright photo.
@@ -68,6 +59,16 @@ impl Photo {
             gain,
             seed,
         })
+    }
+    /// Its preview, with what was removed.
+    pub fn pixels<'a>(&'a self, patches: &'a [Patch]) -> Pixels<'a> {
+        let [width, height] = self.source.size();
+        Pixels {
+            extent: self.extent,
+            rgba: &self.rgba,
+            region: [0, 0, width, height],
+            patches,
+        }
     }
 }
 
@@ -171,11 +172,7 @@ pub fn sample(
         size: [high[0] - low[0], high[1] - low[1]],
         matrix: detail.matrix,
     })?;
-    let [r, g, b, red, green, blue] = embed::white_balance(&rgb)?;
-    Ok(Sample {
-        color: [r, g, b],
-        gains: [red, green, blue],
-    })
+    white_balance(&rgb)
 }
 
 /// A photo that is already in memory.

@@ -1,7 +1,7 @@
 //! The models that find objects and fill the gaps they leave.
 
-use crate::media::Android;
-use crate::ort::{Model, Session, Tensor};
+use super::media::Android;
+use super::ort::{Model, Session, Tensor};
 use crate::removal::SIDE;
 use crate::retouch::Sha256;
 use crate::selection::Segmentation;
@@ -358,7 +358,7 @@ impl Random {
 
 macro_rules! osor {
     ($name:literal) => {
-        concat!("../assets/models/osor-sm8850/", $name)
+        concat!("../../assets/models/osor-sm8850/", $name)
     };
 }
 
@@ -385,7 +385,7 @@ const WRAPPERS: [(&str, &[u8]); 12] = [
         include_bytes!(osor!("vae-decoder.onnx")),
     ),
 ];
-pub const LICENSE: &str = include_str!("../assets/licenses/OSOR-SDXL-Model.txt");
+pub const LICENSE: &str = include_str!("../../assets/licenses/OSOR-SDXL-Model.txt");
 const RELEASE: &str = "https://github.com/mir/grainlegit/releases/download/v0.6";
 
 struct Context {

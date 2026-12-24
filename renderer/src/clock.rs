@@ -6,7 +6,7 @@
 
 use ash::vk;
 use std::cell::Cell;
-use std::ffi::{c_void, CStr};
+use std::ffi::{CStr, c_void};
 use wgpu::hal::api::Vulkan;
 
 const EXTENSION: &CStr = c"VK_QCOM_queue_perf_hint";

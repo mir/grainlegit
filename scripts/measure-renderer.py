@@ -21,10 +21,9 @@ WIDTH, HEIGHT = 768, 512
 
 with tempfile.TemporaryDirectory(prefix="grainlegit-measure-") as work:
     subprocess.run(
-        ["cargo", "test", "--locked", "write_measurement_renders"],
-        cwd=ROOT / "renderer",
-        env={**os.environ, "CARGO_TARGET_DIR": str(ROOT / "target/renderer-host"),
-             "GRAINLEGIT_MEASUREMENTS": work},
+        ["cargo", "test", "--locked", "--package", "grainlegit-renderer", "write_measurement_renders"],
+        cwd=ROOT,
+        env={**os.environ, "GRAINLEGIT_MEASUREMENTS": work},
         check=True,
     )
     images = {

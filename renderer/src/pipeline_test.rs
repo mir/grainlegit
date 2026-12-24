@@ -1,21 +1,17 @@
 use crate::edit::{Edit, Lens};
 use crate::gain::GainMap;
-use crate::gpu::{Gpu, Image};
-use crate::preview::{Frame, Photo, Presenter};
+use crate::pipeline::{Image, Pipeline};
+use crate::present::{Photo, Presenter, View};
+use crate::settings::{FILM_MODEL, Settings, negative_stocks};
 
 const SEED: u64 = 457;
 
 #[test]
 fn adjustment_curve_interpolates_smoothly_without_overshoot() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         let rgba: Vec<_> = (0..=255u8).flat_map(|v| [v, v, v, 255]).collect();
-        let mut image = gpu.upload([256, 1], [0, 0], 1024, &rgba).unwrap();
+        let mut image = film.upload([256, 1], [0, 0], 1024, &rgba).unwrap();
         let mut edit = Edit::default();
         edit.film.grain = 0.0;
         let red_knots = [0.0, 0.25, 0.875, 0.75, 1.0];
@@ -23,7 +19,7 @@ fn adjustment_curve_interpolates_smoothly_without_overshoot() {
             knot[1] = red;
         }
 
-        let rgb = gpu
+        let rgb = film
             .read_rgb(&mut image, &edit, [256, 1], SEED, [0, 0, 256, 1], None)
             .unwrap();
 
@@ -39,29 +35,24 @@ fn adjustment_curve_interpolates_smoothly_without_overshoot() {
             assert!(red(input) <= red(input - 1));
         }
         assert_eq!(&rgb[96 * 3 + 1..96 * 3 + 3], &[96, 96]);
-    });
+    }
 }
 
 #[test]
 fn stock_strength_blends_with_the_generic_profile() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         let rgba: Vec<_> = (0..=255u8).flat_map(|v| [v, 140, 255 - v, 255]).collect();
         let size = [256, 1];
-        let mut image = gpu.upload(size, [0, 0], 1024, &rgba).unwrap();
+        let mut image = film.upload(size, [0, 0], 1024, &rgba).unwrap();
         let mut edit = Edit::default();
         let mut render = |edit: &Edit| {
-            gpu.read_rgb(&mut image, edit, size, SEED, [0, 0, 256, 1], None)
+            film.read_rgb(&mut image, edit, size, SEED, [0, 0, 256, 1], None)
                 .unwrap()
         };
 
         let generic = render(&edit);
-        edit.film.set("--negative-stock", "ultramax-400").unwrap();
+        edit.film.negative_stock = stock_number("ultramax-400");
         let full = render(&edit);
         edit.film.stock_strength = 0.5;
         let half = render(&edit);
@@ -81,32 +72,27 @@ fn stock_strength_blends_with_the_generic_profile() {
         edit.film.stock_strength = 2.0;
         let double = render(&edit);
         assert!(distance_from_generic(&double) > distance_from_generic(&full));
-    });
+    }
 }
 
 #[test]
 fn negative_preserves_grain_across_bands_and_viewport_crops() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         let [width, height] = [3809, 113];
         let source = pixels(width, height, 0);
-        let mut full = gpu
+        let mut full = film
             .upload([width, height], [0, 0], width * 4, &source)
             .unwrap();
-        let full_scan = scan(&gpu, &mut full, [width, height]);
+        let full_scan = scan(&film, &mut full, [width, height]);
         assert_ne!(full_scan, source);
         let crop_size = [203, 103];
         let origin = [1801, 5];
         let portrait = pixels(crop_size[0], crop_size[1], origin[0]);
-        let mut crop = gpu
+        let mut crop = film
             .upload(crop_size, origin, crop_size[0] * 4, &portrait)
             .unwrap();
-        let crop_scan = scan(&gpu, &mut crop, [width, height]);
+        let crop_scan = scan(&film, &mut crop, [width, height]);
         for y in 4..crop_size[1] - 4 {
             let full_index = ((y + origin[1]) * width + origin[0] + 4) as usize * 4;
             let crop_index = (y * crop_size[0] + 4) as usize * 4;
@@ -173,13 +159,13 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             detail: Some(crop),
             lens_light: None,
         };
-        let presenter = Presenter::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let presenter = Presenter::new(&film.gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
         let extent = wgpu::Extent3d {
             width: 23,
             height: 19,
             depth_or_array_layers: 1,
         };
-        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let target = film.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("preview test target"),
             size: extent,
             mip_level_count: 1,
@@ -191,29 +177,23 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             texture_binding_view_dimension: None,
         });
         let target_view = target.create_view(&Default::default());
+        let mut show = |encoder: &mut wgpu::CommandEncoder, view: &View| {
+            let edit = Edit::default();
+            let shown = presenter.prepare(&film, encoder, Some(&mut photo), &edit, view, false);
+            presenter.draw(encoder, &target_view, shown.unwrap().bindings.as_ref());
+        };
         let [x, y] = [1891, 41];
-        let mut frame = Frame {
-            edit: Edit::default(),
+        let mut frame = View {
+            viewport: [extent.width, extent.height],
             compare: false,
             center: [x as f32 + 11.5, y as f32 + 9.5],
             scale: 1.0,
-            use_detail: true,
-            preview_to_source: None,
-            live: false,
+            warp: None,
         };
         for expected in [&full_scan, &source] {
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            presenter
-                .encode(
-                    &gpu,
-                    &mut encoder,
-                    &target_view,
-                    [extent.width, extent.height],
-                    Some(&mut photo),
-                    &frame,
-                )
-                .unwrap();
-            let actual = read(&gpu, encoder, &target, extent);
+            let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+            show(&mut encoder, &frame);
+            let actual = read(&film, encoder, &target, extent);
             for row in 0..extent.height {
                 let offset = 4 * ((y + row) * width + x) as usize;
                 let length = 4 * extent.width as usize;
@@ -228,20 +208,11 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
 
         // The crop editor mirrors the cached Fit image in the presentation pass.
         frame.center[0] = width as f32 - frame.center[0];
-        frame.preview_to_source = Some([-1.0, 0.0, width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        frame.warp = Some([-1.0, 0.0, width as f32, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
         frame.compare = false;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        presenter
-            .encode(
-                &gpu,
-                &mut encoder,
-                &target_view,
-                [extent.width, extent.height],
-                Some(&mut photo),
-                &frame,
-            )
-            .unwrap();
-        let actual = read(&gpu, encoder, &target, extent);
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        show(&mut encoder, &frame);
+        let actual = read(&film, encoder, &target, extent);
         for row in 0..extent.height {
             for column in 0..extent.width {
                 let source_column = x + extent.width - 1 - column;
@@ -250,7 +221,7 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
                 assert_eq!(&actual[start..start + 4], &full_scan[offset..offset + 4]);
             }
         }
-    });
+    }
 }
 
 fn pixels(width: u32, height: u32, origin_x: u32) -> Vec<u8> {
@@ -264,22 +235,22 @@ fn pixels(width: u32, height: u32, origin_x: u32) -> Vec<u8> {
         .collect()
 }
 
-fn scan(gpu: &Gpu, image: &mut Image, size: [u32; 2]) -> Vec<u8> {
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    gpu.encode(&mut encoder, image, &Edit::default(), size, SEED, None)
+fn scan(film: &Pipeline, image: &mut Image, size: [u32; 2]) -> Vec<u8> {
+    let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+    film.encode(&mut encoder, image, &Edit::default(), size, SEED, None)
         .unwrap();
-    read(gpu, encoder, &image.output, image.extent)
+    read(film, encoder, &image.output, image.extent)
 }
 
 fn read(
-    gpu: &Gpu,
+    film: &Pipeline,
     mut encoder: wgpu::CommandEncoder,
     texture: &wgpu::Texture,
     extent: wgpu::Extent3d,
 ) -> Vec<u8> {
     let row_bytes = extent.width * 4;
     let stride = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let buffer = film.gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("GPU test readback"),
         size: u64::from(stride) * u64::from(extent.height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -297,14 +268,17 @@ fn read(
         },
         extent,
     );
-    let submission = gpu.queue.submit([encoder.finish()]).unwrap();
+    let submission = film.gpu.queue.submit([encoder.finish()]).unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     buffer
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |result| {
             sender.send(result).unwrap()
         });
-    gpu.device.poll(crate::gpu::wait_for(submission)).unwrap();
+    film.gpu
+        .device
+        .poll(crate::gpu::wait_for(submission))
+        .unwrap();
     receiver.recv().unwrap().unwrap();
     let mapped = buffer.slice(..).get_mapped_range().unwrap();
     mapped
@@ -316,13 +290,8 @@ fn read(
 
 #[test]
 fn optical_print_matches_reference_and_tiled_readback() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         let width = 1503;
         let height = 93;
         let input = |origin: u32, w: u32| -> Vec<u8> {
@@ -338,12 +307,12 @@ fn optical_print_matches_reference_and_tiled_readback() {
                 })
                 .collect()
         };
-        let mut full = gpu
+        let mut full = film
             .upload([width, height], [0, 0], width * 4, &input(0, width))
             .unwrap();
         let left = 720;
         let tile_width = 70;
-        let mut tile = gpu
+        let mut tile = film
             .upload(
                 [tile_width, height],
                 [left, 0],
@@ -356,7 +325,7 @@ fn optical_print_matches_reference_and_tiled_readback() {
             (2, [57.9931, 45.2539, 33.3194]),
         ] {
             let edit = Edit {
-                film: grainlegit::Settings {
+                film: Settings {
                     print_medium,
                     grain_colour: 0.25,
                     negative_stock: 1,
@@ -370,7 +339,7 @@ fn optical_print_matches_reference_and_tiled_readback() {
                 },
                 ..Default::default()
             };
-            let scan = gpu
+            let scan = film
                 .read_rgb(
                     &mut full,
                     &edit,
@@ -380,7 +349,7 @@ fn optical_print_matches_reference_and_tiled_readback() {
                     None,
                 )
                 .unwrap();
-            let crop = gpu
+            let crop = film
                 .read_rgb(
                     &mut tile,
                     &edit,
@@ -410,7 +379,7 @@ fn optical_print_matches_reference_and_tiled_readback() {
                 assert!((result - reference).abs() < 0.35);
             }
         }
-    });
+    }
 }
 
 #[test]
@@ -450,18 +419,13 @@ fn write_measurement_renders() {
             rgba.extend([sample[0], sample[1], sample[2], 255]);
         }
     }
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
-        let mut image = gpu
+    {
+        let film = metal();
+        let mut image = film
             .upload([WIDTH, HEIGHT], [0, 0], WIDTH * 4, &rgba)
             .unwrap();
         let clean = Edit {
-            film: grainlegit::Settings {
+            film: Settings {
                 grain: 0.0,
                 ..Default::default()
             },
@@ -541,7 +505,7 @@ fn write_measurement_renders() {
         }
         for (name, edit) in scenarios {
             // Model an interior viewport of a 6000 px long source at 100%.
-            let rgb = gpu
+            let rgb = film
                 .read_rgb(
                     &mut image,
                     &edit,
@@ -553,18 +517,13 @@ fn write_measurement_renders() {
                 .unwrap();
             std::fs::write(directory.join(format!("{name}.rgb")), rgb).unwrap();
         }
-    });
+    }
 }
 
 #[test]
 fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         let [width, height] = [512, 128];
         // Left half dark grey, right half light grey.
         let source: Vec<u8> = (0..height)
@@ -575,12 +534,12 @@ fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
                 })
             })
             .collect();
-        let mut image = gpu
+        let mut image = film
             .upload([width, height], [0, 0], width * 4, &source)
             .unwrap();
         let mut stats = |strength: f64, tone: f64| {
             let edit = Edit {
-                film: grainlegit::Settings {
+                film: Settings {
                     grain_colour: 0.25,
                     grain_size: 4.0,
                     grain_strength: strength,
@@ -589,7 +548,7 @@ fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
                 },
                 ..Default::default()
             };
-            let rgb = gpu
+            let rgb = film
                 .read_rgb(
                     &mut image,
                     &edit,
@@ -615,7 +574,9 @@ fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
         let [dark, light] = stats(1.0, 0.0);
         let [weak_dark, weak_light] = stats(0.5, 0.0);
         let [tone_dark, tone_light] = stats(1.0, 1.0);
-        eprintln!("base {dark:?} {light:?} half {weak_dark:?} {weak_light:?} highlights {tone_dark:?} {tone_light:?}");
+        eprintln!(
+            "base {dark:?} {light:?} half {weak_dark:?} {weak_light:?} highlights {tone_dark:?} {tone_light:?}"
+        );
         for (a, b) in [
             (dark, weak_dark),
             (light, weak_light),
@@ -628,20 +589,15 @@ fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
         assert!((weak_light[1] / light[1] - 0.5).abs() < 0.1);
         // Towards highlights: the light half gains grain relative to the dark half.
         assert!(tone_light[1] / light[1] > 1.2 * tone_dark[1] / dark[1]);
-    });
+    }
 }
 
 #[test]
 fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
-    pollster::block_on(async {
+    {
         use crate::edit::Lens;
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+        let film = metal();
         let size = [832, 576];
         let [width, height] = size;
         let source = |[left, top]: [u32; 2], [w, h]: [u32; 2]| -> Vec<u8> {
@@ -665,23 +621,23 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
                 })
                 .collect()
         };
-        let mut full = gpu
+        let mut full = film
             .upload(size, [0, 0], width * 4, &source([0, 0], size))
             .unwrap();
         let clean = Edit {
-            film: grainlegit::Settings {
+            film: Settings {
                 grain: 0.0,
                 ..Default::default()
             },
             ..Default::default()
         };
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
         let light =
-            gpu.prepare_lens_light(&mut encoder, &full, &clean.adjust, clean.film.film_model);
-        gpu.queue.submit([encoder.finish()]);
+            film.prepare_lens_light(&mut encoder, &full, &clean.adjust, clean.film.film_model);
+        film.gpu.queue.submit([encoder.finish()]);
         let rect = [0, 0, width, height];
         let mut render = |lens| {
-            gpu.read_rgb(
+            film.read_rgb(
                 &mut full,
                 &Edit { lens, ..clean },
                 size,
@@ -756,7 +712,7 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             },
             ..clean
         };
-        let expected = gpu
+        let expected = film
             .read_rgb(&mut full, &edit, size, SEED, rect, Some(&light))
             .unwrap();
         let closed = Edit {
@@ -769,14 +725,14 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
         };
         assert_eq!(
             neutral,
-            gpu.read_rgb(&mut full, &closed, size, SEED, rect, None)
+            film.read_rgb(&mut full, &closed, size, SEED, rect, None)
                 .unwrap()
         );
         assert_eq!(pixel(&expected, 407, 287), [8; 3]);
         let centre = pixel(&expected, width / 2, height / 2);
         assert!(centre[0] > centre[2]);
         let resized_film = Edit {
-            film: grainlegit::Settings {
+            film: Settings {
                 negative_width: 56.0,
                 ..edit.film
             },
@@ -784,7 +740,7 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
         };
         assert_eq!(
             expected,
-            gpu.read_rgb(&mut full, &resized_film, size, SEED, rect, Some(&light))
+            film.read_rgb(&mut full, &resized_film, size, SEED, rect, Some(&light))
                 .unwrap()
         );
 
@@ -793,22 +749,23 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
                 tones: [0.0, 0.0, 0.0, 0.5],
                 ..edit.adjust
             },
-            film: grainlegit::Settings {
+            film: Settings {
                 grain: 0.4,
                 grain_colour: 0.25,
                 ..edit.film
             },
             ..edit
         };
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let light = gpu.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
-        gpu.queue.submit([encoder.finish()]);
-        let expected = gpu
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        let light =
+            film.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
+        film.gpu.queue.submit([encoder.finish()]);
+        let expected = film
             .read_rgb(&mut full, &edit, size, SEED, rect, Some(&light))
             .unwrap();
         let origin = [540, 310];
         let tile_size = [270, 250];
-        let mut tile = gpu
+        let mut tile = film
             .upload(
                 tile_size,
                 origin,
@@ -818,7 +775,7 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             .unwrap();
         let pad = edit.padding(size).unwrap();
         let inner = [pad, pad, tile_size[0] - 2 * pad, tile_size[1] - 2 * pad];
-        let tiled = gpu
+        let tiled = film
             .read_rgb(&mut tile, &edit, size, SEED, inner, Some(&light))
             .unwrap();
         for (y, row) in tiled.chunks_exact((inner[2] * 3) as usize).enumerate() {
@@ -827,59 +784,59 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
                 * 3;
             assert_eq!(row, &expected[i..i + row.len()]);
         }
-    });
+    }
 }
 
 #[test]
 fn source_warp_composites_premultiplied_layers_before_geometry() {
-    pollster::block_on(async {
-        use crate::source::{Patch, PatchGrain};
+    {
+        use crate::source::{Overlay, OverlayGrain};
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+        let film = metal();
         let rgba = [
             20, 30, 40, 255, 80, 80, 80, 255, 100, 120, 140, 255, 20, 30, 40, 255, 80, 80, 80, 255,
             100, 120, 140, 255,
         ];
-        let input = gpu.upload_texture([3, 2], 12, &rgba).unwrap();
-        let fill = gpu.upload_texture([1, 1], 4, &[96, 24, 0, 128]).unwrap();
-        let detail = gpu
+        let input = film.gpu.upload_texture([3, 2], 12, &rgba).unwrap();
+        let fill = film
+            .gpu
+            .upload_texture([1, 1], 4, &[96, 24, 0, 128])
+            .unwrap();
+        let detail = film
+            .gpu
             .upload_texture([1, 1], 4, &[144, 128, 128, 255])
             .unwrap();
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        gpu.source
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        film.source
             .composite(
-                &gpu,
+                &film.gpu,
                 &mut encoder,
                 &input,
                 [0.0, 0.0, 1.0, 1.0],
-                Patch {
+                Overlay {
                     fill: &fill,
                     detail: Some(&detail),
                     destination: [1.0, 0.0, 2.0, 2.0],
                     noise: [0.0; 4],
                     seed: 0,
-                    grain: PatchGrain::default(),
+                    grain: OverlayGrain::default(),
                 },
             )
             .unwrap();
         let transform = [-1.0, 0.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        let warped = gpu
+        let warped = film
             .source
             .warp(
-                &gpu,
+                &film.gpu,
                 &mut encoder,
                 Some(input),
                 [4, 2],
-                Some(transform),
+                transform,
                 false,
             )
             .unwrap();
-        let rgb = gpu
+        let rgb = film
+            .gpu
             .read_rgb_texture(encoder, &warped, [0, 0, 4, 2])
             .unwrap();
         let expected = [100, 120, 140, 144, 64, 40, 20, 30, 40, 0, 0, 0];
@@ -891,24 +848,20 @@ fn source_warp_composites_premultiplied_layers_before_geometry() {
                 "{row:?}"
             );
         }
-    });
+    }
 }
 
 #[test]
 fn retouch_grain_and_legacy_noise_match_across_tiles() {
-    pollster::block_on(async {
-        use crate::source::{Patch, PatchGrain};
+    {
+        use crate::source::{Overlay, OverlayGrain};
 
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
-        let fill = gpu
+        let film = metal();
+        let fill = film
+            .gpu
             .upload_texture([1, 1], 4, &[150, 150, 150, 255])
             .unwrap();
-        let mut grain = PatchGrain {
+        let mut grain = OverlayGrain {
             unit: 1.25,
             tone_mean: 128.0,
             tone_slope: 0.01,
@@ -924,17 +877,18 @@ fn retouch_grain_and_legacy_noise_match_across_tiles() {
             let render = |left: u32, width: u32| {
                 let height = 13;
                 let data = [25u8, 25, 25, 255].repeat((width * height) as usize);
-                let source = gpu
+                let source = film
+                    .gpu
                     .upload_texture([width, height], width * 4, &data)
                     .unwrap();
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                gpu.source
+                let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+                film.source
                     .composite(
-                        &gpu,
+                        &film.gpu,
                         &mut encoder,
                         &source,
                         [left as f32, 42.0, 1.0, 1.0],
-                        Patch {
+                        Overlay {
                             fill: &fill,
                             detail: None,
                             destination: [-(left as f32), 0.0, 37.0 - left as f32, height as f32],
@@ -944,7 +898,8 @@ fn retouch_grain_and_legacy_noise_match_across_tiles() {
                         },
                     )
                     .unwrap();
-                gpu.read_rgb_texture(encoder, &source, [0, 0, width, height])
+                film.gpu
+                    .read_rgb_texture(encoder, &source, [0, 0, width, height])
                     .unwrap()
             };
             let full = render(0, 37);
@@ -956,52 +911,37 @@ fn retouch_grain_and_legacy_noise_match_across_tiles() {
                 .chunks_exact(111)
                 .zip(first.chunks_exact(45).zip(second.chunks_exact(66)))
             {
-                assert!(row
-                    .iter()
-                    .zip(left.iter().chain(right))
-                    .all(|(a, b)| a.abs_diff(*b) <= 1));
+                assert!(
+                    row.iter()
+                        .zip(left.iter().chain(right))
+                        .all(|(a, b)| a.abs_diff(*b) <= 1)
+                );
             }
-            grain = PatchGrain::default();
+            grain = OverlayGrain::default();
         }
-    });
-}
-
-#[test]
-fn white_balance_uses_linear_light() {
-    use crate::source::white_balance;
-    let sampled = white_balance(&[96, 96, 96, 160, 160, 160]).unwrap();
-    assert!((sampled[0] * 255.0 - 132.9).abs() < 0.3, "{sampled:?}");
-    assert_eq!(&sampled[3..], &[1.0; 3]);
-    let warmed = white_balance(&[180, 100, 60]).unwrap();
-    assert!(warmed[3] < 1.0 && warmed[4] > 1.0 && warmed[5] > warmed[4]);
-    assert!(white_balance(&[0, 0, 0]).is_err());
+    }
 }
 
 #[test]
 fn baked_grain_residual_matches_two_independent_renders() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         let pixels = [120, 110, 95, 255].repeat(128 * 64);
-        let upload = || gpu.upload([128, 64], [128, 32], 128 * 4, &pixels).unwrap();
+        let upload = || film.upload([128, 64], [128, 32], 128 * 4, &pixels).unwrap();
         let region = [12, 12, 80, 32];
         let frame = [1024, 720];
         for film_model in [1, 2] {
             let mut edit = Edit::default();
             edit.film.film_model = film_model;
             edit.film.negative_stock = 2;
-            let grainy = gpu
+            let grainy = film
                 .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
                 .unwrap();
-            let encoded = gpu
+            let encoded = film
                 .read_grain_residual(&mut upload(), &edit, frame, SEED, region)
                 .unwrap();
             edit.film.grain = 0.0;
-            let clean = gpu
+            let clean = film
                 .read_rgb(&mut upload(), &edit, frame, SEED, region, None)
                 .unwrap();
 
@@ -1011,18 +951,13 @@ fn baked_grain_residual_matches_two_independent_renders() {
                 assert_eq!(residual, expected);
             }
         }
-    });
+    }
 }
 
 #[test]
 fn live_preview_matches_exact_grain() {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         // Eight flat tones, wide enough to measure mean and grain in each.
         let size = [512, 256];
         let rgba: Vec<_> = (0..size[0] * size[1])
@@ -1033,27 +968,30 @@ fn live_preview_matches_exact_grain() {
             .collect();
         let whole = [0, 0, size[0], size[1]];
         let exact = |edit: &Edit| {
-            let mut image = gpu.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
-            gpu.read_rgb(&mut image, edit, size, SEED, whole, None)
+            let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            film.read_rgb(&mut image, edit, size, SEED, whole, None)
                 .unwrap()
         };
         let live = |from: &Edit, to: &Edit| {
-            let mut image = gpu.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
             image.interactive = true;
-            gpu.read_rgb(&mut image, from, size, SEED, whole, None)
+            film.read_rgb(&mut image, from, size, SEED, whole, None)
                 .unwrap();
             // Another live frame first: approximations must not build on each other.
             let mut passing = *from;
             passing.adjust.light[0] = 0.3;
             for edit in [&passing, to] {
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                assert!(gpu
-                    .encode_live(&mut encoder, &mut image, edit, size, SEED, None)
-                    .unwrap());
-                gpu.queue.submit([encoder.finish()]);
+                let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+                assert!(
+                    film.encode_live(&mut encoder, &mut image, edit, size, SEED, None)
+                        .unwrap()
+                );
+                film.gpu.queue.submit([encoder.finish()]);
             }
-            let encoder = gpu.device.create_command_encoder(&Default::default());
-            gpu.read_rgb_texture(encoder, &image.output, whole).unwrap()
+            let encoder = film.gpu.device.create_command_encoder(&Default::default());
+            film.gpu
+                .read_rgb_texture(encoder, &image.output, whole)
+                .unwrap()
         };
         // Mean and RMS grain of a tone, away from its edges.
         let measure = |rgb: &[u8], tone: usize| {
@@ -1077,7 +1015,7 @@ fn live_preview_matches_exact_grain() {
         ] {
             let mut start = Edit::default();
             start.film.film_model = film_model;
-            start.film.set("--negative-stock", stock).unwrap();
+            start.film.negative_stock = stock_number(stock);
             start.film.grain_colour = colour;
             start.film.grain_size = 6.0; // Strong grain, so errors in it stand out.
 
@@ -1112,7 +1050,9 @@ fn live_preview_matches_exact_grain() {
                 for tone in 0..8 {
                     let (mean, grain) = measure(&approximate, tone);
                     let (exact_mean, exact_grain) = measure(&expected, tone);
-                    eprintln!("{stock} {colour} {name} {tone}: mean {mean:.1}/{exact_mean:.1} grain {grain:.2}/{exact_grain:.2}");
+                    eprintln!(
+                        "{stock} {colour} {name} {tone}: mean {mean:.1}/{exact_mean:.1} grain {grain:.2}/{exact_grain:.2}"
+                    );
                     assert!(
                         (mean - exact_mean).abs() < 1.0,
                         "{stock} {name} {tone} mean"
@@ -1141,7 +1081,9 @@ fn live_preview_matches_exact_grain() {
             for tone in 0..8 {
                 let (mean, grain_rms) = measure(&approximate, tone);
                 let (exact_mean, exact_rms) = measure(&expected, tone);
-                eprintln!("draft {grain} {grain_size} {tone}: mean {mean:.1}/{exact_mean:.1} grain {grain_rms:.2}/{exact_rms:.2}");
+                eprintln!(
+                    "draft {grain} {grain_size} {tone}: mean {mean:.1}/{exact_mean:.1} grain {grain_rms:.2}/{exact_rms:.2}"
+                );
                 assert!(
                     (mean - exact_mean).abs() < 1.5,
                     "draft {grain_size} {tone} mean"
@@ -1152,23 +1094,28 @@ fn live_preview_matches_exact_grain() {
                 );
             }
         }
-    });
+    }
 }
 
-async fn metal() -> Gpu {
+fn metal() -> Pipeline {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::METAL,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-    Gpu::new(&adapter).await.unwrap()
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    Pipeline::new(&adapter).unwrap()
+}
+
+fn stock_number(id: &str) -> u32 {
+    let place = negative_stocks().iter().position(|stock| stock.id == id);
+    place.map_or(0, |place| place as u32 + 1)
 }
 
 /// An edit in the current film model.
 fn current(stock: &str) -> Edit {
     let mut edit = Edit::default();
-    edit.film.film_model = grainlegit::FILM_MODEL;
-    edit.film.set("--negative-stock", stock).unwrap();
+    edit.film.film_model = FILM_MODEL;
+    edit.film.negative_stock = stock_number(stock);
     edit
 }
 
@@ -1195,7 +1142,7 @@ fn statistics(rgb: &[u8]) -> ([f64; 3], f64) {
 
 #[test]
 fn black_has_neutral_grain_without_a_lift() {
-    let gpu = pollster::block_on(metal());
+    let film = metal();
     let size = [256, 256];
     let whole = [0, 0, 256, 256];
     for stock in ["generic", "portra-800", "vision3-500t"] {
@@ -1204,10 +1151,10 @@ fn black_has_neutral_grain_without_a_lift() {
             edit.film.grain_size = 3.0;
             edit.film.grain_colour = colour;
             edit.film.grain_strength = strength;
-            let mut image = gpu
+            let mut image = film
                 .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
                 .unwrap();
-            let rgb = gpu
+            let rgb = film
                 .read_rgb(&mut image, &edit, [6000, 4000], SEED, whole, None)
                 .unwrap();
             let (mean, grain) = statistics(&rgb);
@@ -1222,10 +1169,10 @@ fn black_has_neutral_grain_without_a_lift() {
             assert!(spread < 1.0, "{stock}: tinted {mean:?}");
 
             edit.film.grain = 0.0;
-            let mut image = gpu
+            let mut image = film
                 .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
                 .unwrap();
-            let clean = gpu
+            let clean = film
                 .read_rgb(&mut image, &edit, [6000, 4000], SEED, whole, None)
                 .unwrap();
             assert!(
@@ -1238,13 +1185,14 @@ fn black_has_neutral_grain_without_a_lift() {
 
 #[test]
 fn film_and_lens_effects_match_across_tiles() {
-    let gpu = pollster::block_on(metal());
+    let film = metal();
     let size = [600, 400];
     let photo = |x: u32, y: u32| {
         let edge = if (x / 50 + y / 40) % 2 == 0 { 30 } else { 220 };
         [edge, (x * 255 / 599) as u8, (y * 255 / 399) as u8]
     };
-    let map = gpu
+    let map = film
+        .gpu
         .upload_texture(
             [75, 50],
             300,
@@ -1284,12 +1232,12 @@ fn film_and_lens_effects_match_across_tiles() {
         saturation: -0.3,
         ghosts: 1.0,
     };
-    let mut full = gpu.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
+    let mut full = film.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
     full.gain = gain([0, 0]);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let light = gpu.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
-    gpu.queue.submit([encoder.finish()]);
-    let expected = gpu
+    let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+    let light = film.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
+    film.gpu.queue.submit([encoder.finish()]);
+    let expected = film
         .read_rgb(&mut full, &edit, size, SEED, [0, 0, 600, 400], Some(&light))
         .unwrap();
 
@@ -1301,12 +1249,12 @@ fn film_and_lens_effects_match_across_tiles() {
         let bottom = (y + height + padding).min(size[1]);
         let outer = [right - left, bottom - top];
         let source = flat(outer, |x, y| photo(left + x, top + y));
-        let mut tile = gpu
+        let mut tile = film
             .upload(outer, [left, top], outer[0] * 4, &source)
             .unwrap();
         tile.gain = gain([left, top]);
         let region = [x - left, y - top, width, height];
-        let actual = gpu
+        let actual = film
             .read_rgb(&mut tile, &edit, size, SEED, region, Some(&light))
             .unwrap();
         let worst = (0..height)
@@ -1323,11 +1271,12 @@ fn film_and_lens_effects_match_across_tiles() {
 
 #[test]
 fn lower_exposure_restores_highlights_from_the_gain_map() {
-    let gpu = pollster::block_on(metal());
+    let film = metal();
     let size = [64, 16];
     // White everywhere in the photo; the scene is four times brighter on the right.
     let white = flat(size, |_, _| [255; 3]);
-    let map = gpu
+    let map = film
+        .gpu
         .upload_texture(
             size,
             256,
@@ -1343,9 +1292,9 @@ fn lower_exposure_restores_highlights_from_the_gain_map() {
             edit.film.grain = grain;
             edit.film.exposure = film_exposure;
             edit.adjust.light[0] = exposure;
-            let mut image = gpu.upload(size, [0, 0], 256, &white).unwrap();
+            let mut image = film.upload(size, [0, 0], 256, &white).unwrap();
             image.gain = Some(GainMap::new(&map, to_map, ratios).unwrap());
-            let rgb = gpu
+            let rgb = film
                 .read_rgb(&mut image, &edit, size, SEED, [0, 0, 64, 16], None)
                 .unwrap();
             [rgb[(8 * 64 + 8) * 3 + 1], rgb[(8 * 64 + 56) * 3 + 1]]
@@ -1368,7 +1317,7 @@ fn lower_exposure_restores_highlights_from_the_gain_map() {
 
 #[test]
 fn light_above_white_survives_until_the_film() {
-    let gpu = pollster::block_on(metal());
+    let film = metal();
     let size = [16, 16];
     let mut edit = current("generic");
     edit.film.grain = 0.0;
@@ -1376,8 +1325,8 @@ fn light_above_white_survives_until_the_film() {
     edit.film.exposure = -1.0;
     let render = |edit: &Edit| {
         let source = flat(size, |_, _| [230; 3]);
-        let mut image = gpu.upload(size, [0, 0], 64, &source).unwrap();
-        gpu.read_rgb(&mut image, edit, size, SEED, [0, 0, 16, 16], None)
+        let mut image = film.upload(size, [0, 0], 64, &source).unwrap();
+        film.read_rgb(&mut image, edit, size, SEED, [0, 0, 16, 16], None)
             .unwrap()[0]
     };
     assert!(render(&edit).abs_diff(230) <= 1);
@@ -1387,7 +1336,7 @@ fn light_above_white_survives_until_the_film() {
 
 #[test]
 fn haze_takes_its_light_from_the_scene() {
-    let gpu = pollster::block_on(metal());
+    let film = metal();
     let size = [64, 64];
     let render = |colour: [u8; 3], aperture: f32| {
         let source = flat(size, |x, _| if x < 48 { colour } else { [0; 3] });
@@ -1395,12 +1344,12 @@ fn haze_takes_its_light_from_the_scene() {
         edit.film.grain = 0.0;
         edit.lens.aperture = aperture;
         edit.lens.haze = 0.12;
-        let mut image = gpu.upload(size, [0, 0], 256, &source).unwrap();
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mut image = film.upload(size, [0, 0], 256, &source).unwrap();
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
         let light =
-            gpu.prepare_lens_light(&mut encoder, &image, &edit.adjust, edit.film.film_model);
-        gpu.queue.submit([encoder.finish()]);
-        let rgb = gpu
+            film.prepare_lens_light(&mut encoder, &image, &edit.adjust, edit.film.film_model);
+        film.gpu.queue.submit([encoder.finish()]);
+        let rgb = film
             .read_rgb(&mut image, &edit, size, SEED, [56, 32, 1, 1], Some(&light))
             .unwrap();
         [rgb[0], rgb[1], rgb[2]]
@@ -1433,13 +1382,8 @@ fn write_render_jobs() {
         return;
     };
     let jobs: Vec<Job> = serde_json::from_slice(&std::fs::read(jobs).unwrap()).unwrap();
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        let gpu = Gpu::new(&adapter).await.unwrap();
+    {
+        let film = metal();
         for job in jobs {
             let rgb = std::fs::read(&job.input).unwrap();
             let rgba: Vec<_> = rgb
@@ -1447,36 +1391,36 @@ fn write_render_jobs() {
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
                 .collect();
             let [width, height] = job.size;
-            let mut image = gpu.upload(job.size, [0, 0], width * 4, &rgba).unwrap();
+            let mut image = film.upload(job.size, [0, 0], width * 4, &rgba).unwrap();
             if let Some((path, size, ratios)) = &job.gain {
                 let rgb = std::fs::read(path).unwrap();
                 let rgba: Vec<_> = rgb
                     .chunks_exact(3)
                     .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
                     .collect();
-                let map = gpu.upload_texture(*size, size[0] * 4, &rgba).unwrap();
+                let map = film.gpu.upload_texture(*size, size[0] * 4, &rgba).unwrap();
                 let scale = [0, 1].map(|axis| size[axis] as f32 / job.size[axis] as f32);
                 let to_map = [scale[0], 0.0, 0.0, 0.0, scale[1], 0.0, 0.0, 0.0, 1.0];
                 image.gain = Some(GainMap::new(&map, to_map, *ratios).unwrap());
             }
             let edit = job.edit;
             let light = edit.needs_light().then(|| {
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                let light = gpu.prepare_lens_light(
+                let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+                let light = film.prepare_lens_light(
                     &mut encoder,
                     &image,
                     &edit.adjust,
                     edit.film.film_model,
                 );
-                gpu.queue.submit([encoder.finish()]);
+                film.gpu.queue.submit([encoder.finish()]);
                 light
             });
             let frame = job.frame.unwrap_or(job.size);
             let whole = [0, 0, width, height];
-            let rgb = gpu
+            let rgb = film
                 .read_rgb(&mut image, &edit, frame, SEED, whole, light.as_ref())
                 .unwrap();
             std::fs::write(&job.output, rgb).unwrap();
         }
-    });
+    }
 }

@@ -2,8 +2,9 @@
 
 use crate::geometry::Geometry;
 use crate::retouch::Retouch;
-use grainlegit::{FILM_MODEL, Settings, negative_stocks};
-use grainlegit_renderer::{Adjust, Edit as Native, Lens};
+use grainlegit_renderer::{
+    Adjust, Edit as Native, FILM_MODEL, Lens, Settings, auto_grain_size, negative_stocks,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -305,7 +306,7 @@ impl Edit {
             edit.set(Tool::Grain, Tool::Grain.spec().initial);
         }
         edit.set(Tool::GrainSize, Tool::GrainSize.spec().initial);
-        let size = grainlegit_renderer::embed::auto_grain_size(photo, &edit.native());
+        let size = auto_grain_size(photo, &edit.native().film);
         edit.with(Tool::GrainSize, size as f32)
     }
 

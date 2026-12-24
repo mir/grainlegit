@@ -1,4 +1,6 @@
-use grainlegit::Settings;
+//! The physics of film: dye clouds, tone curves and layer coupling, as tables for the shaders.
+
+use crate::settings::Settings;
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -219,7 +221,7 @@ const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 ///
 /// The result accounts for the stock's cloud sizes, the format width, the per-layer size
 /// multipliers and the grain amount, and stays within the renderer's halo limit.
-pub fn auto_grain_size(width: u32, height: u32, settings: &Settings) -> f64 {
+pub fn auto_grain_size([width, height]: [u32; 2], settings: &Settings) -> f64 {
     let [width, height] = [f64::from(width.max(1)), f64::from(height.max(1))];
     let fit = (AUTO_VIEW[0] / width).min(AUTO_VIEW[1] / height).min(1.0);
     let target = AUTO_SCREEN_SIGMA / fit;
@@ -911,7 +913,7 @@ mod tests {
     use super::*;
 
     fn fit_sigma(width: u32, height: u32, settings: &Settings) -> f64 {
-        let size = auto_grain_size(width, height, settings);
+        let size = auto_grain_size([width, height], settings);
         let sized = Settings {
             grain_size: size,
             ..*settings
@@ -949,22 +951,21 @@ mod tests {
     fn auto_grain_matches_the_calibration_picks() {
         let settings = Settings::default();
         // Generic stock on 35 mm: about 7.5× above the viewport width, larger on small photos.
-        let large = auto_grain_size(8660, 5773, &settings);
+        let large = auto_grain_size([8660, 5773], &settings);
         assert!((7.0..8.0).contains(&large), "{large}");
-        assert!((auto_grain_size(17321, 11547, &settings) - large).abs() < 1e-9);
-        let small = auto_grain_size(671, 447, &settings);
+        assert!((auto_grain_size([17321, 11547], &settings) - large).abs() < 1e-9);
+        let small = auto_grain_size([671, 447], &settings);
         assert!((13.0..14.0).contains(&small), "{small}");
     }
 
     #[test]
     fn auto_grain_follows_amount_stock_and_format() {
         let base = Settings::default();
-        let size = auto_grain_size(4000, 3000, &base);
-        let doubled = auto_grain_size(4000, 3000, &Settings { grain: 4.0, ..base });
+        let size = auto_grain_size([4000, 3000], &base);
+        let doubled = auto_grain_size([4000, 3000], &Settings { grain: 4.0, ..base });
         assert!((doubled - size / 2.0).abs() < 1e-9);
         let medium = auto_grain_size(
-            4000,
-            3000,
+            [4000, 3000],
             &Settings {
                 negative_width: 56.0,
                 ..base
@@ -975,7 +976,7 @@ mod tests {
             negative_stock: 3,
             ..base
         };
-        assert!(auto_grain_size(4000, 3000, &ektar) > size);
+        assert!(auto_grain_size([4000, 3000], &ektar) > size);
         assert!((fit_sigma(4000, 3000, &ektar) - AUTO_SCREEN_SIGMA).abs() < 1e-9);
     }
 
@@ -985,7 +986,7 @@ mod tests {
             negative_width: 245.0,
             ..Settings::default()
         };
-        let size = auto_grain_size(17321, 11547, &settings);
+        let size = auto_grain_size([17321, 11547], &settings);
         let sized = Settings {
             grain_size: size,
             ..settings
@@ -995,7 +996,7 @@ mod tests {
 
     #[test]
     fn grain_peaks_in_the_toe_and_neutrals_keep_their_tone() {
-        for stock in 0..=grainlegit::negative_stocks().len() as u32 {
+        for stock in 0..=crate::settings::negative_stocks().len() as u32 {
             let settings = Settings {
                 negative_stock: stock,
                 film_model: 2,

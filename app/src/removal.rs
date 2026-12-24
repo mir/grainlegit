@@ -4,8 +4,7 @@ use crate::geometry::{Layout, Matrix};
 use crate::photo::Source;
 use crate::retouch::{Retouch, Store, seed};
 use crate::selection::Mask;
-use grainlegit_renderer::Edit;
-use grainlegit_renderer::embed::{self, Gap};
+use grainlegit_renderer::{Edit, Gap, refine};
 
 /// Every model fills a square of this size.
 pub const SIDE: usize = 512;
@@ -269,7 +268,7 @@ impl Remover<'_> {
             return Ok(());
         }
         let around = self.surroundings(context, sample, model * n, &prepared.existing)?;
-        let (detail, grain) = embed::refine(&Gap {
+        let (detail, grain) = refine(&Gap {
             context: &around,
             n: n as usize,
             fill,

@@ -3,8 +3,9 @@
 use crate::capture;
 use crate::gallery::{Access, Shot, square};
 use crate::haptics::Haptic;
-use crate::photo::{Gain, upright};
+use crate::photo::upright;
 use android_activity::AndroidApp;
+use grainlegit_renderer::Gain;
 use jni::objects::{GlobalRef, JFloatArray, JObject, JValue};
 use jni::{AttachGuard, JNIEnv, JavaVM};
 use std::ffi::{c_int, c_void};
@@ -64,8 +65,8 @@ unsafe extern "C" {
 
 /// Pictures in files, with colours multiplied by their alpha in memory.
 pub mod png {
+    pub use super::super::decoder::decode;
     use super::*;
-    pub use crate::android::decode;
 
     type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> bool;
 

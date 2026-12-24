@@ -3,18 +3,19 @@
 
 use grainlegit_app::edit::{Edit, Tool};
 use grainlegit_app::engine::{Engine, Grain};
-use grainlegit_app::export::{CANCELLED, Job};
+use grainlegit_app::export::Job;
 use grainlegit_app::gallery::{Access, PICTURE_EDGE, Shot};
 use grainlegit_app::geometry::Geometry;
 use grainlegit_app::geometry::Layout;
 use grainlegit_app::haptics::Haptic;
-use grainlegit_app::photo::{self, Gain, Memory, Photo, Source};
+use grainlegit_app::photo::{self, Memory, Photo, Source};
 use grainlegit_app::removal::{Baked, Remover, SIDE, overview};
 use grainlegit_app::retouch::{Retouch, Store};
 use grainlegit_app::scene::{Paint, Rect, Scene};
 use grainlegit_app::selection::Segmentation;
 use grainlegit_app::state::{Mode, Panel, Sheet};
 use grainlegit_app::ui::{Notice, Page, Request, Touch, Ui};
+use grainlegit_renderer::{Gain, jpeg::CANCELLED};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};

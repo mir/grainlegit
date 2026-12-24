@@ -1,8 +1,15 @@
-use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType, SamplingFactor};
+//! Encodes an export.
+
+use jpeg_encoder::{Encoder, ImageBuffer, JpegColorType, SamplingFactor, rgb_to_ycbcr};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+
+/// Marks XMP in a JPEG.
+pub const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+/// The error of an export that was cancelled.
+pub const CANCELLED: &str = "Export cancelled";
 
 struct Rows<'a> {
     file: RefCell<BufReader<File>>,
@@ -30,7 +37,7 @@ impl ImageBuffer for Rows<'_> {
         let mut file = self.file.borrow_mut();
         if self.failed.get().is_none() {
             if y % 8 == 0 && (self.cancelled)() {
-                self.failed.set(Some("Export cancelled"));
+                self.failed.set(Some(CANCELLED));
             } else {
                 let offset = u64::from(y) * u64::from(self.width) * 3;
                 let positioned = if self.next_row.get() == y {
@@ -98,7 +105,7 @@ pub fn encode(
         .add_icc_profile(include_bytes!("srgb.icc"))
         .map_err(|error| error.to_string())?;
     if let Some(xmp) = xmp {
-        let segment = [b"http://ns.adobe.com/xap/1.0/\0", xmp.as_bytes()].concat();
+        let segment = [XMP, xmp.as_bytes()].concat();
         encoder
             .add_app_segment(1, segment)
             .map_err(|error| error.to_string())?;

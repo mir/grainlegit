@@ -3,8 +3,7 @@
 use crate::geometry::Geometry;
 use crate::retouch::Retouch;
 use crate::selection::Mask;
-use grainlegit_renderer::Edit;
-use grainlegit_renderer::embed::View;
+use grainlegit_renderer::{Edit, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {

@@ -1,4 +1,6 @@
-use crate::gpu::{entry, sample, uniform, write, Gpu, Kernel, COLOR};
+//! Prepares the pixels of a photo: covers what was removed, then crops and turns them.
+
+use crate::gpu::{COLOR, Gpu, Kernel, entry, sample, uniform, write};
 use bytemuck::{Pod, Zeroable};
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 
@@ -24,7 +26,7 @@ struct Composite {
 }
 
 #[derive(Clone, Copy, Default)]
-pub struct PatchGrain {
+pub struct OverlayGrain {
     pub unit: f32,
     pub tone_mean: f32,
     pub tone_slope: f32,
@@ -33,8 +35,9 @@ pub struct PatchGrain {
     pub normalization: [f32; 4],
 }
 
+/// A patch over some pixels.
 #[derive(Clone, Copy)]
-pub struct Patch<'a> {
+pub struct Overlay<'a> {
     pub fill: &'a wgpu::Texture,
     pub detail: Option<&'a wgpu::Texture>,
     /// Left, top, right, bottom in the input bitmap's pixel grid.
@@ -42,21 +45,21 @@ pub struct Patch<'a> {
     /// Legacy per-tone luma and chroma deviations, in byte values.
     pub noise: [f32; 4],
     pub seed: u32,
-    pub grain: PatchGrain,
+    pub grain: OverlayGrain,
 }
 
-pub(crate) struct SourcePipeline {
+pub struct SourcePipeline {
     warp: Kernel,
     composite: Kernel,
     residual: Kernel,
-    linear: wgpu::Sampler,
     lattice_horizontal: Kernel,
     lattice_vertical: Kernel,
     empty_lattice: wgpu::TextureView,
 }
 
 impl SourcePipeline {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(gpu: &Gpu) -> Self {
+        let device = &gpu.device;
         let module = device.create_shader_module(wgpu::include_wgsl!("shaders/source.wgsl"));
         let filtered = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let warp = Kernel::new(
@@ -82,33 +85,27 @@ impl SourcePipeline {
         };
         let patch_uniform = uniform(size_of::<Composite>(), false);
         let lattice_horizontal = Kernel::new(
-            &device,
+            device,
             &module,
             "lattice_horizontal",
             &[(4, patch_uniform), (8, lattice_write)],
         );
         let lattice_vertical = Kernel::new(
-            &device,
+            device,
             &module,
             "lattice_vertical",
             &[(4, patch_uniform), (7, lattice_read), (8, lattice_write)],
         );
-        let empty_lattice = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("empty retouch grain lattice"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
+        let empty_lattice = gpu
+            .texture(
+                wgpu::Extent3d {
                     depth_or_array_layers: 3,
+                    ..Default::default()
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: Usage::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
+                wgpu::TextureFormat::Rgba32Float,
+                "empty retouch grain lattice",
+                Usage::empty(),
+            )
             .create_view(&Default::default());
         let composite = Kernel::new(
             device,
@@ -135,16 +132,10 @@ impl SourcePipeline {
                 (10, uniform(16, false)),
             ],
         );
-        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         Self {
             warp,
             composite,
             residual,
-            linear,
             lattice_horizontal,
             lattice_vertical,
             empty_lattice,
@@ -157,18 +148,16 @@ impl SourcePipeline {
         encoder: &mut wgpu::CommandEncoder,
         input: Option<wgpu::Texture>,
         size: [u32; 2],
-        matrix: Option<[f32; 9]>,
+        matrix: [f32; 9],
         clamp_edges: bool,
     ) -> Result<wgpu::Texture, String> {
         let extent = gpu.image_extent(size)?;
         const IDENTITY: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-        if let Some(input) = &input {
-            if input.size() == extent && matrix.unwrap_or(IDENTITY) == IDENTITY {
-                return Ok(input.clone());
-            }
-            if matrix.is_none() {
-                return Err("Missing source transform".into());
-            }
+        if let Some(input) = &input
+            && input.size() == extent
+            && matrix == IDENTITY
+        {
+            return Ok(input.clone());
         }
 
         let output = gpu.texture(
@@ -177,7 +166,7 @@ impl SourcePipeline {
             "prepared source",
             Usage::STORAGE_BINDING | Usage::COPY_SRC,
         );
-        if let (Some(input), Some(matrix)) = (input, matrix) {
+        if let Some(input) = input {
             let source = input.create_view(&Default::default());
             let target = output.create_view(&Default::default());
             let mut rows =
@@ -191,7 +180,7 @@ impl SourcePipeline {
                 &[
                     entry(0, Resource::TextureView(&source)),
                     entry(1, Resource::TextureView(&target)),
-                    entry(2, Resource::Sampler(&self.linear)),
+                    entry(2, Resource::Sampler(&gpu.smooth)),
                     entry(3, params.as_entire_binding()),
                 ],
             );
@@ -236,7 +225,7 @@ impl SourcePipeline {
         encoder: &mut wgpu::CommandEncoder,
         base: &wgpu::Texture,
         grid: [f32; 4],
-        patch: Patch<'_>,
+        patch: Overlay<'_>,
     ) -> Result<(), String> {
         let [left, top, right, bottom] = patch.destination;
         let x = (left.floor() as u32).min(base.width());
@@ -268,7 +257,7 @@ impl SourcePipeline {
         let grain = if patch.grain.unit > 0.0 {
             patch.grain
         } else {
-            PatchGrain::default()
+            OverlayGrain::default()
         };
         let lattice = std::array::from_fn(|i| {
             let band = i + 1;
@@ -319,7 +308,7 @@ impl SourcePipeline {
             &[
                 entry(0, Resource::TextureView(&source)),
                 entry(1, Resource::TextureView(&target)),
-                entry(2, Resource::Sampler(&self.linear)),
+                entry(2, Resource::Sampler(&gpu.smooth)),
                 entry(4, params.as_entire_binding()),
                 entry(5, Resource::TextureView(&fill)),
                 entry(6, Resource::TextureView(&detail)),
@@ -389,38 +378,4 @@ impl SourcePipeline {
         );
         Some(output)
     }
-}
-
-pub(crate) fn white_balance(rgb: &[u8]) -> Result<[f32; 6], String> {
-    let pixels = rgb.len() / 3;
-    if pixels == 0 || rgb.len() % 3 != 0 {
-        return Err("Empty white balance sample".into());
-    }
-    let mut average = [0.0; 3];
-    for pixel in rgb.chunks_exact(3) {
-        for (sum, &value) in average.iter_mut().zip(pixel) {
-            let code = f64::from(value) / 255.0;
-            let linear = if code <= 0.04045 {
-                code / 12.92
-            } else {
-                ((code + 0.055) / 1.055).powf(2.4)
-            };
-            *sum += linear / pixels as f64;
-        }
-    }
-    let [red, green, blue] = average;
-    let neutral = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    if neutral <= 0.003 {
-        return Err("Choose a brighter neutral area".into());
-    }
-    let color = average.map(|v| {
-        let code = if v <= 0.0031308 {
-            12.92 * v
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        (code as f32).clamp(0.0, 1.0)
-    });
-    let gains = average.map(|v| ((neutral / v.max(0.001)) as f32).clamp(0.35, 3.0));
-    Ok([color[0], color[1], color[2], gains[0], gains[1], gains[2]])
 }

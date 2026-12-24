@@ -6,8 +6,8 @@ use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, fit};
 use crate::removal::{Read, SIDE};
 use crate::retouch::{Retouch, Store, fill_gain};
 use crate::scene::{Rect, Scene, Thumbnails};
-use grainlegit_renderer::Edit;
-use grainlegit_renderer::embed::{Developed, Export, Film, Gain, Patch, Pixels, Tile, View};
+use grainlegit_renderer::{Developed, Edit, Export, Film, Gain, Patch, Pixels, Tile, View};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,28 +50,15 @@ fn preview_matrix(layout: &Layout, extent: [u32; 2], base: [u32; 2]) -> Matrix {
         .then(ratio(base, layout.photo))
 }
 
-/// Passes a photo without what was removed from it to the film.
-fn whole<T>(photo: &Photo, patches: &[Patch], take: impl FnOnce(Pixels, Option<Gain>) -> T) -> T {
-    let size = photo.source.size();
-    let pixels = Pixels {
-        extent: photo.extent,
-        rgba: &photo.rgba,
-        region: [0, 0, size[0], size[1]],
-        patches,
-    };
-    let filled = photo.gain.as_ref().filter(|_| !patches.is_empty());
-    let filled = filled.map(|gain| {
-        let mut rgba = gain.rgba.clone();
-        fill_gain(&mut rgba, gain.extent, size, patches);
-        rgba
-    });
-    let gain = photo.gain.as_deref().map(|gain| Gain {
-        extent: gain.extent,
-        rgba: filled.as_ref().unwrap_or(&gain.rgba),
-        ratios: gain.ratios,
-        photo: size,
-    });
-    take(pixels, gain)
+/// The gain map of a photo without what was removed from it.
+fn filled_gain<'a>(photo: &'a Photo, patches: &[Patch]) -> Option<Cow<'a, Gain>> {
+    let gain = photo.gain.as_deref()?;
+    if patches.is_empty() {
+        return Some(Cow::Borrowed(gain));
+    }
+    let mut filled = gain.clone();
+    fill_gain(&mut filled.rgba, gain.extent, photo.source.size(), patches);
+    Some(Cow::Owned(filled))
 }
 
 impl Engine {
@@ -142,10 +129,9 @@ impl Engine {
         self.developed = None;
         self.thumbnails = None;
         let patches = Arc::new(self.store.patches(retouches)?);
-        let film = &mut self.film;
-        whole(photo, &patches, |pixels, gain| {
-            film.open(pixels, gain, photo.seed)
-        })?;
+        let gain = filled_gain(photo, &patches);
+        self.film
+            .open(photo.pixels(&patches), gain.as_deref(), photo.seed)?;
         self.patches = Some((retouches.to_vec(), patches));
         Ok(())
     }
@@ -308,11 +294,13 @@ impl Engine {
         let layout = Layout::new(photo.source.size(), geometry);
         let extent = fit(layout.output, PREVIEW_EDGE);
         let matrix = preview_matrix(&layout, extent, photo.extent).floats();
-        let film = &self.film;
-        let rgb = whole(photo, &patches, |pixels, gain| {
-            film.page(pixels, gain, photo.seed, edit, extent, matrix)
-        })?;
-        self.painter.set_page(film.queue(), layer, extent, &rgb);
+        let gain = filled_gain(photo, &patches);
+        let (pixels, gain) = (photo.pixels(&patches), gain.as_deref());
+        let rgb = self
+            .film
+            .page(pixels, gain, photo.seed, edit, extent, matrix)?;
+        self.painter
+            .set_page(self.film.queue(), layer, extent, &rgb);
         Ok(())
     }
 

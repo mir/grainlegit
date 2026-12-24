@@ -1,9 +1,9 @@
-use crate::edit::{softness_radius, LensEffects};
-use crate::gpu::{
-    entry, sample, storage, uniform, write, Gpu, Image, Kernel, Target, COLOR, LINEAR,
-};
+//! The faults of a lens: falloff, glow, haze, softness, warmth and ghosts.
+
+use crate::edit::{LensEffects, softness_radius};
+use crate::gpu::{COLOR, Gpu, Kernel, LINEAR, Target, entry, sample, storage, uniform, write};
+use crate::pipeline::Image;
 use bytemuck::{Pod, Zeroable};
-use std::mem::size_of;
 use wgpu::{BindingResource as Resource, TextureFormat, TextureUsages as Usage};
 
 const MAP_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -35,20 +35,15 @@ pub struct LensPipeline {
     find_highlight: Kernel,
     apply: Kernel,
     apply_linear: Kernel,
-    sampler: wgpu::Sampler,
     empty_highlight: wgpu::Buffer,
 }
 
 impl LensPipeline {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(gpu: &Gpu) -> Self {
+        let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/lens.wgsl"));
         let sampler_type = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let map = [(0, sample(true)), (5, write(MAP_FORMAT)), (7, sampler_type)];
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         Self {
             overview: Kernel::new(device, &shader, "overview", &map),
             overview_linear: Kernel::new(device, &shader, "overview_linear", &map),
@@ -93,7 +88,6 @@ impl LensPipeline {
                     (8, sample(true)),
                 ],
             ),
-            sampler,
             empty_highlight: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("no lens highlight"),
                 size: 16,
@@ -148,7 +142,7 @@ impl LensPipeline {
                 &[
                     entry(0, Resource::TextureView(input)),
                     entry(5, Resource::TextureView(output)),
-                    entry(7, Resource::Sampler(&self.sampler)),
+                    entry(7, Resource::Sampler(&gpu.smooth)),
                 ],
             );
         }
@@ -184,7 +178,7 @@ impl LensPipeline {
                     &[
                         entry(0, Resource::TextureView(&light)),
                         entry(5, Resource::TextureView(&smaller)),
-                        entry(7, Resource::Sampler(&self.sampler)),
+                        entry(7, Resource::Sampler(&gpu.smooth)),
                     ],
                 );
                 light = smaller;
@@ -241,7 +235,7 @@ impl LensPipeline {
                 entry(2, params.as_entire_binding()),
                 entry(3, Resource::TextureView(glow)),
                 entry(4, highlight.as_entire_binding()),
-                entry(7, Resource::Sampler(&self.sampler)),
+                entry(7, Resource::Sampler(&gpu.smooth)),
             ],
         );
         (output, view)
@@ -281,7 +275,7 @@ impl LensPipeline {
                 entry(2, params.as_entire_binding()),
                 entry(3, Resource::TextureView(glow)),
                 entry(4, highlight.as_entire_binding()),
-                entry(7, Resource::Sampler(&self.sampler)),
+                entry(7, Resource::Sampler(&gpu.smooth)),
                 entry(8, Resource::TextureView(veil.unwrap_or(source))),
             ],
         );
