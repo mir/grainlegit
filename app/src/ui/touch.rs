@@ -1,0 +1,604 @@
+//! Turns touches into gestures, and gestures into changes.
+
+use super::{
+    Action, DOUBLE_TAP, Finger, Gesture, LONG_PRESS, Request, Ruler, SLOP, Target, Touch, Ui,
+};
+use crate::edit::Tool;
+use crate::gallery::Tab;
+use crate::geometry::Geometry;
+use crate::haptics::{Haptic, cross_lines};
+use crate::motion::Scroll;
+use crate::scene::Rect;
+use crate::state::{Brush, Mode, Panel, Work};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CropDrag {
+    geometry: Geometry,
+    window: Rect,
+    photo: Rect,
+    /// Which corner moves, or None to move the whole window.
+    corner: Option<[f32; 2]>,
+}
+
+impl CropDrag {
+    fn moved(&self, delta: [f32; 2]) -> Geometry {
+        let photo = [self.photo.width, self.photo.height];
+        let window = [self.window.width, self.window.height];
+        let origin = [self.photo.x, self.photo.y];
+        let center = self.window.center();
+        let relative =
+            |center: [f32; 2]| [0, 1].map(|i| ((center[i] - origin[i]) / photo[i]).clamp(0.0, 1.0));
+        let Some(corner) = self.corner else {
+            return Geometry {
+                center: relative([0, 1].map(|i| center[i] + delta[i])),
+                ..self.geometry
+            };
+        };
+        let grow = [0, 1].map(|i| delta[i] * corner[i]);
+        let size = if self.geometry.ratio == 0 {
+            [0, 1].map(|i| (window[i] + grow[i]).clamp(photo[i] * 0.05, photo[i]))
+        } else {
+            let squared = window[0] * window[0] + window[1] * window[1];
+            let resize = (grow[0] * window[0] + grow[1] * window[1]) / squared;
+            let limit = (photo[0] / window[0]).min(photo[1] / window[1]).max(0.1);
+            window.map(|v| v * (1.0 + resize).clamp(0.1, limit))
+        };
+        Geometry {
+            size: [0, 1].map(|i| (size[i] / photo[i]).clamp(0.001, 1.0)),
+            center: relative([0, 1].map(|i| center[i] + (size[i] - window[i]) * corner[i] / 2.0)),
+            ..self.geometry
+        }
+    }
+}
+
+impl Ui {
+    fn set_ruler(&mut self, tool: Tool, value: f32) {
+        if let (Tool::BrushSize, Some(erase)) = (tool, &mut self.state.erase) {
+            erase.radius = value;
+        } else if let Some(Mode::Crop { geometry, .. }) = &mut self.state.mode {
+            match tool {
+                Tool::Horizontal => geometry.horizontal = value,
+                Tool::Vertical => geometry.vertical = value,
+                _ => geometry.straighten = value,
+            }
+        } else {
+            self.state.edit.set(tool, value);
+        }
+    }
+
+    fn set_ruler_once(&mut self, ruler: &Ruler, value: f32) {
+        self.state.begin();
+        self.set_ruler(ruler.tool, value);
+        self.state.finish();
+    }
+
+    /// Moves the thumb to a finger. It holds on the default within about a step of it.
+    fn slide(&mut self, ruler: &Ruler, x: f32, lifted: bool) {
+        let position = ruler.position(x);
+        let stops = ruler.tool.stops(ruler.top) as f32;
+        let default = ruler.tool.position(ruler.initial, ruler.top);
+        let sticks = ruler.tool != Tool::LensAperture
+            && (ruler.tool.spec().min..=ruler.top).contains(&ruler.initial)
+            && ((position - default) * stops).abs() < 1.0;
+        let value = if sticks {
+            ruler.initial
+        } else if lifted {
+            ruler.tool.value_at(position, ruler.top)
+        } else {
+            ruler.tool.drag_value(position, ruler.top)
+        };
+        let step = |position: f32| (position * stops).round() as i32;
+        let (at, reset) = (step(position), (0.0..=1.0).contains(&default));
+        let click = self.stops.step(
+            at,
+            stops as i32,
+            reset.then(|| step(default)),
+            ruler.tool == Tool::LensAperture,
+            self.now,
+        );
+        self.haptics.extend(click);
+        self.held = Some(if sticks { default } else { position });
+        self.set_ruler(ruler.tool, value);
+    }
+
+    /// Ends whatever the fingers were doing.
+    pub(super) fn release(&mut self) {
+        if let Gesture::Slide(ruler) = self.gesture
+            && let Some(position) = self.held
+        {
+            self.slide(&ruler, ruler.rect.x + position * ruler.rect.width, true);
+            self.state.finish();
+        }
+        if let (Gesture::Paint, Some(erase)) = (self.gesture, &mut self.state.erase) {
+            erase.selection.cancel();
+        }
+        if matches!(self.gesture, Gesture::Tabs(_)) {
+            self.tab.target = self.state.panel as usize as f32;
+        }
+        self.gallery.end_sweep();
+        self.gallery.end_jump();
+        self.sheet.target = 0.0;
+        if self.landing.is_none() {
+            self.slide.target = 0.0;
+        }
+        self.gesture = Gesture::None;
+        self.fingers.clear();
+        self.held = None;
+        self.thumb.target = 0.0;
+        self.comparing = false;
+    }
+
+    /// Opens the photo of a finished swipe, without waiting for the glide.
+    fn land(&mut self) {
+        if let Some(step) = self.landing.take() {
+            self.slide.jump(0.0);
+            self.requests.push(Request::Turn(step));
+        }
+    }
+
+    /// Distance between the middles of the open photo and the next.
+    pub(super) fn page_width(&self) -> f32 {
+        self.size[0] + self.dp(16.0)
+    }
+
+    fn down(&mut self, at: [f32; 2]) {
+        self.land();
+        let mut under = self
+            .targets
+            .iter()
+            .rev()
+            .filter(|(rect, _)| rect.contains(at));
+        let first = under.next().map_or(Target::Photo, |(_, target)| *target);
+        // What scrolls lies under what it contains.
+        let (mut row, mut list, mut sheet) = (None, false, false);
+        for target in std::iter::once(first).chain(under.map(|(_, target)| *target)) {
+            match target {
+                Target::Row(index) if row.is_none() => row = Some(index),
+                Target::List => list = true,
+                Target::Sheet => {
+                    sheet = true;
+                    break;
+                }
+                Target::Panel | Target::Act(Action::CloseSheet) => break,
+                _ => {}
+            }
+        }
+        if let Some(row) = row {
+            self.rows[row].hold();
+        }
+        // A touch that stops the scrolling does nothing else.
+        let stops = list && self.scroller().moving();
+        if list {
+            self.scroller().hold();
+        }
+        let second = self.tapped.take();
+        self.gesture = match first {
+            Target::Act(action) => Gesture::Press {
+                action: (!stops).then_some(action),
+                row,
+                sheet,
+                list,
+            },
+            Target::Bar => {
+                self.gallery.jump(at[1]);
+                Gesture::Bar
+            }
+            _ if !self.ready() && !matches!(first, Target::Photo) => Gesture::None,
+            Target::Ruler(ruler) => Gesture::Ruler {
+                ruler,
+                second: second.is_some_and(|(tapped, ..)| tapped.tool == ruler.tool),
+            },
+            Target::Row(_) | Target::List | Target::Panel | Target::Sheet => Gesture::Press {
+                action: None,
+                row,
+                sheet,
+                list,
+            },
+            Target::Tabs(rect) => Gesture::Tabs(rect),
+            Target::Compare => {
+                self.comparing = true;
+                Gesture::Compare
+            }
+            Target::Curve(rect) => {
+                let point = ((at[0] - rect.x) / rect.width * 4.0)
+                    .round()
+                    .clamp(0.0, 4.0);
+                match self.state.mode {
+                    Some(Mode::Curves { points, channel }) => Gesture::Curve {
+                        rect,
+                        point: point as usize,
+                        from: points[channel][point as usize],
+                    },
+                    _ => Gesture::None,
+                }
+            }
+            Target::Photo => self.touch_photo(at),
+        };
+        // A tap on another control is final at once.
+        if let Some((ruler, value, _)) = second
+            && !matches!(self.gesture, Gesture::Ruler { second: true, .. })
+        {
+            self.set_ruler_once(&ruler, value);
+        }
+    }
+
+    fn touch_photo(&mut self, at: [f32; 2]) -> Gesture {
+        let place = self.to_frame(at);
+        let (_, scale) = self.camera();
+        if let Some(erase) = &mut self.state.erase
+            && erase.brush != Brush::Tap
+            && erase.idle()
+        {
+            let radius = erase.radius * self.density / scale;
+            let add = erase.brush == Brush::Add;
+            erase.selection.begin(place, radius, add);
+            self.message = None;
+            return Gesture::Paint;
+        }
+        let Some(Mode::Crop { geometry, .. }) = self.state.mode else {
+            return Gesture::Photo { tap: true };
+        };
+        let Some((window, photo)) = self.crop_window() else {
+            return Gesture::None;
+        };
+        let reach = self.dp(24.0);
+        let near = |low: f32, high: f32, at: f32| (at - low).abs().min((at - high).abs()) <= reach;
+        let corner =
+            near(window.x, window.right(), at[0]) && near(window.y, window.bottom(), at[1]);
+        let center = window.center();
+        let corner = corner.then(|| [0, 1].map(|i| if at[i] < center[i] { -1.0 } else { 1.0 }));
+        if corner.is_none() && !window.contains(at) {
+            return Gesture::None;
+        }
+        Gesture::Crop(CropDrag {
+            geometry,
+            window,
+            photo,
+            corner,
+        })
+    }
+
+    /// Middle of the fingers, and their mean distance from it.
+    fn pinch(&self) -> ([f32; 2], f32) {
+        let count = self.fingers.len().max(1) as f32;
+        let middle: [f32; 2] =
+            [0, 1].map(|i| self.fingers.iter().map(|f| f.at[i]).sum::<f32>() / count);
+        let spread = self
+            .fingers
+            .iter()
+            .map(|f| (f.at[0] - middle[0]).hypot(f.at[1] - middle[1]))
+            .sum::<f32>()
+            / count;
+        (middle, spread)
+    }
+
+    fn moved(&mut self, before: Finger, finger: Finger, pinch: ([f32; 2], f32)) {
+        let slop = self.dp(SLOP);
+        let total = [0, 1].map(|i| finger.at[i] - finger.start[i]);
+        let step = [0, 1].map(|i| finger.at[i] - before.at[i]);
+        let seconds = (finger.time - before.time) as f32;
+        let far = total[0].abs().max(total[1].abs()) > slop;
+        let sideways = total[0].abs() > total[1].abs();
+        match self.gesture {
+            Gesture::Press {
+                row, sheet, list, ..
+            } if far => {
+                self.gesture = match row {
+                    Some(row) if sideways => Gesture::Row(row),
+                    _ if list && self.scroller().limit > 0.0 => Gesture::List,
+                    _ if sheet && !sideways => Gesture::Sheet,
+                    _ => Gesture::Press {
+                        action: None,
+                        row,
+                        sheet,
+                        list,
+                    },
+                };
+            }
+            Gesture::Row(row) => self.rows[row].drag(step[0], seconds),
+            Gesture::List => self.scroller().drag(step[1], seconds),
+            Gesture::Sweep => self.haptics.extend(self.gallery.sweep(finger.at)),
+            Gesture::Bar => self.gallery.jump(finger.at[1]),
+            Gesture::Sheet => {
+                self.sheet.jump((self.sheet.value + step[1]).max(0.0));
+            }
+            Gesture::Ruler { .. } if far && !sideways => self.gesture = Gesture::None,
+            Gesture::Ruler { ruler, .. } if far => {
+                self.gesture = Gesture::Slide(ruler);
+                self.state.begin();
+                self.thumb.target = 1.0;
+                self.stops.reset();
+                self.slide(&ruler, finger.at[0], false);
+            }
+            Gesture::Slide(ruler) => self.slide(&ruler, finger.at[0], false),
+            Gesture::Tabs(rect) if far || self.tab.target.fract() != 0.0 => {
+                // Erase is before the panels.
+                let count = Panel::ALL.len() as f32;
+                let share = (finger.at[0] - rect.x) / rect.width * (count + 1.0) - 1.5;
+                self.tab.target = share.clamp(-1.0, count - 1.0) + 1e-4;
+            }
+            Gesture::Curve { rect, point, from } => {
+                if let Some(Mode::Curves { points, channel }) = &mut self.state.mode {
+                    // Points move slower than the finger, for precision.
+                    let value = &mut points[*channel][point];
+                    let next = (from - total[1] / (3.0 * rect.height)).clamp(0.0, 1.0);
+                    self.haptics.extend(cross_lines(*value, next, 4, point));
+                    *value = next;
+                }
+            }
+            Gesture::Photo { tap: true }
+                if far
+                    && sideways
+                    && self.fingers.len() == 1
+                    && self.state.mode.is_none()
+                    && self.zoom.is_none() =>
+            {
+                self.gesture = Gesture::Swipe { velocity: 0.0 };
+                self.moved(before, finger, pinch);
+            }
+            Gesture::Swipe { velocity } => {
+                let next = &self.beside[usize::from(total[0] < 0.0)];
+                // Without a photo there, it only gives way a little.
+                let share = if next.is_some() { 1.0 } else { 0.25 };
+                self.slide.jump(total[0] * share);
+                let velocity = 0.6 * step[0] / seconds.max(0.001) + 0.4 * velocity;
+                self.gesture = Gesture::Swipe { velocity };
+            }
+            Gesture::Photo { tap } => {
+                self.gesture = Gesture::Photo {
+                    tap: tap && !far && self.fingers.len() == 1,
+                };
+                if self.can_zoom() && !(tap && !far && self.fingers.len() == 1) {
+                    self.transform(pinch);
+                }
+            }
+            Gesture::Paint => {
+                let at = self.to_frame(finger.at);
+                if let Some(erase) = &mut self.state.erase {
+                    erase.selection.extend(at);
+                }
+            }
+            Gesture::Crop(drag) if far || self.crop_changed(&drag) => {
+                self.change_crop(|geometry| *geometry = drag.moved(total));
+            }
+            _ => {}
+        }
+    }
+
+    fn crop_changed(&self, drag: &CropDrag) -> bool {
+        matches!(self.state.mode, Some(Mode::Crop { geometry, .. }) if geometry != drag.geometry)
+    }
+
+    /// Moves and zooms the photo so that what was between the fingers stays there.
+    fn transform(&mut self, (from, spread): ([f32; 2], f32)) {
+        let (to, wider) = self.pinch();
+        let (_, scale) = self.camera();
+        let factor = if spread > self.density {
+            wider / spread
+        } else {
+            1.0
+        };
+        let fit = self.fit();
+        let next = (scale * factor).clamp(fit, 1.0);
+        let anchor = self.to_frame(from);
+        let middle = self.area().center();
+        let center = [0, 1].map(|i| anchor[i] - (to[i] - middle[i]) / next);
+        self.zoom = (next > fit).then_some((center, next));
+        // Stay inside the photo, so that turning back moves it at once.
+        if self.zoom.is_some() {
+            self.zoom = Some(self.camera());
+        }
+    }
+
+    fn lifted(&mut self, finger: Finger) {
+        const PAUSE: f64 = 0.05;
+        let gesture = std::mem::replace(&mut self.gesture, Gesture::None);
+        match gesture {
+            // A finger that stopped before it lifted does not throw the row.
+            Gesture::Row(row) if self.now - finger.time > PAUSE => self.rows[row].hold(),
+            Gesture::List if self.now - finger.time > PAUSE => self.scroller().hold(),
+            Gesture::Press {
+                action: Some(action),
+                ..
+            } if self.ready() || matches!(action, Action::Close | Action::Dismiss) => {
+                self.act(action)
+            }
+            Gesture::Ruler { ruler, second } => {
+                if second {
+                    self.set_ruler_once(&ruler, ruler.initial);
+                    self.haptics.push(Haptic::Confirm);
+                } else {
+                    let value = ruler.tool.value_at(ruler.position(finger.at[0]), ruler.top);
+                    self.tapped = Some((ruler, value, self.now));
+                }
+            }
+            Gesture::Slide(ruler) => {
+                self.slide(&ruler, finger.at[0], true);
+                self.state.finish();
+                self.held = None;
+                self.thumb.target = 0.0;
+            }
+            Gesture::Tabs(rect) => {
+                let count = Panel::ALL.len();
+                let share = (finger.at[0] - rect.x) / rect.width * (count + 1) as f32;
+                self.act(match share.clamp(0.0, count as f32) as usize {
+                    0 => Action::Erase,
+                    index => Action::Panel(Panel::ALL[index - 1]),
+                });
+            }
+            Gesture::Sheet => {
+                if self.sheet.value > self.dp(96.0) {
+                    self.act(Action::CloseSheet);
+                }
+                self.sheet.target = 0.0;
+            }
+            Gesture::Paint => {
+                if let Some(erase) = &mut self.state.erase {
+                    erase.selection.end();
+                }
+            }
+            Gesture::Compare => self.comparing = false,
+            Gesture::Sweep => self.gallery.end_sweep(),
+            Gesture::Bar => self.gallery.end_jump(),
+            Gesture::Swipe { velocity } => {
+                let velocity = if self.now - finger.time > PAUSE {
+                    0.0
+                } else {
+                    velocity
+                };
+                let distance = finger.at[0] - finger.start[0];
+                let turns = if velocity.abs() > self.dp(400.0) {
+                    velocity * distance > 0.0
+                } else {
+                    distance.abs() > self.page_width() / 3.0
+                };
+                let step = if distance < 0.0 { 1 } else { -1 };
+                let turns = turns && self.beside[usize::from(step > 0)].is_some();
+                self.landing = turns.then_some(step);
+                let end = self.landing.map_or(0.0, |step| -step as f32);
+                self.slide.throw(velocity, end * self.page_width());
+            }
+            Gesture::Photo { tap: true } => {
+                let at = self.to_frame(finger.at);
+                let frame = self.frame();
+                let inside = (0..2).all(|i| (0.0..frame[i] as f32).contains(&at[i]));
+                if let Some(Mode::Balance { point, .. }) = &mut self.state.mode
+                    && inside
+                {
+                    let at = at.map(|v| v as u32);
+                    *point = Some(at);
+                    let geometry = self.state.edit.geometry;
+                    self.requests.push(Request::Sample(geometry, at));
+                }
+                if let Some(erase) = &mut self.state.erase
+                    && inside
+                    && erase.brush == Brush::Tap
+                    && erase.idle()
+                {
+                    erase.work = Some(Work::Finding);
+                    self.message = None;
+                    let place = [0, 1].map(|i| at[i] / frame[i] as f32);
+                    self.requests.push(Request::Find(place));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `time` is in seconds, from any fixed moment.
+    pub fn touch(&mut self, touch: Touch, id: i32, at: [f32; 2], time: f64) {
+        self.now = self.now.max(time);
+        match touch {
+            Touch::Down => {
+                self.fingers.retain(|finger| finger.id != id);
+                self.fingers.push(Finger {
+                    id,
+                    start: at,
+                    at,
+                    time,
+                });
+                if self.fingers.len() == 1 {
+                    self.down(at);
+                } else if let Gesture::Photo { tap } = &mut self.gesture {
+                    *tap = false;
+                } else if let (Gesture::Paint, Some(erase)) = (self.gesture, &mut self.state.erase)
+                {
+                    // Two fingers move the photo. A stroke that had just begun was a mistake.
+                    let first = self.fingers[0];
+                    let far =
+                        (0..2).any(|i| (first.at[i] - first.start[i]).abs() > SLOP * self.density);
+                    if far {
+                        erase.selection.end();
+                    } else {
+                        erase.selection.cancel();
+                    }
+                    self.gesture = Gesture::Photo { tap: false };
+                }
+            }
+            Touch::Move => {
+                let pinch = self.pinch();
+                let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else {
+                    return;
+                };
+                let before = self.fingers[index];
+                let finger = Finger { at, time, ..before };
+                self.fingers[index] = finger;
+                // Only the photo follows more than one finger.
+                if index == 0 || matches!(self.gesture, Gesture::Photo { .. }) {
+                    self.moved(before, finger, pinch);
+                }
+            }
+            Touch::Up => {
+                let Some(index) = self.fingers.iter().position(|finger| finger.id == id) else {
+                    return;
+                };
+                let finger = self.fingers.remove(index);
+                let photo = matches!(self.gesture, Gesture::Photo { .. });
+                if index == 0 && !photo || self.fingers.is_empty() {
+                    self.lifted(Finger { at, ..finger });
+                }
+            }
+            Touch::Cancel => self.release(),
+        }
+    }
+
+    /// Advances the animations.
+    pub fn tick(&mut self, time: f64) {
+        let seconds = ((time - self.now) as f32).clamp(0.0, 0.05);
+        self.now = self.now.max(time);
+        let erase = self.state.erase.as_ref();
+        let works = erase.is_some_and(|erase| {
+            erase.work.is_some() || self.preparing && erase.brush == Brush::Tap
+        });
+        self.working = works.then(|| self.working.unwrap_or(self.now));
+        let pixel = 0.25;
+        for row in &mut self.rows {
+            row.step(seconds, pixel);
+        }
+        self.list.step(seconds, pixel);
+        if self.browsing {
+            self.haptics.extend(self.gallery.step(seconds, pixel));
+        }
+        if self.waits_for_long_press()
+            && let Some(finger) = self.fingers.first().copied()
+            && self.now - finger.time >= LONG_PRESS
+            && self.gallery.start_sweep(finger.at)
+        {
+            self.gesture = Gesture::Sweep;
+            self.haptics.push(Haptic::Hold);
+        }
+        self.thumb.step(seconds, 0.002);
+        self.tab.step(seconds, 0.001);
+        self.sheet.step(seconds, pixel);
+        self.slide.step(seconds, 1.0);
+        if self.landing.is_some() && !self.slide.moving() {
+            self.land();
+        }
+        if let Some((ruler, value, at)) = self.tapped
+            && self.now - at >= DOUBLE_TAP
+        {
+            self.tapped = None;
+            self.set_ruler_once(&ruler, value);
+        }
+    }
+
+    /// Whether a finger rests on a photo of the gallery.
+    fn waits_for_long_press(&self) -> bool {
+        let photo = |action| matches!(action, Action::Open(_) | Action::Pick(_));
+        self.browsing
+            && self.gallery.tab == Tab::Photos
+            && matches!(self.gesture, Gesture::Press { action: Some(action), .. } if photo(action))
+    }
+
+    /// Whether [Self::tick] has something left to do.
+    pub fn animating(&self) -> bool {
+        self.rows.iter().chain([&self.list]).any(Scroll::moving)
+            || [&self.thumb, &self.tab, &self.sheet, &self.slide]
+                .iter()
+                .any(|spring| spring.moving())
+            || self.tapped.is_some()
+            || self.working.is_some()
+            || self.browsing && self.gallery.animating()
+            || self.waits_for_long_press()
+    }
+}

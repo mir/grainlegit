@@ -19,7 +19,7 @@ else
 fi
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$default_sdk}}"
 tools="$sdk/build-tools/36.0.0"
-out="$repo/app/target/apk"
+out="$repo/target/apk"
 command="${1:-build}"
 ndk_version=29.0.14206865
 case "$command" in
@@ -72,7 +72,7 @@ if [[ "$command" != release ]]; then
 fi
 
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android35-clang"
-(cd "$repo/app" && cargo build --locked --release --lib --target aarch64-linux-android)
+(cd "$repo" && cargo build --locked --release --package grainlegit-app --lib --target aarch64-linux-android)
 
 # ONNX Runtime and Qualcomm's code for the NPU, straight from Maven Central.
 libraries="$repo/local/android-libraries"
@@ -109,7 +109,7 @@ if [[ -n "${GRAINLEGIT_SAM31_MODEL_DIR:-}" ]]; then
   mkdir -p "$sam"
   cp "$GRAINLEGIT_SAM31_MODEL_DIR"/{click-decoder.onnx,sm8850/encoder-sm8850.onnx,sm8850/encoder-sm8850_qnn.bin} "$sam/"
 fi
-cp "$repo/app/target/aarch64-linux-android/release/libgrainlegit_app.so" "$out/lib/arm64-v8a/"
+cp "$repo/target/aarch64-linux-android/release/libgrainlegit_app.so" "$out/lib/arm64-v8a/"
 "$tools/aapt2" compile --dir "$repo/app/res" -o "$out/resources.zip"
 sed "s/Grainlegit Test/$name/" "$repo/app/AndroidManifest.xml" > "$out/AndroidManifest.xml"
 "$tools/aapt2" link --manifest "$out/AndroidManifest.xml" --rename-manifest-package "$id" "$out/resources.zip" -I "$sdk/platforms/android-36/android.jar" -A "$out/assets" -0 onnx -0 bin -o "$out/unaligned.apk"

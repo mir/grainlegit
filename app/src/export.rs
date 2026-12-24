@@ -3,7 +3,8 @@
 use crate::geometry::{Geometry, Layout};
 use crate::photo::{Detail, DetailKey, Source, load_detail};
 use crate::removal::Baked;
-use grainlegit_renderer::{Edit, jpeg};
+use grainlegit_renderer::Edit;
+use grainlegit_renderer::jpeg::{self, CANCELLED, XMP};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -12,9 +13,6 @@ use std::sync::{Arc, Mutex};
 /// Bytes of finished rows to keep in memory.
 const STRIPE: u32 = 12_000_000;
 const TILE: [u32; 2] = [1024, 384];
-/// Marks XMP in a JPEG.
-const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-pub const CANCELLED: &str = "Export cancelled";
 
 /// Decodes a photo in large parts, because a JPEG decodes from its top for every small one.
 pub struct Buffered {

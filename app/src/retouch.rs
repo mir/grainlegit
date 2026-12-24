@@ -1,6 +1,6 @@
 //! Removed objects: how an edit stores them, and the files with their pixels.
 
-use grainlegit_renderer::embed::{Grain, Layer, Patch};
+use grainlegit_renderer::{Layer, Patch, PatchGrain};
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ pub struct Retouch {
     pub noise: Option<[f32; 4]>,
     /// Name of the file with the detail to add at full size.
     pub detail: Option<String>,
-    pub grain: Option<Grain>,
+    pub grain: Option<PatchGrain>,
     pub use_detail: bool,
     pub use_grain: bool,
 }
@@ -32,7 +32,7 @@ fn floats<const N: usize>(values: &[Value]) -> Option<[f32; N]> {
     values?.try_into().ok()
 }
 
-fn save_grain(grain: &Grain) -> Value {
+fn save_grain(grain: &PatchGrain) -> Value {
     let values = [grain.unit]
         .into_iter()
         .chain(grain.plain)
@@ -42,7 +42,7 @@ fn save_grain(grain: &Grain) -> Value {
     values.map(f64::from).collect()
 }
 
-fn restore_grain(saved: &Value) -> Option<Grain> {
+fn restore_grain(saved: &Value) -> Option<PatchGrain> {
     let values = saved.as_array()?;
     // Before 0.10 the grain had the same strength in every tone.
     let [tone_mean, tone_slope] = match values.len() {
@@ -51,7 +51,7 @@ fn restore_grain(saved: &Value) -> Option<Grain> {
         _ => return None,
     };
     let [unit] = floats(&values[..1])?;
-    Some(Grain {
+    Some(PatchGrain {
         unit,
         plain: floats(&values[1..13])?,
         detailed: floats(&values[13..25])?,
@@ -411,7 +411,7 @@ impl Sha256 {
 }
 
 #[cfg(target_os = "android")]
-use crate::media::png as codec;
+use crate::android::png as codec;
 
 /// Keeps pixels as they are, for tests.
 #[cfg(not(target_os = "android"))]
@@ -475,7 +475,7 @@ mod tests {
             model: "migan".into(),
             noise: None,
             detail: Some("b.png".into()),
-            grain: Some(Grain {
+            grain: Some(PatchGrain {
                 unit: 1.5,
                 plain: std::array::from_fn(|i| i as f32),
                 detailed: [0.25; 12],

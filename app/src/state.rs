@@ -4,6 +4,7 @@ use crate::edit::{Edit, NEUTRAL_CURVE, Tool};
 use crate::geometry::Geometry;
 use crate::retouch::Retouch;
 use crate::selection::Selection;
+use grainlegit_renderer::Sample;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const HISTORY: usize = 60;
@@ -27,13 +28,6 @@ pub enum Sheet {
     Save,
     /// The licence of OSOR.
     License,
-}
-
-/// Colour of a tapped area, and the gains that make it neutral.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sample {
-    pub color: [f32; 3],
-    pub gains: [f32; 3],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

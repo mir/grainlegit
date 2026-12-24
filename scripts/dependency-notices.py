@@ -18,12 +18,12 @@ ANDROID = [
 
 rust = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", "aarch64-linux-android"],
-    cwd=ROOT / "app", text=True,
+    cwd=ROOT, text=True,
 ))
 packages = {package["id"]: package for package in rust["packages"]}
 nodes = {node["id"]: node["deps"] for node in rust["resolve"]["nodes"]}
 seen = set()
-pending = [rust["resolve"]["root"]]
+pending = [next(package["id"] for package in rust["packages"] if package["name"] == "grainlegit-app")]
 while pending:
     node = pending.pop()
     if node in seen:

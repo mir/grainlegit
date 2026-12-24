@@ -1,28 +1,37 @@
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod edit;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod emulsion;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod gain;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod gpu;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod lens;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod preview;
+//! Develops photos on the GPU.
+//!
+//! [Film] holds a photo and renders it. It takes an image through the stages of `pipeline`, each of
+//! which has a module of its own and knows only `gpu`, not the others.
 
-#[cfg(any(target_os = "android", target_os = "macos"))]
-pub mod embed;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-pub use edit::{Adjust, Edit, Lens};
+mod detail;
+mod develop;
+mod edit;
+mod emulsion;
+mod film;
+mod gain;
+mod gpu;
+pub mod jpeg;
+mod lens;
+mod patch;
+mod pipeline;
+mod plate;
+mod present;
+mod settings;
+mod source;
+mod white_balance;
 
 #[cfg(target_os = "android")]
 mod clock;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod detail;
 #[cfg(all(test, target_os = "macos"))]
-mod gpu_test;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-pub mod jpeg;
-#[cfg(any(target_os = "android", target_os = "macos"))]
-mod source;
+mod pipeline_test;
+
+pub use detail::{Gap, refine};
+pub use edit::{Adjust, Edit, Lens};
+pub use emulsion::auto_grain_size;
+pub use film::{Developed, Export, Film, Tile};
+pub use gain::Gain;
+pub use gpu::interrupt;
+pub use patch::{Layer, Patch, PatchGrain, Pixels};
+pub use present::View;
+pub use settings::{FILM_MODEL, Settings, Stock, negative_stocks};
+pub use white_balance::{Sample, white_balance};

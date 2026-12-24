@@ -2,17 +2,28 @@
 
 This page covers building, testing and releasing Grainlegit. For what the app does, see the [README](../README.md).
 
-The [implementation plan](../PLAN.md) covers the renderer design, preview scheduling, tiled export and performance targets.
+The [original plan](../PLAN.md) records the goals and performance targets from when the app was in Kotlin.
 
 ## Repository layout
 
+One Cargo workspace with two crates:
+
 | Path | Purpose |
 | --- | --- |
-| `app/` | The editor: interface, gallery, erase models, export and Android packaging, with its own Cargo lockfile. |
-| `renderer/` | Rust renderer: `wgpu` pipelines, and WGSL shaders, with its own Cargo lockfile and toolchain. |
-| `scripts/` | Setup, build, install and release, and tools for models and measurements. |
-| `src/` | Portable Rust settings, defaults, and stock selection |
+| `app/` | The editor: interface, gallery, erase, export and Android packaging. |
+| `renderer/` | Develops photos on the GPU: film settings, `wgpu` pipelines and WGSL shaders. Knows nothing of the app. |
 | `profiles/` | Emulsion parameters read by the renderer, with [calibration sources and method](../profiles/grain-calibration.md) |
+| `scripts/` | Setup, build, install and release, and tools for models and measurements. |
+
+### How a frame is made
+
+1. `app/src/android/mod.rs` has the main thread. It passes touches to `Ui` (`app/src/ui/`), which changes its `State` and lays out a `Scene`. A scene is plain data.
+2. `app/src/android/gpu.rs` has the GPU thread. It takes the latest scene and has `Engine` (`app/src/engine.rs`) develop the photo, if the edit or view changed, and paint the controls.
+3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (removals and geometry), `develop`, `lens`, `plate` (the grain), and the scan.
+
+While a slider moves, `Pipeline::encode_live` develops the last exact grain again. A new scene interrupts an exact render, so touches never wait for one.
+
+`app/src/android/app.rs` opens and saves photos, and gives slow work to other threads. They answer with `News`. Only `app/src/android/` needs a phone. Everything else also runs in the tests on macOS.
 
 ## Build and run on Android
 
@@ -22,7 +33,7 @@ Install a JDK (17 or 21) for the SDK's tools, `rustup`, and Android SDK Command-
 
 ```sh
 scripts/android setup                 # API 36 SDK, pinned NDK, build tools, adb, and Rust Android target
-scripts/android build                 # app/target/apk/grainlegit-test.apk
+scripts/android build                 # target/apk/grainlegit-test.apk
 scripts/android run                   # build, install and launch "Grainlegit Test", beside the released app
 scripts/android release OUTPUT_APK    # dev.grainlegit.editor, signed with the release key
 scripts/android devices               # check that adb sees the phone
@@ -51,24 +62,22 @@ On SM8850, open **Erase → Download OSOR** to install the Phase II removal mode
 
 For the model release assets, run `scripts/package-osor-sm8850 COMPILED_MODEL_DIR OUTPUT_DIR`. It checks the pinned context hashes before creating three packs with the [model license](../app/assets/licenses/OSOR-SDXL-Model.txt) and [provenance notice](../app/assets/licenses/OSOR-SDXL-NOTICE.txt).
 
-Use `scripts/android logs` for the adapter, frame intervals and how long models take. The film times end at GPU completion. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `(cd renderer && cargo test --locked)`.
+Use `scripts/android logs` for the adapter, frame intervals and how long models take. The film times end at GPU completion. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `cargo test --locked --package grainlegit-renderer`.
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
 
 ### Film model versions
 
-`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `src/controls.rs`, which is version 2 and reads `profiles/emulsions.json`. Version 1 must keep rendering the same bytes, so saved edits don't change and Erase can still match the grain in old exports. A change that alters the look of version 2 after a release needs a new version.
+`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 2 and reads `profiles/emulsions.json`. Version 1 must keep rendering the same bytes, so saved edits don't change and Erase can still match the grain in old exports. A change that alters the look of version 2 after a release needs a new version.
 
 `scripts/fit-film-model.py` writes the negatives of version 2 from the datasheets. See the [calibration notes](../profiles/grain-calibration.md).
 
-To render photos with chosen edits on macOS, set `GRAINLEGIT_JOBS` to a JSON file and run `(cd renderer && cargo test --locked write_render_jobs)`. The comment on that test in `renderer/src/gpu_test.rs` describes the format.
+To render photos with chosen edits on macOS, set `GRAINLEGIT_JOBS` to a JSON file and run `cargo test --locked --package grainlegit-renderer write_render_jobs`. The comment on that test in `renderer/src/pipeline_test.rs` describes the format.
 
 ## Test on macOS
 
 ```sh
 cargo test --locked
-(cd renderer && cargo test --locked)
-(cd app && cargo test --locked)
 ```
 
 The app tests drive the whole editor without a phone. Set `GRAINLEGIT_SCREENS` to a folder to get their screenshots.

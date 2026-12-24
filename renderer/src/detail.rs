@@ -1,5 +1,7 @@
-// Erase refinement at 512 model pixels and up to six times that resolution for texture.
-// PatchMatch keeps its serial propagation order so a fixed seed reproduces the same matches.
+//! Erase refinement at 512 model pixels and up to six times that resolution for texture.
+//! PatchMatch keeps its serial propagation order so a fixed seed reproduces the same matches.
+
+use crate::patch::PatchGrain;
 use std::array::from_fn;
 use std::sync::OnceLock;
 
@@ -10,25 +12,39 @@ const SEARCH_ROUNDS: usize = 6;
 const BANDS: usize = 4;
 const SIGMAS: [f32; BANDS + 1] = [0.0, 0.7, 1.4, 2.8, 5.6];
 const LUMA: [f32; 3] = [0.299, 0.587, 0.114];
-const GRAIN_FLOATS: usize = 1 + 2 * 3 * BANDS + 6 + 2;
 
 type Planes = [Vec<f32>; 3];
 
-pub struct Refinement {
-    pub detail: Option<Vec<i32>>,
-    pub grain: Option<[f32; GRAIN_FLOATS]>,
+/// A square around a removed object, its fill, and what to measure for [refine].
+pub struct Gap<'a> {
+    /// RGB of the surroundings, 512 `n` pixels wide and high.
+    pub context: &'a [u8],
+    pub n: usize,
+    /// RGB of the fill, 512 pixels wide and high like the two below.
+    pub fill: &'a [u8],
+    pub hole: &'a [bool],
+    pub alpha: &'a [f32],
+    /// The first and last column and row where `alpha` is not zero: left, top, right, bottom.
+    pub bounds: [usize; 4],
+    /// Photo pixels per pixel of `context`.
+    pub unit: f32,
+    pub seed: i32,
 }
 
-pub fn refine(
-    context: &[i32],
-    fill: &[i32],
-    hole: &[u8],
-    alpha: &[f32],
-    bounds: [usize; 4],
-    n: usize,
-    unit: f32,
-    seed: i32,
-) -> Result<Refinement, String> {
+/// Finds detail in the surroundings that suits a fill, as RGBA pixels of [Patch::detail], and the
+/// grain that it lacks.
+///
+/// [Patch::detail]: crate::Patch::detail
+pub fn refine(gap: &Gap) -> Result<(Option<Vec<u8>>, Option<PatchGrain>), String> {
+    let Gap {
+        fill,
+        hole,
+        alpha,
+        bounds,
+        n,
+        unit,
+        ..
+    } = *gap;
     let [left, top, right, bottom] = bounds;
     if !(1..=6).contains(&n)
         || left > right
@@ -37,42 +53,43 @@ pub fn refine(
         || bottom >= MODEL
         || !unit.is_finite()
         || unit <= 0.0
-        || context.len() != (MODEL * n).pow(2)
-        || fill.len() != MODEL * MODEL
-        || hole.len() != fill.len()
-        || alpha.len() != fill.len()
+        || gap.context.len() != (MODEL * n).pow(2) * 3
+        || fill.len() != MODEL * MODEL * 3
+        || hole.len() != MODEL * MODEL
+        || alpha.len() != hole.len()
     {
         return Err("Invalid retouch refinement inputs".into());
     }
-    let grain = Context { pixels: context, n };
-    let blocked = summed_area(|i| hole[i] != 0 || alpha[i] > 0.0);
+    let context = Context {
+        rgb: gap.context,
+        n,
+    };
+    let blocked = summed_area(|i| hole[i] || alpha[i] > 0.0);
     let detail = (n > 1)
-        .then(|| transfer_detail(&grain, fill, hole, &blocked, bounds, seed))
+        .then(|| transfer_detail(&context, fill, hole, &blocked, bounds, gap.seed))
         .flatten();
-    let fitted = measure_grain(
-        &grain,
+    let corner = [left, top];
+    let grain = measure_grain(
+        &context,
         fill,
         hole,
         &blocked,
         detail.as_ref(),
-        [left, top],
+        corner,
         unit,
     );
-    Ok(Refinement {
-        detail: detail.map(|detail| {
-            (0..detail.width * detail.height)
-                .map(|i| {
-                    let rgb = from_fn(|c| (detail.residual[c][i] + 128.5).clamp(0.0, 255.0) as u8);
-                    pack(rgb)
-                })
-                .collect()
-        }),
-        grain: fitted,
-    })
+    let detail = detail.map(|detail| {
+        let pixel = |i: usize| {
+            let [r, g, b] = from_fn(|c| (detail.residual[c][i] + 128.5).clamp(0.0, 255.0) as u8);
+            [r, g, b, 255]
+        };
+        (0..detail.width * detail.height).flat_map(pixel).collect()
+    });
+    Ok((detail, grain))
 }
 
 struct Context<'a> {
-    pixels: &'a [i32],
+    rgb: &'a [u8],
     n: usize,
 }
 
@@ -88,9 +105,9 @@ impl Context<'_> {
             for x in 0..MODEL {
                 let mut sums = [0; 3];
                 for row in y * n..(y + 1) * n {
-                    let start = row * self.side() + x * n;
-                    for &pixel in &self.pixels[start..start + n] {
-                        for (sum, value) in sums.iter_mut().zip(unpack(pixel)) {
+                    let start = (row * self.side() + x * n) * 3;
+                    for pixel in self.rgb[start..start + n * 3].chunks_exact(3) {
+                        for (sum, &value) in sums.iter_mut().zip(pixel) {
                             *sum += u32::from(value);
                         }
                     }
@@ -185,8 +202,8 @@ impl Search<'_> {
 
 fn transfer_detail(
     context: &Context<'_>,
-    fill: &[i32],
-    hole: &[u8],
+    fill: &[u8],
+    hole: &[bool],
     blocked: &[i32],
     bounds: [usize; 4],
     seed: i32,
@@ -195,18 +212,16 @@ fn transfer_detail(
     let low = context.average();
     // Compare 4 × 4 features of two-by-two means for each eight-pixel patch.
     let cells = from_fn(|c| {
-        let composite: Vec<_> = fill
-            .iter()
-            .enumerate()
-            .map(|(i, &pixel)| {
-                if hole[i] == 0 {
-                    low[c][i]
+        let composite: Vec<_> = (0..MODEL * MODEL)
+            .map(|i| {
+                if hole[i] {
+                    channel(fill, i, c)
                 } else {
-                    channel(pixel, c)
+                    low[c][i]
                 }
             })
             .collect();
-        (0..fill.len())
+        (0..MODEL * MODEL)
             .map(|i| {
                 let j = (i / MODEL).min(MODEL - 2) * MODEL + (i % MODEL).min(MODEL - 2);
                 (composite[j] + composite[j + 1] + composite[j + MODEL] + composite[j + MODEL + 1])
@@ -305,7 +320,7 @@ fn transfer_detail(
                     continue;
                 }
                 let index = y * width + x;
-                let value = context.pixels[(sy + j) * context.side() + sx + k];
+                let from = (sy + j) * context.side() + sx + k;
                 let weight = hann[j] * hann[k];
                 for (c, sum) in sums.iter_mut().enumerate() {
                     let base = interpolate(
@@ -314,7 +329,7 @@ fn transfer_detail(
                         model_coord(sy + j, n),
                         |i| low[c][i],
                     );
-                    let detail = channel(value, c) - base;
+                    let detail = channel(context.rgb, from, c) - base;
                     sum[index] += weight * detail;
                     squares[index] += weight * detail * detail;
                 }
@@ -375,17 +390,8 @@ fn model_coord(value: usize, n: usize) -> f32 {
     (value as f32 + 0.5) / n as f32 - 0.5
 }
 
-fn pack([r, g, b]: [u8; 3]) -> i32 {
-    i32::from_be_bytes([255, r, g, b])
-}
-
-fn unpack(pixel: i32) -> [u8; 3] {
-    let [_, r, g, b] = pixel.to_be_bytes();
-    [r, g, b]
-}
-
-fn channel(pixel: i32, channel: usize) -> f32 {
-    f32::from(unpack(pixel)[channel])
+fn channel(rgb: &[u8], pixel: usize, channel: usize) -> f32 {
+    f32::from(rgb[pixel * 3 + channel])
 }
 
 fn interpolate([w, h]: [usize; 2], x: f32, y: f32, get: impl Fn(usize) -> f32) -> f32 {
@@ -485,21 +491,21 @@ impl JavaRandom {
 
 fn measure_grain(
     context: &Context<'_>,
-    fill: &[i32],
-    hole: &[u8],
+    fill: &[u8],
+    hole: &[bool],
     blocked: &[i32],
     detail: Option<&Detail>,
     [left, top]: [usize; 2],
     unit: f32,
-) -> Option<[f32; GRAIN_FLOATS]> {
+) -> Option<PatchGrain> {
     let n = context.n;
-    let inside = summed_area(|i| hole[i] != 0);
+    let inside = summed_area(|i| hole[i]);
     let cells = (128 / n).clamp(4, 32);
     let tile = cells * n;
     let mut center = [0.0; 2];
     let mut count = 0;
     for (i, &masked) in hole.iter().enumerate() {
-        if masked == 0 {
+        if !masked {
             continue;
         }
         center[0] += (i % MODEL) as f64;
@@ -542,7 +548,7 @@ fn measure_grain(
             (0..tile * tile)
                 .map(|i| {
                     let position = (y * n + i / tile) * context.side() + x * n + i % tile;
-                    channel(context.pixels[position], c)
+                    channel(context.rgb, position, c)
                 })
                 .collect()
         })
@@ -557,7 +563,7 @@ fn measure_grain(
                             [MODEL, MODEL],
                             model_coord(px, n),
                             model_coord(py, n),
-                            |i| channel(fill[i], c),
+                            |i| channel(fill, i, c),
                         );
                         let extra = detail.filter(|_| with_detail).map_or(0.0, |d| {
                             d.color(px.wrapping_sub(left * n), py.wrapping_sub(top * n), c)
@@ -592,13 +598,15 @@ fn measure_grain(
         amplitudes
     };
 
-    let mut result = [0.0; GRAIN_FLOATS];
-    result[0] = unit;
-    result[1..13].copy_from_slice(&top_up(plain.std, false));
-    result[13..25].copy_from_slice(&top_up(detailed.std, detail.is_some()));
-    result[25..31].copy_from_slice(&target.mix);
-    result[31..].copy_from_slice(&target.tone);
-    Some(result)
+    let [tone_mean, tone_slope] = target.tone;
+    Some(PatchGrain {
+        unit,
+        plain: top_up(plain.std, false),
+        detailed: top_up(detailed.std, detail.is_some()),
+        mix: target.mix,
+        tone_mean,
+        tone_slope,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -832,11 +840,7 @@ impl Calibration {
                     .map(|(&v, x)| f64::from(v * x))
                     .sum::<f64>() as f32;
                 let r = actual - deficit[b];
-                if r > 0.0 {
-                    OVERSHOOT * r
-                } else {
-                    r
-                }
+                if r > 0.0 { OVERSHOOT * r } else { r }
             });
             for (k, value) in x.iter_mut().enumerate() {
                 let gradient = (0..BANDS).map(|b| a[b][k] * residual[b]).sum::<f32>();
@@ -909,7 +913,7 @@ fn calibration() -> &'static Calibration {
     })
 }
 
-pub(crate) fn normalization() -> [f32; BANDS] {
+pub fn normalization() -> [f32; BANDS] {
     calibration().normalization
 }
 
@@ -931,34 +935,42 @@ mod tests {
 
     #[test]
     fn texture_refinement_transfers_detail_and_fits_grain() {
-        let fill = vec![pack([144; 3]); MODEL * MODEL];
+        let fill = vec![144; MODEL * MODEL * 3];
         let n = 2;
         let side = MODEL * n;
-        let pixels: Vec<_> = (0..side * side)
-            .map(|i| {
+        let context: Vec<_> = (0..side * side)
+            .flat_map(|i| {
                 let n = (gaussian((i % side) as i32, (i / side) as i32, 24) * 6.0).round() as i32;
-                pack([(144 + n) as u8; 3])
+                [(144 + n) as u8; 3]
             })
             .collect();
         let bounds = [210, 226, 272, 281];
-        let hole: Vec<_> = (0..fill.len())
+        let hole: Vec<_> = (0..MODEL * MODEL)
             .map(|i| {
-                u8::from(
-                    (bounds[0]..=bounds[2]).contains(&(i % MODEL))
-                        && (bounds[1]..=bounds[3]).contains(&(i / MODEL)),
-                )
+                (bounds[0]..=bounds[2]).contains(&(i % MODEL))
+                    && (bounds[1]..=bounds[3]).contains(&(i / MODEL))
             })
             .collect();
-        let alpha: Vec<_> = hole.iter().map(|&v| f32::from(v)).collect();
-        let refined = refine(&pixels, &fill, &hole, &alpha, bounds, n, 1.0, -178263560).unwrap();
-        let detail = refined.detail.unwrap();
-        assert_eq!(detail.len(), 63 * 56 * n * n);
-        assert!(detail.iter().any(|&pixel| unpack(pixel)[0] < 120));
-        assert!(detail.iter().any(|&pixel| unpack(pixel)[0] > 136));
-        let grain = refined.grain.unwrap();
-        assert_eq!(grain[0], 1.0);
-        assert!(grain[1..13].iter().any(|&amplitude| amplitude > 1.0));
-        assert!(grain[1..13].iter().sum::<f32>() > grain[13..25].iter().sum::<f32>());
+        let alpha: Vec<_> = hole.iter().map(|&v| f32::from(u8::from(v))).collect();
+        let (detail, grain) = refine(&Gap {
+            context: &context,
+            n,
+            fill: &fill,
+            hole: &hole,
+            alpha: &alpha,
+            bounds,
+            unit: 1.0,
+            seed: -178263560,
+        })
+        .unwrap();
+        let detail = detail.unwrap();
+        assert_eq!(detail.len(), 63 * 56 * n * n * 4);
+        assert!(detail.iter().step_by(4).any(|&red| red < 120));
+        assert!(detail.iter().step_by(4).any(|&red| red > 136));
+        let grain = grain.unwrap();
+        assert_eq!(grain.unit, 1.0);
+        assert!(grain.plain.iter().any(|&amplitude| amplitude > 1.0));
+        assert!(grain.plain.iter().sum::<f32>() > grain.detailed.iter().sum::<f32>());
         assert!(normalization().iter().skip(1).all(|&v| v > 2.0 && v < 4.0));
     }
 }

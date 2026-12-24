@@ -1,12 +1,14 @@
+//! Shows a photo in a view.
+
 use crate::edit::{Adjust, Edit};
-use crate::gpu::{entry, texture_binding, Gpu, Image};
+use crate::gpu::{Gpu, entry, sample, uniform};
 use crate::lens::LensLight;
+use crate::pipeline::{Image, Pipeline};
 use bytemuck::{Pod, Zeroable};
-use std::num::NonZeroU64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct View {
+struct ViewUniform {
     viewport_center: [f32; 2],
     image_center: [f32; 2],
     full_size: [f32; 2],
@@ -17,15 +19,18 @@ struct View {
     preview_to_source: [[f32; 4]; 3],
 }
 
-pub struct Frame {
-    pub edit: Edit,
-    pub compare: bool,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// Size of the render target.
+    pub viewport: [u32; 2],
+    /// Source pixel in the middle of the target.
     pub center: [f32; 2],
+    /// Target pixels per source pixel.
     pub scale: f32,
-    pub use_detail: bool,
-    pub preview_to_source: Option<[f32; 9]>,
-    /// Reuse the grain of the last exact render when the edit allows it.
-    pub live: bool,
+    /// Show the photo without the edit.
+    pub compare: bool,
+    /// By rows, from pixels of `center`'s frame to those of the photo, while cropping.
+    pub warp: Option<[f32; 9]>,
 }
 
 /// A frame's film processing, ready to draw to the screen.
@@ -45,15 +50,15 @@ pub struct Photo {
 }
 
 impl Photo {
-    fn covers_viewport(&self, image: &Image, viewport: [u32; 2], frame: &Frame) -> bool {
+    fn covers_viewport(&self, image: &Image, edit: &Edit, view: &View) -> bool {
         let extent = [image.extent.width, image.extent.height];
-        let Ok(pad) = frame.edit.padding(self.size) else {
+        let Ok(pad) = edit.padding(self.size) else {
             return false;
         };
         (0..2).all(|axis| {
-            let half = viewport[axis] as f32 / (2.0 * frame.scale);
-            let left = (frame.center[axis] - half).floor().max(0.0);
-            let right = (frame.center[axis] + half)
+            let half = view.viewport[axis] as f32 / (2.0 * view.scale);
+            let left = (view.center[axis] - half).floor().max(0.0);
+            let right = (view.center[axis] + half)
                 .ceil()
                 .min(self.size[axis] as f32);
             let origin = image.origin[axis];
@@ -72,7 +77,6 @@ impl Photo {
 pub struct Presenter {
     labels: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     srgb: bool,
 }
@@ -89,15 +93,8 @@ impl Presenter {
         let labels = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("photo presentation"),
             entries: &[
-                binding(
-                    0,
-                    wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(size_of::<View>() as u64),
-                    },
-                ),
-                binding(1, texture_binding()),
+                binding(0, uniform(size_of::<ViewUniform>(), false)),
+                binding(1, sample(true)),
                 binding(
                     2,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -131,71 +128,52 @@ impl Presenter {
             multiview_mask: None,
             cache: None,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("photo filtering"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("preview viewport"),
-            size: size_of::<View>() as u64,
+            size: size_of::<ViewUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Self {
             labels,
             pipeline,
-            sampler,
-            uniform,
+            uniform: buffer,
             srgb: format.has_srgb_suffix(),
         }
-    }
-
-    #[cfg(test)]
-    pub fn encode(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        viewport: [u32; 2],
-        photo: Option<&mut Photo>,
-        frame: &Frame,
-    ) -> Result<(), String> {
-        let bindings = self.prepare(gpu, encoder, viewport, photo, frame)?;
-        self.draw(encoder, target, bindings.bindings.as_ref());
-        Ok(())
     }
 
     /// Records the film processing for a frame. Its output is drawn to the screen with [Self::draw].
     pub fn prepare(
         &self,
-        gpu: &Gpu,
+        pipeline: &Pipeline,
         encoder: &mut wgpu::CommandEncoder,
-        viewport: [u32; 2],
         photo: Option<&mut Photo>,
-        frame: &Frame,
+        edit: &Edit,
+        view: &View,
+        live: bool,
     ) -> Result<Prepared, String> {
-        let mut live = false;
+        let gpu = &pipeline.gpu;
+        let mut approximate = false;
         let bindings = if let Some(photo) = photo {
-            let original = frame.compare;
-            let needs_light = !original && frame.edit.needs_light();
-            let light_key = (frame.edit.adjust, frame.edit.film.film_model);
+            let original = view.compare;
+            let needs_light = !original && edit.needs_light();
+            let light_key = (edit.adjust, edit.film.film_model);
             if needs_light
                 && !photo
                     .lens_light
                     .as_ref()
                     .is_some_and(|(key, _)| *key == light_key)
             {
-                let light = gpu.prepare_lens_light(encoder, &photo.fit, &light_key.0, light_key.1);
+                let light =
+                    pipeline.prepare_lens_light(encoder, &photo.fit, &light_key.0, light_key.1);
                 photo.lens_light = Some((light_key, light));
             }
-            let detail = frame.use_detail
-                && frame.preview_to_source.is_none()
+            let detail = view.scale == 1.0
+                && view.warp.is_none()
                 && photo
                     .detail
                     .as_ref()
-                    .is_some_and(|image| photo.covers_viewport(image, viewport, frame));
+                    .is_some_and(|image| photo.covers_viewport(image, edit, view));
             let (image, span, frame_size) = if detail {
                 let image = photo.detail.as_mut().unwrap();
                 let span = [image.extent.width, image.extent.height];
@@ -206,34 +184,27 @@ impl Presenter {
             };
             if !original {
                 let light = photo.lens_light.as_ref().map(|(_, light)| light);
-                live = frame.live
-                    && gpu.encode_live(
-                        encoder,
-                        image,
-                        &frame.edit,
-                        frame_size,
-                        photo.seed,
-                        light,
-                    )?;
-                if !live {
-                    gpu.encode(encoder, image, &frame.edit, frame_size, photo.seed, light)?;
+                approximate = live
+                    && pipeline.encode_live(encoder, image, edit, frame_size, photo.seed, light)?;
+                if !approximate {
+                    pipeline.encode(encoder, image, edit, frame_size, photo.seed, light)?;
                 }
             }
-            let [a, b, c, d, e, f, g, h, i] = frame
-                .preview_to_source
+            let [a, b, c, d, e, f, g, h, i] = view
+                .warp
                 .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
-            let view = View {
-                viewport_center: viewport.map(|v| v as f32 * 0.5),
-                image_center: frame.center,
+            let uniform = ViewUniform {
+                viewport_center: view.viewport.map(|v| v as f32 * 0.5),
+                image_center: view.center,
                 full_size: photo.size.map(|v| v as f32),
                 texture_origin: image.origin.map(|v| v as f32),
                 texture_span: span.map(|v| v as f32),
-                scale: frame.scale,
+                scale: view.scale,
                 srgb_surface: u32::from(self.srgb),
                 preview_to_source: [[a, b, c, 0.0], [d, e, f, 0.0], [g, h, i, 0.0]],
             };
             gpu.queue
-                .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&view));
+                .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
             let texture = if original {
                 &image.source_view
             } else {
@@ -245,13 +216,16 @@ impl Presenter {
                 entries: &[
                     entry(0, self.uniform.as_entire_binding()),
                     entry(1, wgpu::BindingResource::TextureView(texture)),
-                    entry(2, wgpu::BindingResource::Sampler(&self.sampler)),
+                    entry(2, wgpu::BindingResource::Sampler(&gpu.smooth)),
                 ],
             }))
         } else {
             None
         };
-        Ok(Prepared { bindings, live })
+        Ok(Prepared {
+            bindings,
+            live: approximate,
+        })
     }
 
     /// Draws a prepared frame, or the background alone, to the screen.

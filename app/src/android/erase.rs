@@ -1,8 +1,8 @@
 //! Runs the erase models on threads of their own, so that neither touches nor frames wait.
 
+use super::media::Android;
+use super::models::{self, FINDER_FILES, FINDER_SIDE, Finder, Precise, Quick, STOPPED};
 use crate::geometry::{Geometry, Layout};
-use crate::media::Android;
-use crate::models::{self, FINDER_FILES, FINDER_SIDE, Finder, Precise, Quick, STOPPED};
 use crate::photo::Source;
 use crate::removal::{Read, Remover, overview};
 use crate::retouch::{Retouch, Store};
@@ -149,7 +149,7 @@ impl Models {
 }
 
 fn log(what: &str, start: Instant) {
-    crate::android::log(&format!("{what} in {} ms", start.elapsed().as_millis()));
+    super::log(&format!("{what} in {} ms", start.elapsed().as_millis()));
 }
 
 impl Eraser {
@@ -212,13 +212,13 @@ impl Eraser {
             let models = models.clone();
             let _ = self.finding.send(Box::new(move || {
                 if let Err(error) = models.with_finder(|_| Ok(())) {
-                    crate::android::log(&error);
+                    super::log(&error);
                 }
             }));
         }
         let _ = self.filling.send(Box::new(move || {
             if let Err(error) = models.with_quick(|_| Ok(())) {
-                crate::android::log(&error);
+                super::log(&error);
             }
         }));
     }
@@ -270,7 +270,7 @@ impl Eraser {
                 let stopped = || over.load(Ordering::Relaxed);
                 match models.with_precise(|precise| precise.preload(&stopped)) {
                     Ok(()) => log("OSOR opened", start),
-                    Err(error) => crate::android::log(&format!("OSOR: {error}")),
+                    Err(error) => super::log(&format!("OSOR: {error}")),
                 }
             }));
         }
@@ -340,7 +340,7 @@ impl Eraser {
             let (prepared, retouch) = match result {
                 Ok(result) => result,
                 Err(error) => {
-                    crate::android::log(&error);
+                    super::log(&error);
                     let error = "Could not remove the selection".into();
                     return tell(Answer::Filled(session, Err(error), false));
                 }
