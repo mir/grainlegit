@@ -58,7 +58,7 @@ internal fun FilmStockSheet(
             val source = loadSource()
             // Render the options on screen first. Each stock uses the slider's maximum.
             for (stock in filmStocks.drop(firstVisible) + filmStocks.take(firstVisible)) {
-                previews[stock.id] = 
+                previews[stock.id] =
                     renderer.fitPreview(source, seed, edit.withStock(stock.id).atFullStrength()).asImageBitmap()
             }
         } catch (cancelled: CancellationException) {
