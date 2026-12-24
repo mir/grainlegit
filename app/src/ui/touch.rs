@@ -544,7 +544,8 @@ impl Ui {
 
     /// Advances the animations.
     pub fn tick(&mut self, time: f64) {
-        let seconds = ((time - self.now) as f32).clamp(0.0, 0.05);
+        let last = self.ticked.unwrap_or(self.now);
+        let seconds = ((time - last) as f32).clamp(0.0, 0.05);
         self.now = self.now.max(time);
         let erase = self.state.erase.as_ref();
         let works = erase.is_some_and(|erase| {
@@ -556,7 +557,7 @@ impl Ui {
             row.step(seconds, pixel);
         }
         self.list.step(seconds, pixel);
-        if self.browsing {
+        if self.browsing() {
             self.haptics.extend(self.gallery.step(seconds, pixel));
         }
         if self.waits_for_long_press()
@@ -580,12 +581,18 @@ impl Ui {
             self.tapped = None;
             self.set_ruler_once(&ruler, value);
         }
+        self.ticked = self.animating().then_some(time);
+    }
+
+    /// Whether a finger is on the screen.
+    pub fn touched(&self) -> bool {
+        !self.fingers.is_empty()
     }
 
     /// Whether a finger rests on a photo of the gallery.
     fn waits_for_long_press(&self) -> bool {
         let photo = |action| matches!(action, Action::Open(_) | Action::Pick(_));
-        self.browsing
+        self.browsing()
             && self.gallery.tab == Tab::Photos
             && matches!(self.gesture, Gesture::Press { action: Some(action), .. } if photo(action))
     }
@@ -598,7 +605,32 @@ impl Ui {
                 .any(|spring| spring.moving())
             || self.tapped.is_some()
             || self.working.is_some()
-            || self.browsing && self.gallery.animating()
+            || self.browsing() && self.gallery.animating()
             || self.waits_for_long_press()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moving_finger_does_not_slow_animations() {
+        let grown = |touches: bool| {
+            let mut ui = Ui::default();
+            ui.tick(1.0);
+            ui.thumb.target = 1.0;
+            ui.tick(1.0);
+            for frame in 1..=4 {
+                let time = 1.0 + f64::from(frame) * 0.008;
+                if touches {
+                    ui.touch(Touch::Move, 1, [0.0; 2], time - 0.001);
+                }
+                ui.tick(time);
+            }
+            ui.thumb.value
+        };
+        assert!(grown(false) > 0.1);
+        assert_eq!(grown(true), grown(false));
     }
 }

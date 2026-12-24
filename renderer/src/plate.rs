@@ -83,11 +83,7 @@ impl PlateKey {
                 layer_size: film.layer_size,
                 negative_width: film.negative_width,
                 // The current model's tables are indexed by density.
-                exposure: if film.film_model < 2 {
-                    film.exposure
-                } else {
-                    0.0
-                },
+                exposure: if film.legacy() { film.exposure } else { 0.0 },
                 development: film.development,
                 negative_stock,
                 stock_strength: if negative_stock == 0 {
@@ -136,11 +132,11 @@ impl PlatePipeline {
             (3, storage(false)),
             (4, storage(true)),
         ];
-        let form_rows = Kernel::new(device, &shader, "form_rows", &plate);
-        let scan = Kernel::new(device, &shader, "scan", &plate);
+        let form_rows = Kernel::new(gpu, &shader, "form_rows", &plate);
+        let scan = Kernel::new(gpu, &shader, "scan", &plate);
         let pair = [&plate[..], &[(5, storage(true)), (6, write(LIGHT))]].concat();
-        let form_pair_rows = Kernel::new(device, &shader, "form_pair_rows", &pair);
-        let scan_pair = Kernel::new(device, &shader, "scan_pair", &pair);
+        let form_pair_rows = Kernel::new(gpu, &shader, "form_pair_rows", &pair);
+        let scan_pair = Kernel::new(gpu, &shader, "scan_pair", &pair);
         let scratch = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grain band scratch"),
             size: SCRATCH_BYTES,

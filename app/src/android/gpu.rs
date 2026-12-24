@@ -1,7 +1,8 @@
 //! The GPU thread: draws scenes, and renders for exports and models in between.
 
 use super::app::News;
-use super::{Job, log};
+use super::frames::now;
+use super::{Job, log, property};
 use crate::engine::{Engine, Grain};
 use crate::geometry::Geometry;
 use crate::photo::{self, Detail, DetailKey, Photo, Source};
@@ -11,7 +12,8 @@ use crate::scene::Scene;
 use android_activity::ndk::native_window::NativeWindow;
 use grainlegit_renderer::{Edit, Export, interrupt};
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,7 +26,8 @@ pub enum Message {
     /// The window goes away once this is answered.
     NoWindow(Sender<()>),
     Photo(Photo),
-    Scene(Scene),
+    /// With the time of the last touch that led to it.
+    Scene(Scene, f64),
     Detail(DetailKey, Result<Detail, String>),
     /// A layer of the gallery and its picture.
     Picture(u32, Vec<u8>),
@@ -92,10 +95,13 @@ pub struct Renderer {
     /// The detail that last failed to load.
     unavailable: Option<DetailKey>,
     store: Arc<Store>,
+    /// The file for compiled shaders.
+    compiled: PathBuf,
     screen: Option<Screen>,
     gpu: Option<Gpu>,
     photo: Option<Photo>,
     scene: Option<Scene>,
+    touched: f64,
     timing: Timing,
 }
 
@@ -105,6 +111,7 @@ impl Renderer {
         sender: Sender<Message>,
         tell: Arc<dyn Fn(News) + Send + Sync>,
         store: Arc<Store>,
+        compiled: PathBuf,
     ) -> Self {
         Self {
             tell,
@@ -117,10 +124,12 @@ impl Renderer {
             requested: None,
             unavailable: None,
             store,
+            compiled,
             screen: None,
             gpu: None,
             photo: None,
             scene: None,
+            touched: 0.0,
             timing: Timing::default(),
         }
     }
@@ -271,7 +280,10 @@ impl Renderer {
                 self.photo = Some(photo);
                 self.upload();
             }
-            Message::Scene(scene) => self.scene = Some(scene),
+            Message::Scene(scene, touched) => {
+                self.scene = Some(scene);
+                self.touched = touched;
+            }
             Message::Detail(key, detail) => {
                 let Some(Gpu { engine, .. }) = &mut self.gpu else {
                     return;
@@ -369,7 +381,13 @@ impl Renderer {
             config.format = format;
         }
         if self.gpu.is_none() {
-            let engine = Engine::new(&adapter, config.format, self.store.clone())?;
+            let engine = Engine::new(
+                &adapter,
+                config.format,
+                self.store.clone(),
+                Some(&self.compiled),
+            )?;
+            engine.measure(property(c"debug.grainlegit.stages").as_deref() == Some("1"));
             log(&format!(
                 "{}: {:?} {}x{}, clock control {}, ready in {} ms",
                 adapter.get_info().name,
@@ -431,7 +449,11 @@ impl Renderer {
             engine.paint(scene, &texture.texture.create_view(&Default::default()));
             engine.queue().present(texture);
         }
-        self.timing.add(grain, scene.page.is_some(), film);
+        self.timing
+            .add(grain, scene.page.is_some(), film, engine.stages());
+        if grain == Grain::Live {
+            self.timing.touch.push((now() - self.touched) * 1000.0);
+        }
         Ok(Some(grain))
     }
 }
@@ -442,10 +464,14 @@ struct Timing {
     last: Option<Instant>,
     film: Vec<f64>,
     interval: Vec<f64>,
+    /// From the last touch until its frame is on its way to the display.
+    touch: Vec<f64>,
+    /// How long the GPU worked on each stage of the frames, if that is measured.
+    stages: BTreeMap<&'static str, Vec<f64>>,
 }
 
 impl Timing {
-    fn add(&mut self, grain: Grain, page: bool, film: Duration) {
+    fn add(&mut self, grain: Grain, page: bool, film: Duration, stages: &[(&'static str, f64)]) {
         const STILL: Duration = Duration::from_millis(100);
         let now = Instant::now();
         if self.last.is_some_and(|last| now - last > STILL) {
@@ -457,10 +483,17 @@ impl Timing {
                 self.interval.push((now - last).as_secs_f64() * 1000.0);
             }
             self.film.push(film);
+            for (stage, time) in stages {
+                self.stages.entry(stage).or_default().push(*time);
+            }
             return;
         }
         if grain == Grain::Exact && film > 12.0 {
-            log(&format!("Exact grain in {film:.1} ms"));
+            let stages = stages
+                .iter()
+                .map(|(stage, time)| format!("; {stage} {time:.1}"));
+            let stages: String = stages.collect();
+            log(&format!("Exact grain in {film:.1} ms{stages}"));
         }
         self.report();
     }
@@ -479,8 +512,20 @@ impl Timing {
                 summary(&mut self.film),
                 summary(&mut self.interval)
             ));
+            if !self.touch.is_empty() {
+                log(&format!("  Touch to frame: {}", summary(&mut self.touch)));
+            }
+            for (stage, times) in &mut self.stages {
+                log(&format!(
+                    "  GPU {stage}: {}, {} frames",
+                    summary(times),
+                    times.len()
+                ));
+            }
         }
         self.film.clear();
         self.interval.clear();
+        self.stages.clear();
+        self.touch.clear();
     }
 }

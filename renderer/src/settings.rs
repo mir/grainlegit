@@ -104,6 +104,11 @@ impl Settings {
         }
     }
 
+    /// Whether this is the film model of app version 0.19.
+    pub fn legacy(&self) -> bool {
+        self.film_model < 2
+    }
+
     pub fn bypass(&self) -> bool {
         self.grain <= 1e-6
             && self.effective_negative_stock() == 0

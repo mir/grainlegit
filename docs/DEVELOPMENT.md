@@ -17,11 +17,17 @@ One Cargo workspace with two crates:
 
 ### How a frame is made
 
-1. `app/src/android/mod.rs` has the main thread. It passes touches to `Ui` (`app/src/ui/`), which changes its `State` and lays out a `Scene`. A scene is plain data.
+1. `app/src/android/mod.rs` has the main thread. It passes touches to `Ui` (`app/src/ui/`), which changes its `State` and lays out a `Scene`, once for each refresh of the display (`frames.rs`). A scene is plain data.
 2. `app/src/android/gpu.rs` has the GPU thread. It takes the latest scene and has `Engine` (`app/src/engine.rs`) develop the photo, if the edit or view changed, and paint the controls.
-3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (removals and geometry), `develop`, `lens`, `plate` (the grain), and the scan.
+3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (removals and geometry), the adjustments, `lens`, `develop` (the density of the film), `plate` (the grain), and the scan.
 
 While a slider moves, `Pipeline::encode_live` develops the last exact grain again. A new scene interrupts an exact render, so touches never wait for one.
+
+A stage keeps its last result in a `Memo` (`renderer/src/memo.rs`), under a key of its settings and the version of what it read. If one stage runs again, so does everything after it. The one exception is the grain in `encode_live`, which stands in for grain that is almost right.
+
+Film model 1 has its own code in `renderer/src/pipeline/legacy.rs`, so that work on the current model cannot change it.
+
+Compiled shaders stay in `compiled-shaders` in the app's files. Without that file, a launch takes about 0.2 s longer.
 
 `app/src/android/app.rs` opens and saves photos, and gives slow work to other threads. They answer with `News`. Only `app/src/android/` needs a phone. Everything else also runs in the tests on macOS.
 
@@ -62,7 +68,7 @@ On SM8850, open **Erase → Download OSOR** to install the Phase II removal mode
 
 For the model release assets, run `scripts/package-osor-sm8850 COMPILED_MODEL_DIR OUTPUT_DIR`. It checks the pinned context hashes before creating three packs with the [model license](../app/assets/licenses/OSOR-SDXL-Model.txt) and [provenance notice](../app/assets/licenses/OSOR-SDXL-NOTICE.txt).
 
-Use `scripts/android logs` for the adapter, frame intervals and how long models take. The film times end at GPU completion. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `cargo test --locked --package grainlegit-renderer`.
+Use `scripts/android logs` for the adapter, frame intervals and how long models take. The film times end at GPU completion. For the GPU time of each stage, run `adb shell setprop debug.grainlegit.stages 1` and start the app again. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `cargo test --locked --package grainlegit-renderer`.
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
 

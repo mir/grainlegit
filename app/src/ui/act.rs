@@ -186,7 +186,7 @@ impl Ui {
             self.act(Action::CloseSheet);
         } else if self.state.mode.is_some() {
             self.act(Action::Cancel);
-        } else if !self.browsing {
+        } else if !self.browsing() {
             self.browse();
         } else if self.gallery.picking() {
             self.gallery.stop_picking();

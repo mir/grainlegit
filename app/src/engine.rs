@@ -6,8 +6,9 @@ use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, fit};
 use crate::removal::{Read, SIDE};
 use crate::retouch::{Retouch, Store, fill_gain};
 use crate::scene::{Rect, Scene, Thumbnails};
-use grainlegit_renderer::{Developed, Edit, Export, Film, Gain, Patch, Pixels, Tile, View};
+use grainlegit_renderer::{Developed, Edit, Export, Film, Gain, Memo, Patch, Pixels, Tile, View};
 use std::borrow::Cow;
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,22 +20,25 @@ pub enum Grain {
     Stopped,
 }
 
-type Key = (Edit, Geometry, View);
+/// What the film has of the photo, which changes with each version of its frame and its detail.
+type Seen = [u64; 2];
 
 pub struct Engine {
     film: Film,
     painter: Painter,
     store: Arc<Store>,
-    photo: Option<Photo>,
+    // Each stage below reads the one that its key names the version of. See [Memo].
+    photo: Memo<(), Photo>,
     /// What was removed from the photo that the film has, and how to draw it.
-    patches: Option<(Vec<Retouch>, Arc<Vec<Patch>>)>,
-    framed: Option<Geometry>,
-    detail: Option<DetailKey>,
-    developed: Option<(Key, Grain, Option<wgpu::BindGroup>)>,
-    /// The glass that the current backdrop was blurred for.
-    backdrop: Option<Vec<Rect>>,
-    /// The thumbnails wanted, their geometry, and how many are done.
-    thumbnails: Option<(Thumbnails, Geometry, usize)>,
+    patches: Memo<(u64, Vec<Retouch>), Arc<Vec<Patch>>>,
+    framed: Memo<(u64, Geometry), ()>,
+    detail: Memo<(u64, DetailKey), ()>,
+    developed: Memo<(Seen, Edit, View), (Grain, Option<wgpu::BindGroup>)>,
+    /// The masks that took another size, and the glass that the backdrop was blurred for.
+    backdrop: Memo<(u64, u64, Vec<Rect>), ()>,
+    resized: u64,
+    /// How many thumbnails are done.
+    thumbnails: Memo<(u64, Thumbnails, Geometry), usize>,
 }
 
 /// From pixels of a scaled-down frame to those of the scaled-down photo.
@@ -62,24 +66,29 @@ fn filled_gain<'a>(photo: &'a Photo, patches: &[Patch]) -> Option<Cow<'a, Gain>>
 }
 
 impl Engine {
-    /// `store` has the patches that scenes name.
+    /// `store` has the patches that scenes name, and `compiled` is the file for compiled shaders.
     pub fn new(
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
         store: Arc<Store>,
+        compiled: Option<&Path>,
     ) -> Result<Self, String> {
-        let film = Film::new(adapter, format)?;
+        let film = Film::new(adapter, format, compiled)?;
+        let painter = Painter::new(film.device(), format, film.cache());
+        // Without the file, the next launch only takes longer.
+        let _ = film.save_compiled();
         Ok(Self {
-            painter: Painter::new(film.device(), format),
+            painter,
             film,
             store,
-            photo: None,
-            patches: None,
-            framed: None,
-            detail: None,
-            developed: None,
-            backdrop: None,
-            thumbnails: None,
+            photo: Memo::default(),
+            patches: Memo::default(),
+            framed: Memo::default(),
+            detail: Memo::default(),
+            developed: Memo::default(),
+            backdrop: Memo::default(),
+            resized: 0,
+            thumbnails: Memo::default(),
         })
     }
 
@@ -91,48 +100,45 @@ impl Engine {
         self.film.queue()
     }
 
+    /// Measures the stages of the film from now on, if the GPU can.
+    pub fn measure(&self, measures: bool) {
+        self.film.measure(measures);
+    }
+
+    /// Milliseconds that the GPU worked on each stage of the last frame.
+    pub fn stages(&self) -> &[(&'static str, f64)] {
+        self.film.stages()
+    }
+
     pub fn has_clock(&self) -> bool {
         self.film.has_clock()
     }
 
     /// The next scene shows this photo.
     pub fn open(&mut self, photo: &Photo) {
-        self.photo = Some(photo.clone());
-        self.patches = None;
-        self.framed = None;
-        self.detail = None;
-        self.developed = None;
-        self.thumbnails = None;
+        self.photo.keep((), photo.clone());
     }
 
     /// Size of the open photo and of its preview.
     fn sizes(&self) -> Option<([u32; 2], [u32; 2])> {
-        let photo = self.photo.as_ref()?;
+        let photo = self.photo.value()?;
         Some((photo.source.size(), photo.extent))
     }
 
     /// Gives the film the open photo without what was removed from it.
     fn retouch(&mut self, retouches: &[Retouch]) -> Result<(), String> {
-        let Some(photo) = &self.photo else {
+        let Some(photo) = self.photo.value() else {
             return Ok(());
         };
-        if self
-            .patches
-            .as_ref()
-            .is_some_and(|(last, _)| last == retouches)
-        {
+        let key = (self.photo.version(), retouches.to_vec());
+        if self.patches.find(&key).is_some() {
             return Ok(());
         }
-        self.patches = None;
-        self.framed = None;
-        self.detail = None;
-        self.developed = None;
-        self.thumbnails = None;
         let patches = Arc::new(self.store.patches(retouches)?);
         let gain = filled_gain(photo, &patches);
         self.film
             .open(photo.pixels(&patches), gain.as_deref(), photo.seed)?;
-        self.patches = Some((retouches.to_vec(), patches));
+        self.patches.keep(key, patches);
         Ok(())
     }
 
@@ -142,17 +148,15 @@ impl Engine {
         let Some((size, base)) = self.sizes() else {
             return Ok(());
         };
-        if self.framed == Some(geometry) {
+        let key = (self.patches.version(), geometry);
+        if self.framed.find(&key).is_some() {
             return Ok(());
         }
-        self.framed = None;
-        self.detail = None;
-        self.developed = None;
         let layout = Layout::new(size, &geometry);
         let extent = fit(layout.output, PREVIEW_EDGE);
         let matrix = preview_matrix(&layout, extent, base).floats();
         self.film.frame(layout.output, extent, matrix)?;
-        self.framed = Some(geometry);
+        self.framed.keep(key, ());
         Ok(())
     }
 
@@ -183,9 +187,10 @@ impl Engine {
             [edge(0, -1.0), edge(1, -1.0), edge(0, 1.0), edge(1, 1.0)]
         };
         let needed = area(padding);
-        let covered = self.detail.is_some_and(|detail| {
+        let covered = self.detail.key().is_some_and(|(frame, detail)| {
             let area = detail.area;
-            detail.geometry == scene.geometry
+            *frame == self.framed.version()
+                && detail.geometry == scene.geometry
                 && (0..2).all(|i| area[i] <= needed[i] && area[i + 2] >= needed[i + 2])
         });
         let area = area(padding + SPARE);
@@ -196,12 +201,12 @@ impl Engine {
     }
 
     pub fn set_detail(&mut self, detail: &Detail) -> Result<(), String> {
-        if self.framed != Some(detail.key.geometry) {
+        let framed = self.framed.key().map(|(_, geometry)| *geometry);
+        if framed != Some(detail.key.geometry) {
             return Ok(());
         }
         let [left, top, right, bottom] = detail.key.area;
-        self.detail = None;
-        self.developed = None;
+        self.detail.forget();
         // Beside the photo a crop is empty, like a single clear pixel.
         let (extent, rgba): (_, &[u8]) = if detail.rgba.is_empty() {
             ([1, 1], &[0; 4])
@@ -213,8 +218,8 @@ impl Engine {
             extent,
             rgba,
             region,
-            patches: match &self.patches {
-                Some((_, patches)) if !detail.rgba.is_empty() => patches,
+            patches: match self.patches.value() {
+                Some(patches) if !detail.rgba.is_empty() => patches,
                 _ => &[],
             },
         };
@@ -224,7 +229,7 @@ impl Engine {
             [right - left, bottom - top],
             detail.matrix.floats(),
         )?;
-        self.detail = Some(detail.key);
+        self.detail.keep((self.framed.version(), detail.key), ());
         Ok(())
     }
 
@@ -235,8 +240,9 @@ impl Engine {
             return Ok(Grain::Exact);
         }
         self.frame(scene.geometry, &scene.retouches)?;
-        let key = (scene.edit, scene.geometry, scene.view);
-        if let Some((last, grain, _)) = &self.developed
+        let seen = [self.framed.version(), self.detail.version()];
+        let key = (seen, scene.edit, scene.view);
+        if let (Some(last), Some((grain, _))) = (self.developed.key(), self.developed.value())
             && *last == key
             && (live || *grain == Grain::Exact)
         {
@@ -247,37 +253,35 @@ impl Engine {
             Developed::Live(photo) => (Grain::Live, photo),
             Developed::Stopped => return Ok(Grain::Stopped),
         };
-        self.developed = Some((key, grain, photo));
-        self.backdrop = None;
+        self.developed.keep(key, (grain, photo));
         Ok(grain)
     }
 
     /// Renders one more thumbnail, and returns whether there was one to render.
     pub fn thumbnail(&mut self, scene: &Scene) -> Result<bool, String> {
         let (Some(wanted), Some((size, base))) = (&scene.thumbnails, self.sizes()) else {
-            self.thumbnails = None;
+            self.thumbnails.forget();
             return Ok(false);
         };
-        let current = self.thumbnails.as_ref();
-        if !current
-            .is_some_and(|(edits, geometry, _)| edits == wanted && *geometry == scene.geometry)
-        {
+        let geometry = &scene.geometry;
+        let key = (self.patches.version(), wanted.clone(), *geometry);
+        if self.thumbnails.find(&key).is_none() {
             self.painter.forget_thumbnails();
-            self.thumbnails = Some((wanted.clone(), scene.geometry, 0));
+            self.thumbnails.keep(key, 0);
         }
-        let Some((thumbnails, geometry, done)) = &mut self.thumbnails else {
+        let Some(done) = self.thumbnails.value_mut() else {
             return Ok(false);
         };
-        let Some((layer, edit)) = thumbnails.edits.get(*done) else {
+        let Some((layer, edit)) = wanted.edits.get(*done) else {
             return Ok(false);
         };
         *done += 1;
         let layout = Layout::new(size, geometry);
         let extent = fit(layout.output, THUMBNAIL_EDGE);
         let matrix = preview_matrix(&layout, extent, base).floats();
-        let rgb = self.film.thumbnail(edit, extent, matrix)?;
-        self.painter
-            .set_thumbnail(self.film.queue(), *layer, extent, &rgb);
+        let target = self.painter.thumbnail(*layer);
+        self.film.thumbnail(target, edit, extent, matrix)?;
+        self.painter.show_thumbnail(*layer);
         Ok(true)
     }
 
@@ -296,12 +300,9 @@ impl Engine {
         let matrix = preview_matrix(&layout, extent, photo.extent).floats();
         let gain = filled_gain(photo, &patches);
         let (pixels, gain) = (photo.pixels(&patches), gain.as_deref());
-        let rgb = self
-            .film
-            .page(pixels, gain, photo.seed, edit, extent, matrix)?;
-        self.painter
-            .set_page(self.film.queue(), layer, extent, &rgb);
-        Ok(())
+        let target = self.painter.page(layer);
+        self.film
+            .page(target, pixels, gain, photo.seed, edit, extent, matrix)
     }
 
     /// Fills a layer of the gallery.
@@ -321,8 +322,7 @@ impl Engine {
         let layout = Layout::new(size, geometry);
         let extent = fit(layout.output, PREVIEW_EDGE);
         let matrix = preview_matrix(&layout, extent, base).floats();
-        let patches = self.patches.as_ref().map(|(_, patches)| patches.clone());
-        let patches = patches.unwrap_or_default();
+        let patches = self.patches.value().cloned().unwrap_or_default();
         self.film
             .export(edit, layout.output, extent, matrix, patches)
     }
@@ -410,15 +410,13 @@ impl Engine {
         if let Some(mask) = &scene.mask
             && self.painter.set_mask(film.device(), film.queue(), mask)
         {
-            self.backdrop = None;
+            self.resized += 1;
         }
         let glass = glass(scene);
         let moves = scene.page.is_some() || !scene.beside.is_empty();
-        if moves || self.backdrop.as_ref() != Some(&glass) {
-            let photo = self
-                .developed
-                .as_ref()
-                .and_then(|(_, _, photo)| photo.as_ref());
+        let key = (self.developed.version(), self.resized, glass);
+        if moves || self.backdrop.find(&key).is_none() {
+            let photo = self.developed.value().and_then(|(_, photo)| photo.as_ref());
             let film = &self.film;
             self.painter.backdrop(
                 film.device(),
@@ -429,7 +427,11 @@ impl Engine {
                     film.draw(encoder, target, photo);
                 },
             );
-            self.backdrop = (!moves).then_some(glass);
+            if moves {
+                self.backdrop.forget();
+            } else {
+                self.backdrop.keep(key, ());
+            }
         }
         self.painter.paint(
             self.film.device(),

@@ -40,7 +40,7 @@ impl DevelopPipeline {
         let device = &gpu.device;
         let module = device.create_shader_module(wgpu::include_wgsl!("shaders/develop.wgsl"));
         let params = uniform(size_of::<Develop>(), false);
-        let kernel = |entry, bindings: &[_]| Kernel::new(device, &module, entry, bindings);
+        let kernel = |entry, bindings: &[_]| Kernel::new(gpu, &module, entry, bindings);
         let step = [(0, sample(false)), (1, write(LINEAR))];
         let filtered = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let no_gain = gpu.texture(
@@ -51,7 +51,7 @@ impl DevelopPipeline {
         );
         Self {
             grade: Kernel::new(
-                device,
+                gpu,
                 adjust,
                 "grade_linear",
                 &[

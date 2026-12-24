@@ -106,7 +106,7 @@ fn material(settings: &Settings, print: bool) -> Material {
             PROFILES.film
         };
     }
-    let (generic, stocks) = if settings.film_model < 2 {
+    let (generic, stocks) = if settings.legacy() {
         (FIRST_NEGATIVES.negative, &FIRST_NEGATIVES.negative_stocks)
     } else {
         (PROFILES.negative, &PROFILES.negative_stocks)
@@ -300,7 +300,7 @@ pub struct Emulsion {
 
 impl Emulsion {
     pub fn new(edge: u32, settings: &Settings, print: bool, reference: bool) -> Self {
-        if !print && settings.film_model >= 2 {
+        if !print && !settings.legacy() {
             return Self::negative(edge, settings, reference);
         }
         let profile = material(settings, print);
@@ -636,7 +636,7 @@ pub struct Coupling {
 const INHIBITOR_SIGMA: f64 = 15.0;
 
 pub fn coupling(edge: u32, settings: &Settings) -> Option<Coupling> {
-    if settings.film_model < 2 {
+    if settings.legacy() {
         return None;
     }
     let profile = material(settings, false);
@@ -709,7 +709,7 @@ pub fn response(settings: &Settings) -> Response {
 
 /// Random fog that the scan subtracts from each layer.
 pub fn fog(settings: &Settings) -> f32 {
-    if settings.film_model < 2 {
+    if settings.legacy() {
         0.0
     } else {
         material(settings, false).fog_grain as f32

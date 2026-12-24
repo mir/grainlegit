@@ -1,6 +1,6 @@
 //! Where the photo is on the screen.
 
-use super::Ui;
+use super::{Screen, Ui};
 use crate::geometry::Layout;
 use crate::scene::Rect;
 use crate::state::Mode;
@@ -9,7 +9,7 @@ use grainlegit_renderer::View;
 impl Ui {
     /// Size of the edited frame, or of the uncropped one while cropping.
     pub(super) fn frame(&self) -> [u32; 2] {
-        let Some(photo) = self.photo else {
+        let Some(photo) = self.photo() else {
             return [1; 2];
         };
         match self.state.mode {
@@ -45,7 +45,7 @@ impl Ui {
 
     /// Whether there is something that the controls act on.
     pub(super) fn ready(&self) -> bool {
-        self.browsing || self.photo.is_some()
+        self.screen != Screen::Opening
     }
 
     pub(super) fn can_zoom(&self) -> bool {
@@ -85,7 +85,7 @@ impl Ui {
             // Frame pixels cover exactly one screen pixel each.
             center = [0, 1].map(|i| (center[i] - self.size[i] / 2.0).round() + self.size[i] / 2.0);
         }
-        let warp = match (self.state.mode, self.photo) {
+        let warp = match (self.state.mode, self.photo()) {
             (Some(Mode::Crop { geometry, .. }), Some(photo)) => {
                 let layout = Layout::new(photo, &geometry.without_crop());
                 Some(layout.to_photo.floats())
@@ -122,7 +122,8 @@ impl Ui {
 
     /// The crop on the screen.
     pub(super) fn crop_window(&self) -> Option<(Rect, Rect)> {
-        let (Some(Mode::Crop { geometry, .. }), Some(photo)) = (self.state.mode, self.photo) else {
+        let (Some(Mode::Crop { geometry, .. }), Some(photo)) = (self.state.mode, self.photo())
+        else {
             return None;
         };
         let whole = Layout::new(photo, &geometry.without_crop());

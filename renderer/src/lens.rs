@@ -45,24 +45,24 @@ impl LensPipeline {
         let sampler_type = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let map = [(0, sample(true)), (5, write(MAP_FORMAT)), (7, sampler_type)];
         Self {
-            overview: Kernel::new(device, &shader, "overview", &map),
-            overview_linear: Kernel::new(device, &shader, "overview_linear", &map),
+            overview: Kernel::new(gpu, &shader, "overview", &map),
+            overview_linear: Kernel::new(gpu, &shader, "overview_linear", &map),
             veil: Kernel::new(
-                device,
+                gpu,
                 &shader,
                 "veil",
                 &[(0, sample(true)), (5, write(MAP_FORMAT))],
             ),
-            glow_x: Kernel::new(device, &shader, "glow_x", &map),
-            glow_y: Kernel::new(device, &shader, "glow_y", &map),
+            glow_x: Kernel::new(gpu, &shader, "glow_x", &map),
+            glow_y: Kernel::new(gpu, &shader, "glow_y", &map),
             find_highlight: Kernel::new(
-                device,
+                gpu,
                 &shader,
                 "find_highlight",
                 &[(0, sample(false)), (6, storage(false))],
             ),
             apply: Kernel::new(
-                device,
+                gpu,
                 &shader,
                 "apply_lens",
                 &[
@@ -75,7 +75,7 @@ impl LensPipeline {
                 ],
             ),
             apply_linear: Kernel::new(
-                device,
+                gpu,
                 &shader,
                 "apply_lens_linear",
                 &[
