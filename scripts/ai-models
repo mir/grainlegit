@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download the bundled object-removal model and stage it as an app asset.
-# The files stay out of git: local/ai-models/app is copied into the APK by Gradle.
+# The files stay out of git: local/ai-models/app is copied into the APK by scripts/android.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"

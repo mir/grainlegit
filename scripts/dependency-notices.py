@@ -5,21 +5,17 @@
 """Record resolved Android and Rust dependency licenses and notice texts."""
 from pathlib import Path
 import json
-import os
 import subprocess
-import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "local/dependency-notices.txt"
-ENV = os.environ.copy()
-ENV.setdefault("ANDROID_HOME", ENV.get("ANDROID_SDK_ROOT") or str(
-    Path.home() / ("Library/Android/sdk" if os.uname().sysname == "Darwin" else "Android/Sdk")
-))
+# The libraries that scripts/android adds, with the licenses from their Maven POMs.
+ANDROID = [
+    ("com.microsoft.onnxruntime:onnxruntime-android:1.29.0", "MIT License (https://opensource.org/licenses/MIT)"),
+    ("com.qualcomm.qti:onnxruntime-android-qnn:2.8.0", "MIT License (https://opensource.org/licenses/MIT)"),
+    ("com.qualcomm.qti:qnn-runtime:2.52.0", "Qualcomm AI Hub Model License (https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf)"),
+]
 
-android = subprocess.check_output(
-    [str(ROOT / "android/gradlew"), "-p", str(ROOT / "android"),
-     ":app:runtimeLicenseInventory", "-q"], text=True, env=ENV,
-)
 rust = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", "aarch64-linux-android"],
     cwd=ROOT / "app", text=True,
@@ -37,19 +33,8 @@ while pending:
         kind["kind"] != "dev" for kind in dep["dep_kinds"]
     ))
 
-lines = ["Android release runtime dependencies", ""]
-for line in android.splitlines():
-    if "\t" not in line:
-        continue
-    coords, pom = line.split("\t", maxsplit=1)
-    licenses = []
-    if pom:
-        root = ET.parse(pom).getroot()
-        for license in root.findall("{*}licenses/{*}license"):
-            name = license.findtext("{*}name") or "License"
-            url = license.findtext("{*}url")
-            licenses.append(f"{name} ({url})" if url else name)
-    lines.append(f"{coords}  {'; '.join(licenses) or 'See upstream POM / artifact notices'}")
+lines = ["Android libraries", ""]
+lines += [f"{coords}  {license}" for coords, license in ANDROID]
 
 lines += ["", "Rust Android dependencies and build dependencies", ""]
 appendix = []

@@ -4,7 +4,7 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 models="$(cd "${1:?Usage: package-osor-sm8850 MODEL_DIR OUTPUT_DIR}" && pwd)"
 output="$(cd "${2:?Usage: package-osor-sm8850 MODEL_DIR OUTPUT_DIR}" && pwd)"
-assets="$repo/android/app/src/main/assets"
+assets="$repo/app/assets"
 manifest="$assets/models/osor-sm8850/contexts.tsv"
 
 cd "$models"

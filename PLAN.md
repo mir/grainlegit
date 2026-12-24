@@ -1,5 +1,7 @@
 # Grainlegit Android implementation plan
 
+This was the plan for the first versions, which had an editor in Kotlin. Since 0.22 the editor is in Rust as well; see [Developing Grainlegit](docs/DEVELOPMENT.md).
+
 ## Target
 
 Start with the Xiaomi 17 Ultra. Support Android 16 and later (`minSdk 36`), `arm64-v8a`, Vulkan 1.3 compute, and 16 KB memory pages in native libraries. Query the physical device for its Vulkan version, compute limits, and storage formats. Qualify other GPUs by capability and on-device results. The WGSL renderer's macOS tests are the desktop reference. [Xiaomi hardware](https://www.mi.com/global/support/faq/details/KA-667490/) · [Android Vulkan requirements](https://developer.android.com/games/develop/vulkan/native-engine-support) · [16 KB page support](https://developer.android.com/guide/practices/page-sizes)

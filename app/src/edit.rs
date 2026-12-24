@@ -1,4 +1,4 @@
-//! The settings of an edit, saved in the same format as the Kotlin app.
+//! The settings of an edit, saved in the format of the Kotlin app before 0.22.
 
 use crate::geometry::Geometry;
 use crate::retouch::Retouch;

@@ -1,4 +1,4 @@
-//! The Grainlegit editor in Rust alone. It will replace the Kotlin app once it can do the same.
+//! The Grainlegit editor.
 //!
 //! [ui::Ui] turns touches into a [scene::Scene], which is plain data. [engine::Engine] develops
 //! the photo and draws the scene. Android runs them on two threads; the tests run them in turn.
