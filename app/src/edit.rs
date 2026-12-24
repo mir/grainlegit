@@ -1,0 +1,523 @@
+//! The settings of an edit, saved in the same format as the Kotlin app.
+
+use crate::geometry::Geometry;
+use crate::retouch::Retouch;
+use grainlegit::{FILM_MODEL, Settings, negative_stocks};
+use grainlegit_renderer::{Adjust, Edit as Native, Lens};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+const LENS_STOPS: [f32; 13] = [
+    1.4, 1.6, 1.8, 2.0, 2.2, 2.5, 2.8, 3.2, 3.5, 4.0, 4.5, 5.0, 5.6,
+];
+pub const FORMATS: [(&str, f32); 6] = [
+    ("Super 16", 12.5),
+    ("110", 17.0),
+    ("35 mm", 36.0),
+    ("120 · 6×6", 56.0),
+    ("4×5", 120.0),
+    ("8×10", 245.0),
+];
+
+pub struct Spec {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub initial: f32,
+    pub steps: u32,
+    unit: &'static str,
+    logarithmic: bool,
+}
+
+macro_rules! tools {
+    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal;)*) => {
+        /// The names are part of the saved format.
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        pub enum Tool { $($name),* }
+
+        impl Tool {
+            pub const ALL: &[Tool] = &[$(Tool::$name),*];
+
+            pub fn spec(self) -> &'static Spec {
+                match self {
+                    $(Tool::$name => &Spec {
+                        name: stringify!($name), title: $title, min: $min, max: $max, initial: $initial,
+                        steps: $steps, unit: $unit, logarithmic: $log,
+                    }),*
+                }
+            }
+        }
+    };
+}
+
+tools! {
+    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false;
+    Brightness "Brightness" -1.0 1.0 0.0 40 "" false;
+    Highlights "Highlights" -1.0 1.0 0.0 40 "" false;
+    Shadows "Shadows" -1.0 1.0 0.0 40 "" false;
+    Contrast "Contrast" -1.0 1.0 0.0 40 "" false;
+    Whites "Whites" -1.0 1.0 0.0 40 "" false;
+    Blacks "Blacks" -1.0 1.0 0.0 40 "" false;
+    Curves "Curves" -1.0 1.0 0.0 40 "" false;
+    Temperature "Temperature" -1.0 1.0 0.0 40 "" false;
+    Tint "Tint" -1.0 1.0 0.0 40 "" false;
+    Saturation "Saturation" -1.0 1.0 0.0 40 "" false;
+    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false;
+    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false;
+    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false;
+    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false;
+    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false;
+    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false;
+    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false;
+    LensGlow "Glow" 0.0 1.0 0.30 100 "" false;
+    LensHaze "Haze" 0.0 0.12 0.03 12 "" false;
+    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false;
+    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false;
+    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false;
+    LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false;
+    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false;
+    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true;
+    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false;
+    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false;
+    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false;
+    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false;
+    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false;
+    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true;
+    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true;
+    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true;
+    Development "Development" -2.0 2.0 0.0 80 "" false;
+    PrintExposure "Print exposure" -4.0 4.0 0.0 80 " EV" false;
+    Enlargement "Enlargement" 1.0 30.0 6.0 58 "×" false;
+    EnlargerBlur "Enlarger blur" 0.0 150.0 0.0 150 " µm" false;
+    PrintGrain "Print grain" 0.0 4.0 1.0 80 "×" false;
+    Cyan "Red light" -4.0 4.0 0.0 80 " EV" false;
+    Magenta "Green light" -4.0 4.0 0.0 80 " EV" false;
+    Yellow "Blue light" -4.0 4.0 0.0 80 " EV" false;
+    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false;
+    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false;
+    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
+    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
+    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false;
+    BrushSize "Brush size" 6.0 80.0 26.0 74 " dp" false;
+    Stock "Stock" -1.0 1.0 0.0 40 "" false;
+    Format "Format" -1.0 1.0 0.0 40 "" false;
+    Medium "Medium" -1.0 1.0 0.0 40 "" false;
+}
+
+/// Rounds halves up, as Kotlin does.
+fn round(value: f32) -> f32 {
+    (value + 0.5).floor()
+}
+
+fn decimals(value: f32, digits: usize) -> String {
+    let scale = 10_f64.powi(digits as i32);
+    // Through the shortest decimal form, so 0.15 rounds as it reads.
+    let value: f64 = value.to_string().parse().unwrap_or(0.0);
+    let text = format!(
+        "{:.digits$}",
+        (value.abs() * scale + 0.5 + 1e-9).floor() / scale
+    );
+    if value < 0.0 && text.bytes().any(|b| (b'1'..=b'9').contains(&b)) {
+        format!("-{text}")
+    } else {
+        text
+    }
+}
+
+impl Tool {
+    pub fn display(self, value: f32) -> String {
+        let spec = self.spec();
+        match self {
+            Tool::LensAperture => format!("f/{}", decimals(value, 1)),
+            _ if spec.logarithmic => decimals(value, 2) + spec.unit,
+            Tool::Development => decimals(value, 1),
+            Tool::GrainTone if value < -0.005 => format!("Shadows {}%", round(-value * 100.0)),
+            Tool::GrainTone if value > 0.005 => format!("Highlights {}%", round(value * 100.0)),
+            Tool::GrainTone => "Even".into(),
+            _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
+            _ => format!("{}%", round(value * 100.0) + 0.0),
+        }
+    }
+
+    /// Stops on the slider when `top` narrows its upper end. They keep their size.
+    pub fn stops(self, top: f32) -> u32 {
+        let s = self.spec();
+        if top == s.max {
+            s.steps
+        } else {
+            round(s.steps as f32 * (top - s.min) / (s.max - s.min)) as u32
+        }
+    }
+
+    /// Place of a value on the slider, from 0 to 1.
+    pub fn position(self, value: f32, top: f32) -> f32 {
+        let s = self.spec();
+        let value = value.clamp(s.min, top);
+        if self == Tool::LensAperture {
+            let nearest = (0..LENS_STOPS.len())
+                .min_by(|&a, &b| {
+                    let gap = |i: usize| (LENS_STOPS[i] - value).abs();
+                    gap(a).total_cmp(&gap(b))
+                })
+                .unwrap_or(0);
+            nearest as f32 / s.steps as f32
+        } else if s.logarithmic {
+            (value / s.min).ln() / (s.max / s.min).ln()
+        } else {
+            (value - s.min) / (top - s.min)
+        }
+    }
+
+    /// The value under a moving thumb, between the stops of [Self::value_at].
+    pub fn drag_value(self, position: f32, top: f32) -> f32 {
+        let s = self.spec();
+        let position = position.clamp(0.0, 1.0);
+        if self == Tool::LensAperture {
+            let at = position * s.steps as f32;
+            let stop = (at as usize).min(s.steps as usize - 1);
+            LENS_STOPS[stop] + (LENS_STOPS[stop + 1] - LENS_STOPS[stop]) * (at - stop as f32)
+        } else if s.logarithmic {
+            s.min * (s.max / s.min).powf(position)
+        } else {
+            s.min + (top - s.min) * position
+        }
+    }
+
+    /// The value at the stop nearest to a position.
+    pub fn value_at(self, position: f32, top: f32) -> f32 {
+        let stops = self.stops(top) as f32;
+        let stop = round(position.clamp(0.0, 1.0) * stops);
+        if self == Tool::LensAperture {
+            LENS_STOPS[stop as usize]
+        } else {
+            self.drag_value(stop / stops, top)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    /// Only values that differ from their default.
+    values: BTreeMap<Tool, f32>,
+    /// Zero is the generic negative.
+    pub stock: usize,
+    pub format: usize,
+    pub medium: u32,
+    pub balance: [f32; 3],
+    /// RGB, red, green and blue, each at five fixed points.
+    pub curves: [[f32; 5]; 4],
+    pub geometry: Geometry,
+    pub stock_grain_mix: bool,
+    /// What was removed, the oldest first.
+    pub retouches: Vec<Retouch>,
+    pub film_model: u32,
+}
+
+pub const NEUTRAL_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+impl Default for Edit {
+    fn default() -> Self {
+        Self {
+            values: BTreeMap::new(),
+            stock: 0,
+            format: 2,
+            medium: 0,
+            balance: [1.0; 3],
+            curves: [NEUTRAL_CURVE; 4],
+            geometry: Geometry::default(),
+            stock_grain_mix: true,
+            retouches: Vec::new(),
+            film_model: FILM_MODEL,
+        }
+    }
+}
+
+pub fn stock_name(stock: usize) -> &'static str {
+    match stock {
+        0 => "Generic",
+        stock => &negative_stocks()[stock - 1].name,
+    }
+}
+
+fn stock_id(stock: usize) -> &'static str {
+    match stock {
+        0 => "generic",
+        stock => &negative_stocks()[stock - 1].id,
+    }
+}
+
+impl Edit {
+    /// The top of a tool's slider for this edit.
+    pub fn top(&self, tool: Tool) -> f32 {
+        match (tool, self.stock) {
+            (Tool::StockStrength, 1..) => negative_stocks()[self.stock - 1].max_strength as f32,
+            _ => tool.spec().max,
+        }
+    }
+
+    pub fn initial(&self, tool: Tool) -> f32 {
+        let spec = tool.spec();
+        match tool {
+            Tool::StockStrength => spec.initial * self.top(tool) / spec.max,
+            Tool::LensGlow => {
+                let aperture = self.get(Tool::LensAperture) / Tool::LensAperture.spec().min;
+                spec.initial * (1.0 - aperture.log2()).clamp(0.0, 1.0).powi(2)
+            }
+            _ => spec.initial,
+        }
+    }
+
+    pub fn get(&self, tool: Tool) -> f32 {
+        match self.values.get(&tool) {
+            // A strength may have been saved before its stock's range was capped.
+            Some(value) if tool == Tool::StockStrength => value.min(self.top(tool)),
+            Some(value) => *value,
+            None => self.initial(tool),
+        }
+    }
+
+    pub fn set(&mut self, tool: Tool, value: f32) {
+        if value == self.initial(tool) {
+            self.values.remove(&tool);
+        } else {
+            self.values.insert(tool, value);
+        }
+    }
+
+    pub fn with(mut self, tool: Tool, value: f32) -> Self {
+        self.set(tool, value);
+        self
+    }
+
+    pub fn with_stock(mut self, stock: usize) -> Self {
+        if stock != self.stock {
+            self.stock = stock;
+            self.values.remove(&Tool::StockStrength);
+        }
+        self
+    }
+
+    /// The grain size that shows with the whole photo on screen, and some grain if it was off.
+    pub fn auto_grain(&self, photo: [u32; 2]) -> Self {
+        let mut edit = self.clone();
+        if edit.get(Tool::Grain) < 0.05 {
+            edit.set(Tool::Grain, Tool::Grain.spec().initial);
+        }
+        edit.set(Tool::GrainSize, Tool::GrainSize.spec().initial);
+        let size = grainlegit_renderer::embed::auto_grain_size(photo, &edit.native());
+        edit.with(Tool::GrainSize, size as f32)
+    }
+
+    pub fn native(&self) -> Native {
+        let get = |tool| self.get(tool);
+        let wide = |tool| f64::from(self.get(tool));
+        let printed = |tool: Tool, direct: f64| if self.medium == 0 { direct } else { wide(tool) };
+        let film = Settings {
+            grain: wide(Tool::Grain),
+            grain_size: wide(Tool::GrainSize),
+            grain_load: wide(Tool::GrainLoad),
+            coarse_fraction: if self.stock_grain_mix {
+                -1.0
+            } else {
+                wide(Tool::CoarseFraction)
+            },
+            layer_size: [
+                wide(Tool::RedCloudSize),
+                wide(Tool::GreenCloudSize),
+                wide(Tool::BlueCloudSize),
+            ],
+            negative_width: FORMATS[self.format].1.into(),
+            exposure: wide(Tool::CameraExposure),
+            development: wide(Tool::Development),
+            enlargement: printed(Tool::Enlargement, 6.0),
+            enlarger_blur: printed(Tool::EnlargerBlur, 0.0),
+            print_exposure: printed(Tool::PrintExposure, 0.0),
+            print_lights: [
+                printed(Tool::Cyan, 0.0),
+                printed(Tool::Magenta, 0.0),
+                printed(Tool::Yellow, 0.0),
+            ],
+            print_grain: printed(Tool::PrintGrain, 1.0),
+            scan_blur: wide(Tool::ScanBlur),
+            scan_aperture: wide(Tool::Aperture),
+            grain_colour: wide(Tool::GrainColour),
+            grain_strength: wide(Tool::GrainStrength),
+            grain_tone: wide(Tool::GrainTone),
+            stock_strength: wide(Tool::StockStrength),
+            print_medium: self.medium,
+            negative_stock: self.stock as u32,
+            film_model: self.film_model,
+        };
+        let [r, g, b] = self.balance;
+        let adjust = Adjust {
+            light: [
+                Tool::Exposure,
+                Tool::Brightness,
+                Tool::Highlights,
+                Tool::Shadows,
+            ]
+            .map(get),
+            tones: [Tool::Contrast, Tool::Whites, Tool::Blacks, Tool::Sharpen].map(get),
+            colour: [
+                Tool::Temperature,
+                Tool::Tint,
+                Tool::Saturation,
+                Tool::Vibrance,
+            ]
+            .map(get),
+            balance: [r, g, b, 1.0],
+            curves: std::array::from_fn(|point| std::array::from_fn(|c| self.curves[c][point])),
+        };
+        let open = get(Tool::LensAperture) < Tool::LensAperture.spec().max;
+        let lens = if open || get(Tool::LensGlow) > 0.0 {
+            Lens {
+                aperture: get(Tool::LensAperture),
+                vignette: get(Tool::LensVignette),
+                glow: get(Tool::LensGlow),
+                haze: get(Tool::LensHaze),
+                softness: get(Tool::LensSoftness),
+                warmth: get(Tool::LensWarmth),
+                saturation: get(Tool::LensSaturation),
+                ghosts: get(Tool::LensGhosts),
+            }
+        } else {
+            Lens::default()
+        };
+        Native { film, adjust, lens }
+    }
+
+    pub fn save(&self) -> Value {
+        let values: Map<_, _> = self
+            .values
+            .iter()
+            .map(|(tool, value)| (tool.spec().name.to_owned(), json!(f64::from(*value))))
+            .collect();
+        json!({
+            "values": values,
+            "stock": stock_id(self.stock),
+            "format": self.format,
+            "medium": self.medium,
+            "balance": self.balance.map(f64::from),
+            "curves": self.curves.map(|curve| curve.map(f64::from)),
+            "geometry": self.geometry.save(),
+            "useCoarseProfile": self.stock_grain_mix,
+            "retouches": self.retouches.iter().map(Retouch::save).collect::<Value>(),
+            "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
+            "filmModel": self.film_model,
+        })
+    }
+
+    pub fn restore(saved: &Value) -> Option<Self> {
+        let numbers = |value: &Value| -> Option<Vec<f32>> {
+            let values = value.as_array()?.iter();
+            values.map(|v| v.as_f64().map(|v| v as f32)).collect()
+        };
+        let id = saved["stock"].as_str()?;
+        let curves = saved["curves"].as_array()?;
+        let mut edit = Self {
+            values: Tool::ALL
+                .iter()
+                .filter_map(|&tool| {
+                    let value = saved["values"].get(tool.spec().name)?.as_f64()?;
+                    Some((tool, value as f32))
+                })
+                .collect(),
+            stock: (0..=negative_stocks().len()).find(|&stock| stock_id(stock) == id)?,
+            format: (saved["format"].as_u64()? as usize).min(FORMATS.len() - 1),
+            medium: saved["medium"].as_u64()?.min(2) as u32,
+            balance: numbers(&saved["balance"])?.try_into().ok()?,
+            curves: curves
+                .iter()
+                .map(|curve| <[f32; 5]>::try_from(numbers(curve)?).ok())
+                .collect::<Option<Vec<_>>>()?
+                .try_into()
+                .ok()?,
+            geometry: Geometry::restore(&saved["geometry"])?,
+            stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
+            retouches: match saved["retouches"].as_array() {
+                Some(retouches) => retouches
+                    .iter()
+                    .map(Retouch::restore)
+                    .collect::<Option<_>>()?,
+                None => Vec::new(),
+            },
+            // Edits from 0.19 and earlier keep the look they were saved with.
+            film_model: saved["filmModel"].as_u64().unwrap_or(1) as u32,
+        };
+        // A strength left at its default is not saved. If the default has changed since, which
+        // was 1 for every stock, the edit keeps the look it had.
+        let default = saved["stockStrengthDefault"].as_f64().unwrap_or(1.0) as f32;
+        if !edit.values.contains_key(&Tool::StockStrength)
+            && default != edit.initial(Tool::StockStrength)
+        {
+            edit.values.insert(Tool::StockStrength, default);
+        }
+        Some(edit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_saved_by_the_kotlin_app_open_unchanged() {
+        // As Kotlin's Edit.savedSettings writes it, numbers without a fraction as integers.
+        let saved = json!({
+            "values": {"Exposure": 0.30000001192092896, "LensAperture": 2, "Grain": 1.5},
+            "stock": "portra-400", "format": 3, "medium": 0, "balance": [1.25, 1, 0.75],
+            "curves": [[0, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.625, 0.75, 1], [0, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.5, 0.75, 1]],
+            "geometry": {"turns": 1, "flipH": true, "flipV": false, "straighten": 2.5, "horizontal": 0, "vertical": 0,
+                "ratio": 3, "constrain": true, "width": 1, "height": 0.5, "x": 0.5, "y": 0.5},
+            "useCoarseProfile": true, "retouches": [{
+                "patch": "a.png", "left": 1, "top": 2, "width": 3, "height": 4, "model": "migan",
+                "useDetail": true, "useGrain": true
+            }], "stockStrengthDefault": 1, "filmModel": 2
+        });
+        let edit = Edit::restore(&saved).expect("a valid edit");
+        assert_eq!(stock_name(edit.stock), "Kodak Portra 400");
+        // The default strength was 1 when this was saved.
+        assert_eq!(edit.get(Tool::StockStrength), 1.0);
+        let native = edit.native();
+        assert_eq!(native.adjust.light[0], 0.3);
+        assert_eq!(native.adjust.curves[2], [0.5, 0.625, 0.5, 0.5]);
+        assert_eq!(native.film.negative_width, 56.0);
+        assert_eq!(native.film.negative_stock, edit.stock as u32);
+        assert_eq!(native.lens.aperture, 2.0);
+        assert_eq!(edit.save()["retouches"], saved["retouches"]);
+        assert_eq!(Edit::restore(&edit.save()), Some(edit));
+    }
+
+    #[test]
+    fn edits_without_a_film_model_keep_the_old_one() {
+        let mut saved = Edit::default().save();
+        saved.as_object_mut().unwrap().remove("filmModel");
+        assert_eq!(Edit::restore(&saved).unwrap().film_model, 1);
+    }
+
+    #[test]
+    fn every_slider_stop_is_a_fixed_point() {
+        let edit = Edit::default();
+        for &tool in Tool::ALL {
+            let top = edit.top(tool);
+            let stops = tool.stops(top);
+            for stop in 0..=stops {
+                let value = tool.value_at(stop as f32 / stops as f32, top);
+                let again = tool.value_at(tool.position(value, top), top);
+                assert_eq!(value, again, "{tool:?} stop {stop}");
+            }
+        }
+    }
+
+    #[test]
+    fn values_read_as_in_the_kotlin_app() {
+        assert_eq!(Tool::Exposure.display(-0.3), "-0.3 EV");
+        assert_eq!(Tool::Exposure.display(0.0), "0.0 EV");
+        assert_eq!(Tool::Contrast.display(-0.05), "-5%");
+        assert_eq!(Tool::LensAperture.display(1.4), "f/1.4");
+        assert_eq!(Tool::GrainSize.display(1.0), "1.00×");
+        assert_eq!(Tool::GrainTone.display(0.25), "Highlights 25%");
+        assert_eq!(Tool::EnlargerBlur.display(2.25), "2.3 µm");
+    }
+}

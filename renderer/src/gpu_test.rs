@@ -8,9 +8,9 @@ const SEED: u64 = 457;
 #[test]
 fn adjustment_curve_interpolates_smoothly_without_overshoot() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -45,9 +45,9 @@ fn adjustment_curve_interpolates_smoothly_without_overshoot() {
 #[test]
 fn stock_strength_blends_with_the_generic_profile() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -87,9 +87,9 @@ fn stock_strength_blends_with_the_generic_profile() {
 #[test]
 fn negative_preserves_grain_across_bands_and_viewport_crops() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -188,6 +188,7 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let target_view = target.create_view(&Default::default());
         let [x, y] = [1891, 41];
@@ -296,18 +297,16 @@ fn read(
         },
         extent,
     );
-    let submission = gpu.queue.submit([encoder.finish()]);
+    let submission = gpu.queue.submit([encoder.finish()]).unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     buffer
         .slice(..)
         .map_async(wgpu::MapMode::Read, move |result| {
             sender.send(result).unwrap()
         });
-    gpu.device
-        .poll(wgpu::PollType::wait_for(submission))
-        .unwrap();
+    gpu.device.poll(crate::gpu::wait_for(submission)).unwrap();
     receiver.recv().unwrap().unwrap();
-    let mapped = buffer.slice(..).get_mapped_range();
+    let mapped = buffer.slice(..).get_mapped_range().unwrap();
     mapped
         .chunks_exact(stride as usize)
         .flat_map(|row| &row[..row_bytes as usize])
@@ -318,9 +317,9 @@ fn read(
 #[test]
 fn optical_print_matches_reference_and_tiled_readback() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -452,9 +451,9 @@ fn write_measurement_renders() {
         }
     }
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -560,9 +559,9 @@ fn write_measurement_renders() {
 #[test]
 fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -637,9 +636,9 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
     pollster::block_on(async {
         use crate::edit::Lens;
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -836,9 +835,9 @@ fn source_warp_composites_premultiplied_layers_before_geometry() {
     pollster::block_on(async {
         use crate::source::{Patch, PatchGrain};
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -900,9 +899,9 @@ fn retouch_grain_and_legacy_noise_match_across_tiles() {
     pollster::block_on(async {
         use crate::source::{Patch, PatchGrain};
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -981,9 +980,9 @@ fn white_balance_uses_linear_light() {
 #[test]
 fn baked_grain_residual_matches_two_independent_renders() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -1018,9 +1017,9 @@ fn baked_grain_residual_matches_two_independent_renders() {
 #[test]
 fn live_preview_matches_exact_grain() {
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();
@@ -1157,9 +1156,9 @@ fn live_preview_matches_exact_grain() {
 }
 
 async fn metal() -> Gpu {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::METAL,
-        ..Default::default()
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = instance.request_adapter(&Default::default()).await.unwrap();
     Gpu::new(&adapter).await.unwrap()
@@ -1435,9 +1434,9 @@ fn write_render_jobs() {
     };
     let jobs: Vec<Job> = serde_json::from_slice(&std::fs::read(jobs).unwrap()).unwrap();
     pollster::block_on(async {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let gpu = Gpu::new(&adapter).await.unwrap();

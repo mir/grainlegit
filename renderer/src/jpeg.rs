@@ -1,22 +1,20 @@
-use jni::objects::JObject;
-use jni::JNIEnv;
 use jpeg_encoder::{rgb_to_ycbcr, Encoder, ImageBuffer, JpegColorType, SamplingFactor};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
-struct Rows<'local, 'borrow> {
+struct Rows<'a> {
     file: RefCell<BufReader<File>>,
     next_row: Cell<u16>,
     row: RefCell<Vec<u8>>,
-    env: RefCell<JNIEnv<'local>>,
-    cancel: &'borrow JObject<'local>,
-    failed: &'borrow Cell<Option<&'static str>>,
+    cancelled: &'a dyn Fn() -> bool,
+    failed: &'a Cell<Option<&'static str>>,
     width: u16,
     height: u16,
 }
 
-impl ImageBuffer for Rows<'_, '_> {
+impl ImageBuffer for Rows<'_> {
     fn get_jpeg_color_type(&self) -> JpegColorType {
         JpegColorType::Ycbcr
     }
@@ -31,14 +29,7 @@ impl ImageBuffer for Rows<'_, '_> {
         let mut row = self.row.borrow_mut();
         let mut file = self.file.borrow_mut();
         if self.failed.get().is_none() {
-            if y % 8 == 0
-                && self
-                    .env
-                    .borrow_mut()
-                    .call_method(self.cancel, "get", "()Z", &[])
-                    .and_then(|value| value.z())
-                    .unwrap_or(true)
-            {
+            if y % 8 == 0 && (self.cancelled)() {
                 self.failed.set(Some("Export cancelled"));
             } else {
                 let offset = u64::from(y) * u64::from(self.width) * 3;
@@ -84,13 +75,14 @@ impl Write for ExportWriter<'_> {
     }
 }
 
-pub fn encode<'local>(
-    env: &JNIEnv<'local>,
-    cancel: &JObject<'local>,
-    raw: &str,
-    path: &str,
-    width: i32,
-    height: i32,
+/// Encodes the RGB rows in the file `raw`. `xmp` is stored as the photo's metadata.
+pub fn encode(
+    raw: &Path,
+    path: &Path,
+    width: u32,
+    height: u32,
+    xmp: Option<&str>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let width = u16::try_from(width).map_err(|_| "JPEG width is out of range")?;
     let height = u16::try_from(height).map_err(|_| "JPEG height is out of range")?;
@@ -105,12 +97,17 @@ pub fn encode<'local>(
     encoder
         .add_icc_profile(include_bytes!("srgb.icc"))
         .map_err(|error| error.to_string())?;
+    if let Some(xmp) = xmp {
+        let segment = [b"http://ns.adobe.com/xap/1.0/\0", xmp.as_bytes()].concat();
+        encoder
+            .add_app_segment(1, segment)
+            .map_err(|error| error.to_string())?;
+    }
     let result = encoder.encode_image(Rows {
         file: RefCell::new(BufReader::new(file)),
         next_row: Cell::new(0),
         row: RefCell::new(vec![0; usize::from(width) * 3]),
-        env: RefCell::new(unsafe { env.unsafe_clone() }),
-        cancel,
+        cancelled,
         failed: &failed,
         width,
         height,

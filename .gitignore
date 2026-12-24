@@ -11,3 +11,4 @@ __pycache__/
 /android/.idea/
 /android/local.properties
 /renderer/target/
+/app/target/

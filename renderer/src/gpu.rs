@@ -78,6 +78,16 @@ impl Optics {
     };
 }
 
+pub const SUBMIT_FAILED: &str = "The GPU did not accept the work";
+
+/// Blocks until the GPU has finished a submission.
+pub fn wait_for(submission: wgpu::SubmissionIndex) -> wgpu::PollType {
+    wgpu::PollType::Wait {
+        submission_index: Some(submission),
+        timeout: None,
+    }
+}
+
 // The order is shared with live.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -213,8 +223,8 @@ impl Kernel {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(entry),
-            bind_group_layouts: &[&layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
@@ -372,6 +382,7 @@ impl DevelopPipeline {
             format: COLOR,
             usage: Usage::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self {
             grade: Kernel::new(
@@ -446,7 +457,6 @@ pub struct Gpu {
     previous_stage: Cell<Option<wgpu::SubmissionIndex>>,
     lens: LensPipeline,
     pub source: SourcePipeline,
-    #[cfg(target_os = "android")]
     retouch_layers: RefCell<VecDeque<(String, wgpu::Texture)>>,
     scratch: wgpu::Buffer,
     no_offsets: wgpu::Buffer,
@@ -493,7 +503,7 @@ impl Gpu {
                 .await
                 .map_err(|error| error.to_string())?,
         };
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
         // The grain loops are the hottest code, and bounds checks cost them up to a third of their
         // time. negative.wgsl states what keeps every index in range.
         let shader = unsafe {
@@ -600,7 +610,7 @@ impl Gpu {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        if let Some(error) = device.pop_error_scope().await {
+        if let Some(error) = errors.pop().await {
             return Err(error.to_string());
         }
         Ok(Self {
@@ -622,7 +632,6 @@ impl Gpu {
             previous_stage: Cell::new(None),
             lens,
             source,
-            #[cfg(target_os = "android")]
             retouch_layers: RefCell::default(),
             scratch,
             no_offsets,
@@ -649,6 +658,7 @@ impl Gpu {
             format,
             usage: Usage::TEXTURE_BINDING | usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -695,7 +705,6 @@ impl Gpu {
         Ok(source)
     }
 
-    #[cfg(target_os = "android")]
     pub(crate) fn retouch_layer(
         &self,
         name: String,
@@ -1500,7 +1509,7 @@ impl Gpu {
                 depth_or_array_layers: 1,
             },
         );
-        let submission = self.queue.submit([encoder.finish()]);
+        let submission = self.queue.submit([encoder.finish()]).ok_or(SUBMIT_FAILED)?;
         let (send, receive) = std::sync::mpsc::channel();
         readback
             .slice(..)
@@ -1508,13 +1517,16 @@ impl Gpu {
                 let _ = send.send(result);
             });
         self.device
-            .poll(wgpu::PollType::wait_for(submission))
+            .poll(wait_for(submission))
             .map_err(|error| format!("{error:?}"))?;
         receive
             .recv()
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
-        let rgba = readback.slice(..).get_mapped_range();
+        let rgba = readback
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| error.to_string())?;
         let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
         for row in rgba.chunks_exact(stride as usize) {
             for pixel in row[..width as usize * 4].chunks_exact(4) {
@@ -1610,8 +1622,8 @@ impl Gpu {
             .queue
             .submit([std::mem::replace(encoder, next).finish()]);
         // A failed wait surfaces again at the final completion wait of the frame.
-        if let Some(previous) = self.previous_stage.replace(Some(submitted)) {
-            let _ = self.device.poll(wgpu::PollType::wait_for(previous));
+        if let Some(previous) = self.previous_stage.replace(submitted) {
+            let _ = self.device.poll(wait_for(previous));
         }
     }
 

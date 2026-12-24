@@ -106,8 +106,8 @@ impl Presenter {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("present layout"),
-            bind_group_layouts: &[&labels],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&labels)],
+            immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/present.wgsl"));
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -128,7 +128,7 @@ impl Presenter {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -148,7 +148,7 @@ impl Presenter {
             pipeline,
             sampler,
             uniform,
-            srgb: format.is_srgb(),
+            srgb: format.has_srgb_suffix(),
         }
     }
 

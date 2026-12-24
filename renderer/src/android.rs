@@ -84,7 +84,7 @@ impl Surface {
         let pointer = unsafe { ANativeWindow_fromSurface(env.get_raw(), surface.as_raw()) };
         let window = Window(NonNull::new(pointer).ok_or("Android surface is unavailable")?);
         let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: AndroidDisplayHandle::new().into(),
+            raw_display_handle: Some(AndroidDisplayHandle::new().into()),
             raw_window_handle: AndroidNdkWindowHandle::new(window.0).into(),
         };
         // Window owns the ANativeWindow reference for the entire surface lifetime.
@@ -109,7 +109,7 @@ impl Surface {
             .formats
             .iter()
             .copied()
-            .find(|format| !format.is_srgb())
+            .find(|format| !format.has_srgb_suffix())
         {
             config.format = format;
         }
@@ -117,9 +117,9 @@ impl Surface {
             "Surface format {:?}; modes {:?}",
             config.format, caps.present_modes
         ));
-        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let errors = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let presenter = Presenter::new(gpu, config.format);
-        if let Some(error) = pollster::block_on(gpu.device.pop_error_scope()) {
+        if let Some(error) = pollster::block_on(errors.pop()) {
             return Err(error.to_string());
         }
         config.width = 0;
@@ -156,15 +156,16 @@ struct Engine {
 impl Engine {
     fn new(env: &JNIEnv, surface: &JObject) -> Result<Self, String> {
         let start = std::time::Instant::now();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             flags: wgpu::InstanceFlags::empty(),
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let (surface, window) = Surface::open(&instance, env, surface)?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
+            apply_limit_buckets: false,
             compatible_surface: Some(&surface),
         }))
         .map_err(|error| error.to_string())?;
@@ -244,19 +245,27 @@ impl Engine {
             self.photo.as_mut(),
             &frame,
         )?;
-        let processed = self.gpu.queue.submit([encoder.finish()]);
+        let processed = self
+            .gpu
+            .queue
+            .submit([encoder.finish()])
+            .ok_or(crate::gpu::SUBMIT_FAILED)?;
         self.gpu
             .device
-            .poll(wgpu::PollType::wait_for(processed))
+            .poll(crate::gpu::wait_for(processed))
             .map_err(|error| format!("GPU completion failed {error:?}"))?;
-        let texture = match surface.surface.get_current_texture() {
-            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+        use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Suboptimal, Success};
+        let current = match surface.surface.get_current_texture() {
+            Outdated | Lost => {
                 surface.surface.configure(&self.gpu.device, &surface.config);
                 surface.surface.get_current_texture()
             }
-            result => result,
-        }
-        .map_err(|error| error.to_string())?;
+            current => current,
+        };
+        let texture = match current {
+            Success(texture) | Suboptimal(texture) => texture,
+            status => return Err(format!("No surface texture: {status:?}")),
+        };
         let view = texture.texture.create_view(&Default::default());
         let mut encoder = self
             .gpu
@@ -270,7 +279,7 @@ impl Engine {
         // Do not wait for this small pass: it queues behind the UI's own GPU work, and the next
         // frame can start meanwhile.
         self.gpu.queue.submit([encoder.finish()]);
-        texture.present();
+        self.gpu.queue.present(texture);
         Ok(prepared.live)
     }
 }
@@ -1121,13 +1130,20 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_encodeJpeg<'a>(
         let output = paths
             .get_string(&output)
             .map_err(|error| error.to_string())?;
+        let env = std::cell::RefCell::new(unsafe { env.unsafe_clone() });
+        let cancelled = || {
+            env.borrow_mut()
+                .call_method(&cancel, "get", "()Z", &[])
+                .and_then(|value| value.z())
+                .unwrap_or(true)
+        };
         crate::jpeg::encode(
-            env,
-            &cancel,
-            &input.to_string_lossy(),
-            &output.to_string_lossy(),
-            width,
-            height,
+            input.to_string_lossy().as_ref().as_ref(),
+            output.to_string_lossy().as_ref().as_ref(),
+            width as u32,
+            height as u32,
+            None,
+            &cancelled,
         )
     });
 }
