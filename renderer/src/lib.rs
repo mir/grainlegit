@@ -1,6 +1,3 @@
-// Export and Erase are only connected on Android so far.
-#![cfg_attr(not(target_os = "android"), allow(dead_code))]
-
 #[cfg(any(target_os = "android", target_os = "macos"))]
 mod edit;
 #[cfg(any(target_os = "android", target_os = "macos"))]
@@ -19,8 +16,6 @@ pub mod embed;
 #[cfg(any(target_os = "android", target_os = "macos"))]
 pub use edit::{Adjust, Edit, Lens};
 
-#[cfg(target_os = "android")]
-mod android;
 #[cfg(target_os = "android")]
 mod clock;
 #[cfg(any(target_os = "android", target_os = "macos"))]

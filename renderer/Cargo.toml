@@ -5,9 +5,6 @@ edition = "2021"
 rust-version = "1.92"
 license = "MIT"
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 grainlegit = { path = ".." }
@@ -20,8 +17,6 @@ wgpu = { version = "31.0.1", default-features = false, features = ["wgsl"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 ash = { version = "0.38", default-features = false }
-jni = "0.21"
-raw-window-handle = "0.6"
 wgpu = { version = "31.0.1", default-features = false, features = ["vulkan"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

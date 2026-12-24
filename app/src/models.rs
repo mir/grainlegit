@@ -358,10 +358,7 @@ impl Random {
 
 macro_rules! osor {
     ($name:literal) => {
-        concat!(
-            "../../android/app/src/main/assets/models/osor-sm8850/",
-            $name
-        )
+        concat!("../assets/models/osor-sm8850/", $name)
     };
 }
 
@@ -388,8 +385,7 @@ const WRAPPERS: [(&str, &[u8]); 12] = [
         include_bytes!(osor!("vae-decoder.onnx")),
     ),
 ];
-pub const LICENSE: &str =
-    include_str!("../../android/app/src/main/assets/licenses/OSOR-SDXL-Model.txt");
+pub const LICENSE: &str = include_str!("../assets/licenses/OSOR-SDXL-Model.txt");
 const RELEASE: &str = "https://github.com/mir/grainlegit/releases/download/v0.6";
 
 struct Context {

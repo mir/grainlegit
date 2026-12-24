@@ -8,44 +8,32 @@ The [implementation plan](../PLAN.md) covers the renderer design, preview schedu
 
 | Path | Purpose |
 | --- | --- |
-| `android/` | Gradle project and Kotlin/Compose editor. Open this directory in Android Studio. |
-| `app/` | The editor in Rust alone: interface, gallery, erase models and export. It replaces `android/`. |
-| `renderer/` | Rust JNI renderer, `wgpu` pipelines, and WGSL shaders, with its own Cargo lockfile and toolchain. |
-| `scripts/` | SDK setup, build, install, and native-library verification. Gradle invokes `build-android-native` when packaging the app. |
+| `app/` | The editor: interface, gallery, erase models, export and Android packaging, with its own Cargo lockfile. |
+| `renderer/` | Rust renderer: `wgpu` pipelines, and WGSL shaders, with its own Cargo lockfile and toolchain. |
+| `scripts/` | Setup, build, install and release, and tools for models and measurements. |
 | `src/` | Portable Rust settings, defaults, and stock selection |
 | `profiles/` | Emulsion parameters read by the renderer, with [calibration sources and method](../profiles/grain-calibration.md) |
 
-## The Rust app
+## Build and run on Android
 
-`app/` does everything the Kotlin editor does, without Java, Kotlin or a UI framework. Its `Ui` turns touches into a `Scene`, which is plain data, and its `Engine` develops the photo and draws the scene with the same `wgpu` device. Android features such as the photo library come through JNI.
+The app is all Rust, without Java, Kotlin, Gradle or a UI framework. Its `Ui` turns touches into a `Scene`, which is plain data, and its `Engine` develops the photo and draws the scene with the same `wgpu` device. Android features such as the photo library come through JNI.
 
-```sh
-scripts/android-rust run                        # test build "Grainlegit Rust", beside the released app
-scripts/android-rust release OUTPUT_APK         # dev.grainlegit.editor, signed with the release key
-adb logcat -s GrainlegitRust                    # frame times and errors
-(cd app && cargo test --locked)                 # the whole editor without a phone, on Metal
-```
-
-The build needs the SDK build tools 36.0.0 and the NDK, but no Gradle or JDK beyond the one that `apksigner` uses. It downloads ONNX Runtime and Qualcomm's NPU libraries from Maven Central by checksum. Set `GRAINLEGIT_SAM31_MODEL_DIR` to bundle SAM 3.1; a release requires it. Set `GRAINLEGIT_APP_ID` and `GRAINLEGIT_APP_NAME` for another test build. A test build also finds SAM 3.1 in `sam31/` and OSOR in `osor-sm8850-phase2-1/` under its external files folder, and opens `photo.jpg` from there.
-
-Installed over the Kotlin app, it takes over the recent edits, their removals and a downloaded OSOR.
-
-Set `GRAINLEGIT_SCREENS` to a folder when running the tests to get their screenshots.
-
-NativeActivity gives screen readers nothing to read, so TalkBack does not work in the Rust app.
-
-## Build and run the Kotlin app
-
-Install a JDK (17 or 21), `rustup`, and Android SDK Command-line Tools (latest). Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` on macOS or `~/Android/Sdk` on Linux. The Gradle wrapper downloads Gradle.
+Install a JDK (17 or 21) for the SDK's tools, `rustup`, and Android SDK Command-line Tools (latest). Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` on macOS or `~/Android/Sdk` on Linux.
 
 ```sh
-scripts/android setup      # API 36 SDK, pinned NDK, build tools, adb, and Rust Android target
-scripts/ai-models          # stage the on-device AI Erase assets
-scripts/android build     # android/app/build/outputs/apk/debug/app-debug.apk
-scripts/android verify    # APK ZIP and arm64 ELF alignment for 16 KiB page devices
-scripts/android devices   # check that adb sees the phone
-scripts/android run       # build, install, and launch
+scripts/android setup                 # API 36 SDK, pinned NDK, build tools, adb, and Rust Android target
+scripts/android build                 # app/target/apk/grainlegit-test.apk
+scripts/android run                   # build, install and launch "Grainlegit Test", beside the released app
+scripts/android release OUTPUT_APK    # dev.grainlegit.editor, signed with the release key
+scripts/android devices               # check that adb sees the phone
+scripts/android logs                  # frame times and errors
 ```
+
+A build downloads ONNX Runtime and Qualcomm's NPU libraries from Maven Central by checksum, and MI-GAN through `scripts/ai-models`. Set `GRAINLEGIT_APP_ID` and `GRAINLEGIT_APP_NAME` for another test build. A test build also finds SAM 3.1 in `sam31/` and OSOR in `osor-sm8850-phase2-1/` under its external files folder, and opens `photo.jpg` from there.
+
+Versions before 0.22 were written in Kotlin. The app takes over their recent edits, removals and downloaded OSOR, so it keeps their app id, launcher name and edit format.
+
+NativeActivity gives screen readers nothing to read, so TalkBack does not work.
 
 The first device target is the Xiaomi 17 Ultra. Enable USB debugging, connect the phone, and accept its debugging prompt. Open a photo and pinch out for a source-pixel crop or pinch in to see the full frame. Hold the compare icon in the top bar to see the original.
 
@@ -55,22 +43,15 @@ The app saves recent edits and their seeds locally and leaves the original intac
 
 Use the [SAM 3.1 ONNX export](https://huggingface.co/smile-forge/sam3.1-onnx/tree/47874a1f1d996211f6cc11bc6201a36af87a3fd6). Place `image-encoder.onnx`, `image-encoder.onnx.data`, and `click-decoder.onnx` together in a local model directory. With the QAIRT 2.52 x86-64 Linux libraries on `LD_LIBRARY_PATH`, run `uv run scripts/compile-sam31.py MODEL_DIR` to generate the context under `MODEL_DIR/sm8850`.
 
-Debug builds bundle SAM 3.1 when the compiled files are under `local/ai-models/selection-study/sam3.1`. For another model directory, set `GRAINLEGIT_SAM31_MODEL_DIR` or pass `-Psam31ModelDir=/path/to/MODEL_DIR` directly to Gradle. `scripts/android install` and `scripts/android run` require these assets when targeting an SM8850 phone. Erase offers tap selection on SM8850 builds with SAM 3.1 assets. Brush selection and the bundled MI-GAN CPU fill also work without those assets.
+Set `GRAINLEGIT_SAM31_MODEL_DIR` to the model directory to bundle SAM 3.1. A release requires it. Erase offers tap selection on SM8850 phones with SAM 3.1. Brush selection and the bundled MI-GAN CPU fill work without it.
 
-Build the unsigned APK with `android/gradlew -p android :app:assembleRelease`. Run `scripts/package-android-sm8850 MODEL_DIR OUTPUT_APK` to add the precompiled model, align and sign the APK. The script uses `release.p12` and `release.pass` in `${XDG_CONFIG_HOME:-$HOME/.config}/grainlegit`. Override the paths with `GRAINLEGIT_RELEASE_KEYSTORE` and `GRAINLEGIT_RELEASE_PASSWORD_FILE`.
+`scripts/android release` signs with `release.p12` and `release.pass` from `${XDG_CONFIG_HOME:-$HOME/.config}/grainlegit`. Override the paths with `GRAINLEGIT_RELEASE_KEYSTORE` and `GRAINLEGIT_RELEASE_PASSWORD_FILE`. Raise `versionCode` and `versionName` in `app/AndroidManifest.xml` first.
 
 On SM8850, open **Erase → Download OSOR** to install the Phase II removal model. It uses about 4.3 GiB of storage and runs on the phone's NPU. Once installed, Erase uses it for the precise fill.
 
-For the model release assets, run `scripts/package-osor-sm8850 COMPILED_MODEL_DIR OUTPUT_DIR`. It checks the pinned context hashes before creating three packs with the [model license](../android/app/src/main/assets/licenses/OSOR-SDXL-Model.txt) and [provenance notice](../android/app/src/main/assets/licenses/OSOR-SDXL-NOTICE.txt).
+For the model release assets, run `scripts/package-osor-sm8850 COMPILED_MODEL_DIR OUTPUT_DIR`. It checks the pinned context hashes before creating three packs with the [model license](../app/assets/licenses/OSOR-SDXL-Model.txt) and [provenance notice](../app/assets/licenses/OSOR-SDXL-NOTICE.txt).
 
-To benchmark MI-GAN and SAM 3.1 on a debug install, optionally place a photo at `files/bench.jpg` in the app's external storage, then run:
-
-```sh
-adb shell am start -n dev.grainlegit.editor.dev/dev.grainlegit.editor.BenchmarkActivity
-adb logcat -s GrainlegitBench
-```
-
-Use `scripts/android logs` for the adapter and driver, Vulkan setup, and render-worker completion timings. The timing logs end at GPU completion. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `(cd renderer && cargo test --locked)`.
+Use `scripts/android logs` for the adapter, frame intervals and how long models take. The film times end at GPU completion. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `(cd renderer && cargo test --locked)`.
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
 
@@ -87,7 +68,10 @@ To render photos with chosen edits on macOS, set `GRAINLEGIT_JOBS` to a JSON fil
 ```sh
 cargo test --locked
 (cd renderer && cargo test --locked)
+(cd app && cargo test --locked)
 ```
+
+The app tests drive the whole editor without a phone. Set `GRAINLEGIT_SCREENS` to a folder to get their screenshots.
 
 The renderer tests run the WGSL pipelines on Metal through `wgpu` with synthetic inputs, and compare them against values from the original Metal reference renderer. They also cover retouch compositing, geometry, grain continuity across tiles, and reopening exports with baked grain. Keep private test photos and local renders under `local/` or outside this repository.
 
