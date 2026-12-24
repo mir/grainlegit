@@ -63,7 +63,7 @@ impl SourcePipeline {
         let module = device.create_shader_module(wgpu::include_wgsl!("shaders/source.wgsl"));
         let filtered = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let warp = Kernel::new(
-            device,
+            gpu,
             &module,
             "warp",
             &[
@@ -85,13 +85,13 @@ impl SourcePipeline {
         };
         let patch_uniform = uniform(size_of::<Composite>(), false);
         let lattice_horizontal = Kernel::new(
-            device,
+            gpu,
             &module,
             "lattice_horizontal",
             &[(4, patch_uniform), (8, lattice_write)],
         );
         let lattice_vertical = Kernel::new(
-            device,
+            gpu,
             &module,
             "lattice_vertical",
             &[(4, patch_uniform), (7, lattice_read), (8, lattice_write)],
@@ -108,7 +108,7 @@ impl SourcePipeline {
             )
             .create_view(&Default::default());
         let composite = Kernel::new(
-            device,
+            gpu,
             &module,
             "composite",
             &[
@@ -122,7 +122,7 @@ impl SourcePipeline {
             ],
         );
         let residual = Kernel::new(
-            device,
+            gpu,
             &module,
             "grain_residual",
             &[

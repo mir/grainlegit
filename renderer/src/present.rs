@@ -3,6 +3,7 @@
 use crate::edit::{Adjust, Edit};
 use crate::gpu::{Gpu, entry, sample, uniform};
 use crate::lens::LensLight;
+use crate::memo::Memo;
 use crate::pipeline::{Image, Pipeline};
 use bytemuck::{Pod, Zeroable};
 
@@ -46,7 +47,7 @@ pub struct Photo {
     pub fit: Image,
     pub detail: Option<Image>,
     /// The light map, and the adjustments and film model it was made for.
-    pub lens_light: Option<((Adjust, u32), LensLight)>,
+    pub lens_light: Memo<(Adjust, u32), LensLight>,
 }
 
 impl Photo {
@@ -126,7 +127,7 @@ impl Presenter {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: gpu.cache(),
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("preview viewport"),
@@ -158,15 +159,11 @@ impl Presenter {
             let original = view.compare;
             let needs_light = !original && edit.needs_light();
             let light_key = (edit.adjust, edit.film.film_model);
-            if needs_light
-                && !photo
-                    .lens_light
-                    .as_ref()
-                    .is_some_and(|(key, _)| *key == light_key)
-            {
+            if needs_light && photo.lens_light.find(&light_key).is_none() {
                 let light =
                     pipeline.prepare_lens_light(encoder, &photo.fit, &light_key.0, light_key.1);
-                photo.lens_light = Some((light_key, light));
+                gpu.mark(encoder, "lens light");
+                photo.lens_light.keep(light_key, light);
             }
             let detail = view.scale == 1.0
                 && view.warp.is_none()
@@ -183,7 +180,7 @@ impl Presenter {
                 (&mut photo.fit, photo.size, [extent.width, extent.height])
             };
             if !original {
-                let light = photo.lens_light.as_ref().map(|(_, light)| light);
+                let light = photo.lens_light.value();
                 approximate = live
                     && pipeline.encode_live(encoder, image, edit, frame_size, photo.seed, light)?;
                 if !approximate {

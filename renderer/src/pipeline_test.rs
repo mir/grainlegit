@@ -1,5 +1,6 @@
 use crate::edit::{Edit, Lens};
 use crate::gain::GainMap;
+use crate::memo::Memo;
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
 use crate::settings::{FILM_MODEL, Settings, negative_stocks};
@@ -157,7 +158,7 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             seed: SEED,
             fit: full,
             detail: Some(crop),
-            lens_light: None,
+            lens_light: Memo::default(),
         };
         let presenter = Presenter::new(&film.gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
         let extent = wgpu::Extent3d {
@@ -1103,7 +1104,7 @@ fn metal() -> Pipeline {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-    Pipeline::new(&adapter).unwrap()
+    Pipeline::new(&adapter, None).unwrap()
 }
 
 fn stock_number(id: &str) -> u32 {

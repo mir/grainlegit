@@ -1,8 +1,11 @@
 //! The GPU device, and what every stage of the renderer needs from it.
 
+use crate::compiled::Compiled;
+use crate::timer::{self, Timer};
 use bytemuck::Pod;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::util::DeviceExt;
@@ -48,11 +51,12 @@ pub struct Kernel {
 
 impl Kernel {
     pub fn new(
-        device: &wgpu::Device,
+        gpu: &Gpu,
         module: &wgpu::ShaderModule,
         entry: &'static str,
         bindings: &[(u32, wgpu::BindingType)],
     ) -> Self {
+        let device = &gpu.device;
         let entries: Vec<_> = bindings
             .iter()
             .map(|&(binding, ty)| wgpu::BindGroupLayoutEntry {
@@ -81,7 +85,7 @@ impl Kernel {
                 zero_initialize_workgroup_memory: false,
                 ..Default::default()
             },
-            cache: None,
+            cache: gpu.cache(),
         });
         Self { layout, pipeline }
     }
@@ -116,6 +120,10 @@ pub struct Gpu {
     pub smooth: wgpu::Sampler,
     /// Whether the current render may stop early; see [interrupt].
     pub interruptible: Cell<bool>,
+    /// Only on a GPU that can tell the time between passes.
+    timer: Option<Timer>,
+    pub timed: Cell<bool>,
+    compiled: Option<Compiled>,
     previous_stage: Cell<Option<wgpu::SubmissionIndex>>,
     /// Every plate in use or waiting for reuse, the most recently used last. Allocating these
     /// large textures for each frame took longer than the film simulation itself.
@@ -125,7 +133,8 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    pub async fn new(adapter: &wgpu::Adapter) -> Result<Self, String> {
+    /// `compiled` is the file for compiled shaders.
+    pub async fn new(adapter: &wgpu::Adapter, compiled: Option<&Path>) -> Result<Self, String> {
         let usage = Usage::STORAGE_BINDING | Usage::TEXTURE_BINDING;
         for format in [COLOR, LIGHT, LINEAR] {
             if !adapter
@@ -139,6 +148,7 @@ impl Gpu {
             }
         }
         let descriptor = wgpu::DeviceDescriptor {
+            required_features: optional_features(adapter),
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
                 ..Default::default()
@@ -164,16 +174,31 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let timer = Timer::new(&device, &queue);
+        let compiled = compiled.and_then(|path| Compiled::open(&device, path));
         Ok(Self {
             device,
             queue,
             smooth,
             interruptible: Cell::new(false),
+            timer,
+            timed: Cell::new(false),
+            compiled,
             previous_stage: Cell::new(None),
             lights: RefCell::default(),
             #[cfg(target_os = "android")]
             clock,
         })
+    }
+
+    /// For every pipeline.
+    pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.compiled.as_ref().map(Compiled::cache)
+    }
+
+    /// Keeps the shaders compiled so far for the next launch.
+    pub fn save_compiled(&self) -> std::io::Result<()> {
+        self.compiled.as_ref().map_or(Ok(()), Compiled::save)
     }
 
     pub fn texture(
@@ -324,6 +349,15 @@ impl Gpu {
         (texture, view)
     }
 
+    /// Submits the last work of a render, and waits until the GPU has done it.
+    pub fn finish(&self, encoder: wgpu::CommandEncoder) -> Result<(), String> {
+        let submission = self.queue.submit([encoder.finish()]).ok_or(SUBMIT_FAILED)?;
+        self.device
+            .poll(wait_for(submission))
+            .map(|_| ())
+            .map_err(|error| format!("GPU completion failed {error:?}"))
+    }
+
     /// Submits the work recorded so far and waits for the stage before it. An exact preview takes
     /// tens of milliseconds of GPU time, and the GPU runs work from apps in submission order, so the
     /// UI can only draw between stages that are not yet submitted. Keeping one stage queued stops
@@ -339,6 +373,18 @@ impl Gpu {
         // A failed wait surfaces again at the final completion wait of the frame.
         if let Some(previous) = self.previous_stage.replace(submitted) {
             let _ = self.device.poll(wait_for(previous));
+        }
+    }
+
+    /// The timer, while somebody wants to know.
+    pub fn timer(&self) -> Option<&Timer> {
+        self.timer.as_ref().filter(|_| self.timed.get())
+    }
+
+    /// Everything recorded since the last mark was this stage.
+    pub fn mark(&self, encoder: &mut wgpu::CommandEncoder, stage: &'static str) {
+        if let Some(timer) = self.timer() {
+            timer.mark(encoder, stage);
         }
     }
 
@@ -424,6 +470,17 @@ impl Gpu {
                 contents,
             })
     }
+}
+
+/// What makes the renderer faster or measurable, but not every GPU has.
+fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let features = adapter.features();
+    let timer = if features.contains(timer::FEATURES) {
+        timer::FEATURES
+    } else {
+        wgpu::Features::empty()
+    };
+    timer | features & wgpu::Features::PIPELINE_CACHE
 }
 
 pub fn sample(filterable: bool) -> wgpu::BindingType {

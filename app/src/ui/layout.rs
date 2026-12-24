@@ -1,6 +1,6 @@
 //! Lays the controls out, and remembers where they can be touched.
 
-use super::{Action, CROP_ROW, Gesture, Notice, Osor, Page, Ruler, Target, Ui};
+use super::{Action, CROP_ROW, Gesture, Notice, Osor, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
 use crate::edit::{FORMATS, NEUTRAL_CURVE, Tool, stock_name};
 use crate::gallery::Tab;
@@ -95,7 +95,7 @@ impl Ui {
     pub fn scene(&mut self) -> Scene {
         let mut canvas = Canvas::new(self.size, self.density);
         let mut page = None;
-        if self.browsing {
+        if self.browsing() {
             self.gallery.lay_out(&mut canvas, self.size, self.insets);
             page = Some(std::mem::take(&mut canvas.items));
             if self.gallery.picking() {
@@ -104,7 +104,7 @@ impl Ui {
                 self.lay_out_home_tabs(&mut canvas);
             }
         } else {
-            if self.photo.is_none() {
+            if self.screen == Screen::Opening {
                 page = Some(Vec::new());
             } else {
                 self.lay_out_overlay(&mut canvas);
@@ -166,7 +166,7 @@ impl Ui {
             let Some(Page {
                 layer: Some(layer),
                 frame,
-            }) = page.filter(|_| self.slide.value != 0.0 && !self.browsing)
+            }) = page.filter(|_| self.slide.value != 0.0 && !self.browsing())
             else {
                 continue;
             };
@@ -411,12 +411,11 @@ impl Ui {
 
     fn lay_out_message(&self, canvas: &mut Canvas<Target>) {
         let work = self.work();
-        let message = match (&self.message, self.photo) {
+        let message = match (&self.message, self.screen) {
             _ if work.is_some() => work.unwrap_or_default(),
             (Some(message), _) => message,
-            (None, None) if self.browsing => return,
-            (None, None) => "Opening photo…",
-            (None, Some(_)) => return,
+            (None, Screen::Opening) => "Opening photo…",
+            (None, Screen::Gallery | Screen::Editor(_)) => return,
         };
         let width = canvas.text_width(message, BODY, false) + self.dp(32.0);
         let mut middle = self.area().center();

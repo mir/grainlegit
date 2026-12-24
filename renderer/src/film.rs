@@ -2,11 +2,13 @@
 
 use crate::edit::Edit;
 use crate::gain::{Gain, StoredGain};
-use crate::gpu::{INTERRUPTED, SUBMIT_FAILED, wait_for};
+use crate::gpu::INTERRUPTED;
 use crate::lens::LensLight;
+use crate::memo::Memo;
 use crate::patch::{Layer, Patch, Pixels};
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
+use std::path::Path;
 use std::sync::Arc;
 
 /// A part of an edited frame in full size, for [Film::tile].
@@ -60,24 +62,40 @@ pub struct Film {
     presenter: Presenter,
     base: Option<Base>,
     photo: Option<Photo>,
+    stages: Vec<(&'static str, f64)>,
 }
 
 impl Film {
     /// Opens the GPU, with control over its clock where the driver has it. `format` is that of
-    /// the target of [Self::draw].
-    pub fn new(adapter: &wgpu::Adapter, format: wgpu::TextureFormat) -> Result<Self, String> {
-        let pipeline = Pipeline::new(adapter)?;
+    /// the target of [Self::draw], and `compiled` is the file for compiled shaders.
+    pub fn new(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        compiled: Option<&Path>,
+    ) -> Result<Self, String> {
+        let pipeline = Pipeline::new(adapter, compiled)?;
         let presenter = Presenter::new(&pipeline.gpu, format);
         Ok(Self {
             pipeline,
             presenter,
             base: None,
             photo: None,
+            stages: Vec::new(),
         })
     }
 
     pub fn device(&self) -> &wgpu::Device {
         &self.pipeline.gpu.device
+    }
+
+    /// For the pipelines of the app.
+    pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipeline.gpu.cache()
+    }
+
+    /// Keeps the shaders compiled so far for the next launch.
+    pub fn save_compiled(&self) -> std::io::Result<()> {
+        self.pipeline.gpu.save_compiled()
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
@@ -229,7 +247,7 @@ impl Film {
             seed: base.seed,
             fit: self.warp(base, extent, matrix, [0, 0])?,
             detail: None,
-            lens_light: None,
+            lens_light: Memo::default(),
         });
         Ok(())
     }
@@ -259,14 +277,17 @@ impl Film {
         Ok(())
     }
 
-    /// Renders the whole frame with another edit, as RGB pixels. `matrix` is as for [Self::frame].
+    /// Renders the whole frame with another edit into the corner of `target`. `matrix` is as for
+    /// [Self::frame].
     pub fn thumbnail(
         &self,
+        target: wgpu::TexelCopyTextureInfo,
         edit: &Edit,
         extent: [u32; 2],
         matrix: [f32; 9],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(), String> {
         self.whole(
+            target,
             self.base.as_ref().ok_or("No photo is open")?,
             edit,
             extent,
@@ -275,36 +296,33 @@ impl Film {
     }
 
     /// Renders a photo that is not open like [Self::frame] and [Self::develop] would.
+    #[allow(clippy::too_many_arguments)]
     pub fn page(
         &self,
+        target: wgpu::TexelCopyTextureInfo,
         pixels: Pixels,
         gain: Option<&Gain>,
         seed: u64,
         edit: &Edit,
         extent: [u32; 2],
         matrix: [f32; 9],
-    ) -> Result<Vec<u8>, String> {
-        self.whole(&self.base(&pixels, gain, seed)?, edit, extent, matrix)
+    ) -> Result<(), String> {
+        let base = self.base(&pixels, gain, seed)?;
+        self.whole(target, &base, edit, extent, matrix)
     }
 
     fn whole(
         &self,
+        target: wgpu::TexelCopyTextureInfo,
         base: &Base,
         edit: &Edit,
         extent: [u32; 2],
         matrix: [f32; 9],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(), String> {
         let mut image = self.warp(base, extent, matrix, [0, 0])?;
         let light = self.light(&image, edit);
-        let [width, height] = extent;
-        self.pipeline.read_rgb(
-            &mut image,
-            edit,
-            extent,
-            base.seed,
-            [0, 0, width, height],
-            light.as_ref(),
-        )
+        self.pipeline
+            .render_to(target, &mut image, edit, extent, base.seed, light.as_ref())
     }
 
     fn light(&self, frame: &Image, edit: &Edit) -> Option<LensLight> {
@@ -392,6 +410,9 @@ impl Film {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("film"),
                 });
+        if let Some(timer) = self.pipeline.gpu.timer() {
+            timer.begin(&mut encoder);
+        }
         self.pipeline.gpu.interruptible.set(!live);
         let prepared = self.presenter.prepare(
             &self.pipeline,
@@ -406,17 +427,13 @@ impl Film {
             Err(error) if error == INTERRUPTED => return Ok(Developed::Stopped),
             prepared => prepared?,
         };
-        let submission = self
-            .pipeline
-            .gpu
-            .queue
-            .submit([encoder.finish()])
-            .ok_or(SUBMIT_FAILED)?;
-        self.pipeline
-            .gpu
-            .device
-            .poll(wait_for(submission))
-            .map_err(|error| format!("GPU completion failed {error:?}"))?;
+        if let Some(timer) = self.pipeline.gpu.timer() {
+            timer.end(&mut encoder);
+        }
+        self.pipeline.gpu.finish(encoder)?;
+        if let Some(timer) = self.pipeline.gpu.timer() {
+            self.stages = timer.read(self.device());
+        }
         Ok(if prepared.live {
             Developed::Live(prepared.bindings)
         } else {
@@ -436,6 +453,16 @@ impl Film {
     /// Holds the GPU's top clock while a slider moves, where the GPU supports it.
     pub fn raise_clock(&self, raised: bool) {
         self.pipeline.gpu.raise_clock(raised);
+    }
+
+    /// Measures the stages of each render from now on, if the GPU can.
+    pub fn measure(&self, measures: bool) {
+        self.pipeline.gpu.timed.set(measures);
+    }
+
+    /// Milliseconds that the GPU worked on each stage of the last render of [Self::develop].
+    pub fn stages(&self) -> &[(&'static str, f64)] {
+        &self.stages
     }
 
     pub fn has_clock(&self) -> bool {

@@ -93,7 +93,7 @@ impl Editor {
         let folder = format!("grainlegit-patches-{}-{number}", std::process::id());
         let folder = std::env::temp_dir().join(folder);
         let store = Arc::new(Store::new(folder.clone()));
-        let mut engine = Engine::new(&adapter, format, store.clone()).unwrap();
+        let mut engine = Engine::new(&adapter, format, store.clone(), None).unwrap();
         let mut ui = Ui::default();
         ui.resize(SIZE, DENSITY, [90.0, 40.0]);
         let source: Arc<dyn Source> = Arc::new(photo);

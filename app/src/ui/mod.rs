@@ -223,12 +223,22 @@ struct Finger {
     time: f64,
 }
 
+/// What fills the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Screen {
+    Gallery,
+    /// A photo that still loads, or failed to.
+    Opening,
+    /// A photo of this size.
+    Editor([u32; 2]),
+}
+
 pub struct Ui {
     size: [f32; 2],
     density: f32,
     /// Heights at the top and bottom that belong to the system.
     insets: [f32; 2],
-    photo: Option<[u32; 2]>,
+    screen: Screen,
     pub state: State,
     /// Frame pixel in the middle of the photo area, and the scale. None fits the whole photo.
     zoom: Option<([f32; 2], f32)>,
@@ -236,8 +246,6 @@ pub struct Ui {
     message: Option<String>,
     requests: Vec<Request>,
     pub gallery: Gallery,
-    /// Whether the gallery shows, and not a photo.
-    browsing: bool,
     /// Whether the open photo can be deleted.
     deletable: bool,
     notice: Option<Notice>,
@@ -271,7 +279,10 @@ pub struct Ui {
     tab: Spring,
     /// How far the sheet is below its place, and how visible its shade is.
     sheet: Spring,
+    /// The time of the last touch or frame.
     now: f64,
+    /// Up to when the animations moved, while there are some.
+    ticked: Option<f64>,
 }
 
 /// The rows that remember how far they scrolled.
@@ -291,7 +302,7 @@ impl Ui {
             size: [1.0; 2],
             density: 1.0,
             insets: [0.0; 2],
-            photo: None,
+            screen: Screen::Opening,
             tab: Spring::new(state.panel as usize as f32, 0.8, 500.0),
             state,
             zoom: None,
@@ -299,7 +310,6 @@ impl Ui {
             message: None,
             requests: Vec::new(),
             gallery: Gallery::default(),
-            browsing: false,
             deletable: false,
             notice: None,
             beside: [None; 2],
@@ -322,6 +332,7 @@ impl Ui {
             thumb: Spring::new(0.0, 1.0, 1000.0),
             sheet: Spring::new(0.0, 0.85, 400.0),
             now: 0.0,
+            ticked: None,
         }
     }
 
@@ -334,21 +345,27 @@ impl Ui {
 
     pub fn browse(&mut self) {
         self.release();
-        self.browsing = true;
-        self.photo = None;
+        self.screen = Screen::Gallery;
         self.message = None;
     }
 
     pub fn browsing(&self) -> bool {
-        self.browsing
+        self.screen == Screen::Gallery
+    }
+
+    /// Size of the open photo.
+    fn photo(&self) -> Option<[u32; 2]> {
+        match self.screen {
+            Screen::Editor(size) => Some(size),
+            Screen::Gallery | Screen::Opening => None,
+        }
     }
 
     /// Leaves the gallery for a photo with this edit, which [Self::open] then shows.
     pub fn edit(&mut self, edit: Edit, deletable: bool) {
         self.release();
         self.tapped = None;
-        self.browsing = false;
-        self.photo = None;
+        self.screen = Screen::Opening;
         self.deletable = deletable;
         self.state = State::new(edit);
         self.tab.jump(self.state.panel as usize as f32);
@@ -362,7 +379,7 @@ impl Ui {
     /// Shows the photo that a swipe went to. Another swipe may have begun already.
     pub fn turn(&mut self, edit: Edit, deletable: bool) {
         let panel = self.state.panel;
-        self.photo = None;
+        self.screen = Screen::Opening;
         self.zoom = None;
         self.deletable = deletable;
         self.state = State::new(edit);
@@ -390,7 +407,7 @@ impl Ui {
 
     /// What a finger scrolls up and down.
     fn scroller(&mut self) -> &mut Scroll {
-        if self.browsing {
+        if self.browsing() {
             self.gallery.scroll()
         } else {
             &mut self.list
@@ -399,7 +416,7 @@ impl Ui {
 
     /// Shows a photo of this size, once it is ready.
     pub fn open(&mut self, photo: [u32; 2]) {
-        self.photo = Some(photo);
+        self.screen = Screen::Editor(photo);
         self.zoom = None;
         self.message = None;
     }

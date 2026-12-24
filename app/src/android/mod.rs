@@ -6,6 +6,7 @@
 mod app;
 mod decoder;
 mod erase;
+mod frames;
 mod gpu;
 mod media;
 mod models;
@@ -18,13 +19,14 @@ use crate::scene::Scene;
 use crate::ui::{Notice, Osor, Request, Touch};
 use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent, WindowManagerFlags};
-use app::{App, LOOK_EVERY, News, SAVE_DELAY};
+use app::{App, LOOK_EVERY, News, SAVE_DELAY, Warmth};
 use decoder::identity;
 use erase::Eraser;
+use frames::{Frames, seconds};
 use gpu::{Message, Renderer, reader};
 use grainlegit_renderer::interrupt;
 use media::Android;
-use std::ffi::{CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 use std::fs::File;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
@@ -32,11 +34,12 @@ use std::time::{Duration, Instant};
 
 pub use media::png;
 
-/// How often animations move.
-const FRAME: Duration = Duration::from_millis(8);
+/// How often to ask for the insets until Android knows them.
+const RETRY: Duration = Duration::from_millis(8);
 
 #[link(name = "log")]
 unsafe extern "C" {
+    fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
     fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
 }
 
@@ -45,6 +48,15 @@ pub fn log(message: &str) {
     if let Ok(text) = CString::new(message) {
         unsafe { __android_log_write(INFO, c"GrainlegitRust".as_ptr(), text.as_ptr()) };
     }
+}
+
+/// A property of the system, which `adb shell setprop` sets.
+fn property(name: &CStr) -> Option<String> {
+    // PROP_VALUE_MAX of <sys/system_properties.h>.
+    let mut value = [0u8; 92];
+    let length = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+    let value = value.get(..usize::try_from(length).ok()?)?;
+    (!value.is_empty()).then(|| String::from_utf8_lossy(value).into_owned())
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -101,7 +113,8 @@ fn android_main(app: AndroidApp) {
     };
     let gpu = {
         let (decoder, sender, tell) = (decoder.clone(), sender.clone(), tell.clone());
-        let run = move || Renderer::new(decoder, sender, tell, store).run(&receiver);
+        let compiled = folder.join("compiled-shaders");
+        let run = move || Renderer::new(decoder, sender, tell, store, compiled).run(&receiver);
         std::thread::Builder::new().name("gpu".into()).spawn(run)
     }
     .expect("GPU thread");
@@ -126,24 +139,29 @@ fn android_main(app: AndroidApp) {
         log(&error);
     }
 
-    let begin = Instant::now();
+    let mut frames = Frames::new();
     let mut shown: Option<Scene> = None;
     let mut open = true;
     let mut resumed = false;
     let mut kept_awake = false;
     // Whether the insets are still unknown.
     let mut unmeasured = false;
+    // The last touch that the scene knows of.
+    let mut touched = 0.0;
     while open {
         let changed = state.session.as_ref().and_then(|session| session.changed);
-        let wait = if state.ui.animating() || unmeasured {
-            Some(FRAME)
+        let wait = if unmeasured {
+            Some(RETRY)
         } else {
             let save = changed.map(|at| SAVE_DELAY.saturating_sub(at.elapsed()));
             // Android tells only Java code about changes, so this looks now and then.
             let looks = resumed && state.ui.browsing();
             let look = looks.then(|| LOOK_EVERY.saturating_sub(state.looked.elapsed()));
             let now = Instant::now();
-            let warm = state.warm_at.map(|at| at.saturating_duration_since(now));
+            let warm = match state.models {
+                Warmth::Due(at) => Some(at.saturating_duration_since(now)),
+                Warmth::Cold | Warmth::Warm => None,
+            };
             save.into_iter().chain(look).chain(warm).min()
         };
         if resumed && state.ui.browsing() && state.looked.elapsed() >= LOOK_EVERY {
@@ -214,18 +232,23 @@ fn android_main(app: AndroidApp) {
             state.ui.resize(size, density(&app), covered);
         }
         let mut back = false;
+        let mut moved = false;
         if let Ok(mut events) = app.input_events_iter() {
             while events.next(|event| match event {
                 InputEvent::MotionEvent(motion) => {
                     let changed = motion.pointer_index();
                     let kind = match motion.action() {
                         MotionAction::Down | MotionAction::PointerDown => Touch::Down,
-                        MotionAction::Move => Touch::Move,
+                        MotionAction::Move => {
+                            moved = true;
+                            Touch::Move
+                        }
                         MotionAction::Up | MotionAction::PointerUp => Touch::Up,
                         MotionAction::Cancel => Touch::Cancel,
                         _ => return InputStatus::Unhandled,
                     };
-                    let time = begin.elapsed().as_secs_f64();
+                    let time = seconds(motion.event_time());
+                    touched = time;
                     for (index, pointer) in motion.pointers().enumerate() {
                         // A move or cancel is about every finger, the rest about one.
                         if matches!(kind, Touch::Move | Touch::Cancel) || index == changed {
@@ -252,8 +275,11 @@ fn android_main(app: AndroidApp) {
         {
             log(&error);
         }
-        // This may finish a swipe, which is a request too.
-        state.ui.tick(begin.elapsed().as_secs_f64());
+        let frame = frames.take(moved);
+        if let Some(time) = frame {
+            // This may finish a swipe, which is a request too.
+            state.ui.tick(time);
+        }
         for request in state.ui.take_requests() {
             if matches!(request, Request::Turn(_)) {
                 shown = None;
@@ -283,6 +309,14 @@ fn android_main(app: AndroidApp) {
             let [add, remove] = if awake { [flag, none] } else { [none, flag] };
             app.set_window_flags(add, remove);
         }
+        // Whatever happened shows in the next frame. While a finger is down this asks at once: after
+        // its next move it would be too late for the frame that follows.
+        if frame.is_none() || state.ui.animating() || state.ui.touched() {
+            frames.request();
+        }
+        if frame.is_none() {
+            continue;
+        }
         let scene = state.ui.scene();
         state.fill_gallery();
         if shown.as_ref() != Some(&scene) {
@@ -290,7 +324,7 @@ fn android_main(app: AndroidApp) {
                 .as_ref()
                 .is_some_and(|last| last.develops_like(&scene));
             shown = Some(scene.clone());
-            let _ = sender.send(Message::Scene(scene));
+            let _ = sender.send(Message::Scene(scene, touched));
             if develops {
                 // After sending, so that a render that this stops finds the new scene.
                 interrupt(true);

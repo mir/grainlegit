@@ -105,6 +105,14 @@ impl Pictures {
     }
 }
 
+/// Whether the models that every removal needs are open.
+pub enum Warmth {
+    Cold,
+    /// They open at this time.
+    Due(Instant),
+    Warm,
+}
+
 /// The photo in the editor.
 pub struct Session {
     number: u64,
@@ -168,9 +176,7 @@ pub struct App {
     /// The last view that they looked at, by the number of the photo's session, and its number.
     looked_at: Option<(u64, Geometry, Vec<Retouch>)>,
     looks: u64,
-    /// When to open the first models. None once they are.
-    pub warm_at: Option<Instant>,
-    warm: bool,
+    pub models: Warmth,
 }
 
 impl App {
@@ -221,8 +227,7 @@ impl App {
             erasing: None,
             looked_at: None,
             looks: 0,
-            warm_at: None,
-            warm: false,
+            models: Warmth::Cold,
         };
         app.show_edited();
         app.ui.browse();
@@ -276,9 +281,8 @@ impl App {
         }
         let Some(erase) = &self.ui.state.erase else {
             self.ui.preparing = false;
-            if self.warm_at.is_some_and(|at| at <= Instant::now()) {
-                self.warm_at = None;
-                self.warm = true;
+            if matches!(self.models, Warmth::Due(at) if at <= Instant::now()) {
+                self.models = Warmth::Warm;
                 self.eraser.warm_up();
             }
             return;
@@ -487,8 +491,8 @@ impl App {
             return;
         };
         self.ui.open(photo.source.size());
-        if !self.warm {
-            self.warm_at = Some(Instant::now() + WARM_DELAY);
+        if !matches!(self.models, Warmth::Warm) {
+            self.models = Warmth::Due(Instant::now() + WARM_DELAY);
         }
         session.source = Some(photo.source.clone());
         if let Some(id) = media::id(&session.uri) {

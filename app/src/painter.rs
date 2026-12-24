@@ -94,7 +94,11 @@ pub fn glass(scene: &Scene) -> Vec<Rect> {
 }
 
 impl Painter {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let pipeline = |label, source, vertex, fragment, buffers: &[_], blend, topology| {
             let shader = device.create_shader_module(source);
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -123,7 +127,7 @@ impl Painter {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let attributes = wgpu::vertex_attr_array![
@@ -327,32 +331,36 @@ impl Painter {
         self.ready.fill(false);
     }
 
-    /// Fills the corner of a layer with an RGB picture.
-    pub fn set_thumbnail(
-        &mut self,
-        queue: &wgpu::Queue,
-        layer: u32,
-        [width, height]: [u32; 2],
-        rgb: &[u8],
-    ) {
-        write_layer(
-            queue,
-            &self.thumbnails,
-            layer,
-            [width, height],
-            &opaque(rgb),
-        );
+    /// Where the picture of a thumbnail goes, before [Self::show_thumbnail].
+    pub fn thumbnail(&self, layer: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+        corner(&self.thumbnails, layer)
+    }
+
+    pub fn show_thumbnail(&mut self, layer: u32) {
         self.ready[layer as usize] = true;
     }
 
-    /// Fills the corner of a layer with a photo that waits beside the open one.
-    pub fn set_page(&mut self, queue: &wgpu::Queue, layer: u32, extent: [u32; 2], rgb: &[u8]) {
-        write_layer(queue, &self.pages, layer, extent, &opaque(rgb));
+    /// Where a photo goes that waits beside the open one.
+    pub fn page(&self, layer: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+        corner(&self.pages, layer)
     }
 
     /// Fills a layer of the gallery with an RGBA picture.
     pub fn set_picture(&mut self, queue: &wgpu::Queue, layer: u32, rgba: &[u8]) {
-        write_layer(queue, &self.pictures, layer, [PICTURE_EDGE; 2], rgba);
+        queue.write_texture(
+            corner(&self.pictures, layer),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(PICTURE_EDGE * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: PICTURE_EDGE,
+                height: PICTURE_EDGE,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Lets `draw` fill the photo behind the UI, then blurs the part of it behind the glass.
@@ -550,40 +558,15 @@ fn mask_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Textu
     })
 }
 
-fn opaque(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks_exact(3)
-        .flat_map(|p| [p[0], p[1], p[2], 255])
-        .collect()
-}
-
-fn write_layer(
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-    layer: u32,
-    [width, height]: [u32; 2],
-    rgba: &[u8],
-) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            origin: wgpu::Origin3d {
-                x: 0,
-                y: 0,
-                z: layer,
-            },
-            ..texture.as_image_copy()
+fn corner(texture: &wgpu::Texture, layer: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+    wgpu::TexelCopyTextureInfo {
+        origin: wgpu::Origin3d {
+            x: 0,
+            y: 0,
+            z: layer,
         },
-        rgba,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: None,
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
+        ..texture.as_image_copy()
+    }
 }
 
 /// Everything visible is drawn, and a clear spares the GPU from loading old pixels.

@@ -27,12 +27,12 @@ impl Edit {
     /// Whether the lens needs [crate::lens::LensLight] of the whole frame.
     pub fn needs_light(&self) -> bool {
         let effects = self.lens_effects();
-        effects.needs_light() || (self.film.film_model >= 2 && effects.haze > 0.0)
+        effects.needs_light() || (!self.film.legacy() && effects.haze > 0.0)
     }
 
     pub fn lens_effects(&self) -> LensEffects {
         let effects = self.lens.effects();
-        if self.film.film_model < 2 {
+        if self.film.legacy() {
             return effects;
         }
         LensEffects {
