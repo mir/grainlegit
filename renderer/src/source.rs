@@ -107,6 +107,7 @@ impl SourcePipeline {
                 format: wgpu::TextureFormat::Rgba32Float,
                 usage: Usage::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         let composite = Kernel::new(

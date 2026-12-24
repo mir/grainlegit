@@ -89,6 +89,7 @@ pub fn open_device(
         let open = hal
             .open_with_callback(
                 descriptor.required_features,
+                &descriptor.required_limits,
                 &descriptor.memory_hints,
                 Some(Box::new(move |args| {
                     args.extensions.push(EXTENSION);
