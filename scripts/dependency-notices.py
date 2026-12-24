@@ -22,7 +22,7 @@ android = subprocess.check_output(
 )
 rust = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", "aarch64-linux-android"],
-    cwd=ROOT / "renderer", text=True,
+    cwd=ROOT / "app", text=True,
 ))
 packages = {package["id"]: package for package in rust["packages"]}
 nodes = {node["id"]: node["deps"] for node in rust["resolve"]["nodes"]}

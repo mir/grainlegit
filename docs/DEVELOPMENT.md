@@ -9,12 +9,32 @@ The [implementation plan](../PLAN.md) covers the renderer design, preview schedu
 | Path | Purpose |
 | --- | --- |
 | `android/` | Gradle project and Kotlin/Compose editor. Open this directory in Android Studio. |
+| `app/` | The editor in Rust alone: interface, gallery, erase models and export. It replaces `android/`. |
 | `renderer/` | Rust JNI renderer, `wgpu` pipelines, and WGSL shaders, with its own Cargo lockfile and toolchain. |
 | `scripts/` | SDK setup, build, install, and native-library verification. Gradle invokes `build-android-native` when packaging the app. |
 | `src/` | Portable Rust settings, defaults, and stock selection |
 | `profiles/` | Emulsion parameters read by the renderer, with [calibration sources and method](../profiles/grain-calibration.md) |
 
-## Build and run on Android
+## The Rust app
+
+`app/` does everything the Kotlin editor does, without Java, Kotlin or a UI framework. Its `Ui` turns touches into a `Scene`, which is plain data, and its `Engine` develops the photo and draws the scene with the same `wgpu` device. Android features such as the photo library come through JNI.
+
+```sh
+scripts/android-rust run                        # test build "Grainlegit Rust", beside the released app
+scripts/android-rust release OUTPUT_APK         # dev.grainlegit.editor, signed with the release key
+adb logcat -s GrainlegitRust                    # frame times and errors
+(cd app && cargo test --locked)                 # the whole editor without a phone, on Metal
+```
+
+The build needs the SDK build tools 36.0.0 and the NDK, but no Gradle or JDK beyond the one that `apksigner` uses. It downloads ONNX Runtime and Qualcomm's NPU libraries from Maven Central by checksum. Set `GRAINLEGIT_SAM31_MODEL_DIR` to bundle SAM 3.1; a release requires it. Set `GRAINLEGIT_APP_ID` and `GRAINLEGIT_APP_NAME` for another test build. A test build also finds SAM 3.1 in `sam31/` and OSOR in `osor-sm8850-phase2-1/` under its external files folder, and opens `photo.jpg` from there.
+
+Installed over the Kotlin app, it takes over the recent edits, their removals and a downloaded OSOR.
+
+Set `GRAINLEGIT_SCREENS` to a folder when running the tests to get their screenshots.
+
+NativeActivity gives screen readers nothing to read, so TalkBack does not work in the Rust app.
+
+## Build and run the Kotlin app
 
 Install a JDK (17 or 21), `rustup`, and Android SDK Command-line Tools (latest). Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` on macOS or `~/Android/Sdk` on Linux. The Gradle wrapper downloads Gradle.
 
