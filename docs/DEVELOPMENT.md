@@ -27,9 +27,9 @@ scripts/android devices   # check that adb sees the phone
 scripts/android run       # build, install, and launch
 ```
 
-The first device target is the Xiaomi 17 Ultra. Enable USB debugging, connect the phone, and accept its debugging prompt. Open a photo and pinch out for a source-pixel crop or pinch in to see the full frame. Hold the compare icon next to **Save copy** to see the original.
+The first device target is the Xiaomi 17 Ultra. Enable USB debugging, connect the phone, and accept its debugging prompt. Open a photo and pinch out for a source-pixel crop or pinch in to see the full frame. Hold the compare icon in the top bar to see the original.
 
-The app keeps the original intact and saves recent edits and their seeds locally. Tap **Save copy** to save a JPEG to `Pictures/Grainlegit`. The Vulkan renderer applies retouch layers and geometry to both the preview and padded export tiles. The exporter stages the final RGB rows in the app cache before encoding. Allow approximately three bytes of temporary disk space per output pixel, plus space for the JPEG. Cancelled exports remove their temporary files and any unpublished MediaStore entry.
+The app saves recent edits and their seeds locally and leaves the original intact unless you replace it. Tap the save icon, then **Save a copy** to save a JPEG to `Pictures/Grainlegit` or **Replace original** to overwrite the photo. The Vulkan renderer applies retouch layers and geometry to both the preview and padded export tiles. The exporter stages the final RGB rows in the app cache before encoding. Allow approximately three bytes of temporary disk space per output pixel, plus space for the JPEG. Cancelled exports remove their temporary files and any unpublished MediaStore entry.
 
 ### SAM 3.1 on SM8850
 

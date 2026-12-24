@@ -5,21 +5,27 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import android.app.Activity
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.net.Uri
+import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,9 +41,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +59,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ScreenRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -98,7 +109,19 @@ private fun selectionTile(input: ImportedPhoto, photo: ActivePhoto): SourceTile 
         IntSize(Sam31.INPUT, Sam31.INPUT), ownsBitmap = false,
         retouches = photo.retouches, outputToSource = photo.layout.outputToSource())
 
+/** The photo types [importPhoto] can open. */
+private val photoTypes = setOf("image/jpeg", "image/heic", "image/heif")
+
 private val decodeDispatcher = Dispatchers.IO.limitedParallelism(1)
+/** Decodes neighbours without holding up the open photo. */
+private val aheadDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+private class DecodedPhoto(val imported: ImportedPhoto, val name: String)
+
+private fun decodePhoto(resolver: ContentResolver, uri: Uri) = DecodedPhoto(importPhoto(resolver, uri), resolver.photoTitle(uri))
+
+/** A swiped-to photo and the edit it opened with. */
+private data class Cover(val uri: String, val edit: Edit)
 
 @Composable
 internal fun Editor() {
@@ -183,6 +206,9 @@ internal fun Editor() {
         val (input, title, seed, edit) = state
         if (input == null) return
         if (original?.photo?.uri?.toString() != input) return
+        val known = recents.firstOrNull { it.uri == input }
+        // Swiping through the gallery opens many photos. Only the ones changed here belong in the recent edits.
+        if (if (known == null) edit == Edit() else known.edit == edit && known.seed == seed) return
         val latest = RecentEdit(input, title, seed, edit)
         val updated = (listOf(latest) + recents.filterNot { it.uri == input }).take(30)
         if (updated == recents) return
@@ -195,17 +221,19 @@ internal fun Editor() {
         }
     }
 
-    suspend fun pruneMissingRecents() {
-        val candidates = recents.map { it.uri }
-        val missing = withContext(Dispatchers.IO) { candidates.filter(resolver::photoMissing).toSet() }
-        if (missing.isEmpty()) return
-        val kept = recents.filterNot { it.uri in missing }
+    fun forgetRecents(uris: Set<String>) {
+        val kept = recents.filterNot { it.uri in uris }
         if (kept == recents) return
         recents = kept
         saveRecentEdits(preferences, kept)
-        missing.forEach {
+        uris.forEach {
             runCatching { resolver.releasePersistableUriPermission(it.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
+    }
+
+    suspend fun pruneMissingRecents() {
+        val candidates = recents.map { it.uri }
+        forgetRecents(withContext(Dispatchers.IO) { candidates.filter(resolver::photoMissing).toSet() })
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -221,9 +249,52 @@ internal fun Editor() {
     fun openPhoto(entry: RecentEdit) {
         saveCurrent()
         dispatch(EditorAction.Open(entry))
+        photoError = null
         exportMessage = null
         exported = null
     }
+
+    // Unedited photos keep their seed, so a page rendered ahead of a swipe has the grain the editor will show.
+    val unedited = remember { HashMap<String, RecentEdit>() }
+    fun entryFor(selected: String): RecentEdit = recents.firstOrNull { it.uri == selected }
+        ?: unedited.getOrPut(selected) { RecentEdit(selected, "Photo", Random.nextLong(), Edit()) }
+    fun openPhoto(selected: String) = openPhoto(entryFor(selected))
+
+    // The open photo and its neighbours, decoded and rendered ahead of a swipe.
+    val decoded = remember { HashMap<String, DecodedPhoto>() }
+    val pages = remember { mutableStateMapOf<String, ReadyPage>() }
+    fun forgetPages(input: String) {
+        decoded.remove(input)
+        pages.remove(input)
+    }
+
+    // The photos a swipe moves through: the gallery, or the edited photos when opened from there.
+    var browsingEdited by rememberSaveable { mutableStateOf(false) }
+    var album by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(uri == null, browsingEdited) {
+        album = when {
+            uri == null -> emptyList()
+            browsingEdited -> recents.map { it.uri }
+            else -> withContext(Dispatchers.IO) {
+                resolver.loadGallery().filter { it.mime in photoTypes }.map { it.uri.toString() }
+            }
+        }
+    }
+    fun neighbour(step: Int): String? =
+        album.indexOf(state.uri).takeIf { it >= 0 }?.let { album.getOrNull(it + step) }
+
+    // The photo just swiped to, shown as a plain preview until the renderer has it.
+    var cover by remember { mutableStateOf<Cover?>(null) }
+    // 1 after swiping forward, -1 after swiping back.
+    var heading by remember { mutableIntStateOf(1) }
+    fun turnTo(target: String) {
+        val panel = state.panel
+        heading = if (target == neighbour(-1)) -1 else 1
+        openPhoto(target)
+        if (panel != state.panel) dispatch(EditorAction.SelectPanel(panel))
+        cover = Cover(target, state.edit)
+    }
+    val pager = remember { PhotoPager(scope, ::neighbour, ::turnTo) }
 
     fun goBack() {
         when {
@@ -280,8 +351,8 @@ internal fun Editor() {
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { chosen ->
         if (chosen != null) {
             runCatching { resolver.takePersistableUriPermission(chosen, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val selected = chosen.toString()
-            openPhoto(recents.firstOrNull { it.uri == selected } ?: RecentEdit(selected, "Photo", Random.nextLong(), Edit()))
+            browsingEdited = false
+            openPhoto(chosen.toString())
         }
     }
 
@@ -295,12 +366,10 @@ internal fun Editor() {
         val input = uri ?: return@LaunchedEffect
         opening = true
         try {
-            val (imported, name) = withContext(decodeDispatcher) {
-                val photoUri = input.toUri()
-                importPhoto(resolver, photoUri) to resolver.photoTitle(photoUri)
-            }
-            dispatch(EditorAction.Rename(name))
-            original = imported
+            val photo = decoded[input] ?: withContext(decodeDispatcher) { decodePhoto(resolver, input.toUri()) }
+            decoded[input] = photo
+            dispatch(EditorAction.Rename(photo.name))
+            original = photo.imported
             saveCurrent()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -339,6 +408,53 @@ internal fun Editor() {
     }
 
     val active = current
+    // The controls stay in place while a swiped-to photo loads.
+    val hasPhoto = active != null || cover != null
+    val coverFade = remember(cover) { Animatable(1f) }
+    val shown = active != null && active.photo.uri.toString() == uri
+    val settled = shown && renderer.settled == active.generation
+    // A change must show at once, even before the exact render of the opened photo.
+    val coverOutdated = shown && cover?.let { it.edit != edit || zoom != null || comparing || state.mode != null } == true
+    LaunchedEffect(cover, settled, coverOutdated, photoError) {
+        if (cover == null || !settled && !coverOutdated && photoError == null) return@LaunchedEffect
+        // The preview's frame reaches the screen slightly after it is drawn.
+        if (!coverOutdated) delay(50)
+        coverFade.animateTo(0f, tween(120))
+        cover = null
+    }
+
+    // Once the open photo is done, prepare the pages a swipe would show: two onward and one back.
+    LaunchedEffect(uri, seed, album, settled) {
+        if (uri == null) {
+            decoded.clear()
+            pages.clear()
+            return@LaunchedEffect
+        }
+        val wanted = listOf(heading, -heading, 2 * heading).mapNotNull(::neighbour)
+        val keep = (wanted + uri).toSet()
+        decoded.keys.retainAll(keep)
+        (pages.keys - keep).forEach(pages::remove)
+        if (!settled) return@LaunchedEffect
+        for (input in wanted) {
+            val entry = entryFor(input)
+            if (pages[input]?.entry?.let { it.seed == entry.seed && it.edit == entry.edit } == true) continue
+            try {
+                val photo = decoded[input] ?: withContext(aheadDispatcher) { decodePhoto(resolver, input.toUri()) }
+                decoded[input] = photo
+                val (output, tile) = withContext(aheadDispatcher) {
+                    val layout = GeometryLayout(photo.imported.photo.size, entry.edit.geometry)
+                    layout.output to fitTile(photo.imported, layout, entry.edit.retouches)
+                }
+                val image = renderer.fitPreview(tile, entry.seed, entry.edit).asImageBitmap()
+                image.prepareToDraw()
+                pages[input] = ReadyPage(entry, image, output)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("Grainlegit", "Could not prepare the next photo", error)
+            }
+        }
+    }
 
     // The edit Auto grain would produce: grain size sized for visibility at Fit, amount restored if off.
     val autoGrain = remember(edit.with(Tool.GrainSize, Tool.GrainSize.initial), active?.layout?.output) {
@@ -587,6 +703,7 @@ internal fun Editor() {
             }
         }
     }
+    val canZoom by rememberUpdatedState(zoomEnabled)
     val latestEraseTap by rememberUpdatedState<(Offset) -> Unit> { eraseTap(it) }
 
     val gestures = when {
@@ -635,15 +752,9 @@ internal fun Editor() {
                 dispatch(EditorAction.SetMode(mode.copy(point = IntOffset(pixel.x.toInt(), pixel.y.toInt()))))
             }
         }
-        zoomEnabled -> Modifier.pointerInput(photoSize, fit) {
-            val size = photoSize ?: return@pointerInput
-            detectTransformGestures { centroid, pan, factor, _ ->
-                val old = currentView ?: return@detectTransformGestures
-                val screenCenter = currentViewport.center()
-                val scale = (old.scale * factor).coerceIn(fit, 1f)
-                val anchor = old.center + (centroid - screenCenter) / old.scale
-                val center = anchor - (centroid + pan - screenCenter) / scale
-                zoom = if (scale <= fit) null else Camera(scale, center).constrain(size, currentViewport, fit)
+        state.mode == null -> Modifier.pointerInput(Unit) {
+            photoGestures(pager, canSwipe = { zoom == null && exportJob == null }) { centroid, pan, factor ->
+                if (canZoom) transformView(centroid, pan, factor)
             }
         }
         else -> Modifier
@@ -672,8 +783,20 @@ internal fun Editor() {
         }
     }
 
-    fun startExport(photo: ActivePhoto) {
+    // The edit is part of the photo now, so start over from the new file. Its grain is baked in, so add none.
+    fun photoReplaced(replaced: Uri) {
+        Thumbnails.forget(replaced)
+        val input = replaced.toString()
+        forgetPages(input)
+        forgetRecents(setOf(input))
+        if (state.uri != input) return
+        original = null
+        dispatch(EditorAction.Open(RecentEdit(input, state.title, Random.nextLong(), Edit().with(Tool.Grain, 0f))))
+    }
+
+    fun startExport(photo: ActivePhoto, replacement: PhotoReplacement? = null) {
         val input = original ?: return
+        if (exportJob != null || photo.photo.uri.toString() != state.uri) return
         exportCancel.set(false)
         exportMessage = null
         exported = null
@@ -691,32 +814,79 @@ internal fun Editor() {
                     }
                 }
                 exported = savePhoto(context, renderer, photo.photo, layout, exportSeed, exportEdit, snapshot.retouches,
-                    exportCancel) {
+                    exportCancel, replacement) {
                     progress = it
                 }
-                exportMessage = "Saved to your gallery"
+                exportMessage = if (replacement != null) "Original replaced" else "Saved to your gallery"
             } catch (cancelled: CancellationException) {
-                exportMessage = "Export cancelled"
+                exportMessage = if (replacement?.done?.get() == true) "Original replaced" else "Export cancelled"
                 throw cancelled
             } catch (error: Exception) {
                 exportMessage = error.message ?: "Could not export the photo"
             } finally {
                 if (prepareLens) renderer.clearExportLens()
                 exportJob = null
+                if (replacement?.done?.get() == true) photoReplaced(replacement.uri)
             }
         }
         exportJob?.start()
     }
 
+    // The photo Android is asking about in its replace or delete dialog.
+    var asked by rememberSaveable { mutableStateOf<String?>(null) }
+    val replacer = rememberLauncherForActivityResult(StartIntentSenderForResult()) { result ->
+        val photo = current
+        if (result.resultCode == Activity.RESULT_OK && photo != null && photo.photo.uri.toString() == asked) {
+            startExport(photo, PhotoReplacement(photo.photo.uri))
+        }
+    }
+    val deleter = rememberLauncherForActivityResult(StartIntentSenderForResult()) { result ->
+        val deleted = asked
+        if (result.resultCode == Activity.RESULT_OK && deleted != null) {
+            Thumbnails.forget(deleted.toUri())
+            forgetPages(deleted)
+            forgetRecents(setOf(deleted))
+            if (state.uri == deleted) {
+                val next = neighbour(1) ?: neighbour(-1)
+                original = null
+                if (next != null) turnTo(next) else dispatch(EditorAction.ClosePhoto)
+            }
+            album = album - deleted
+        }
+    }
+    val mediaPhoto = uri?.toUri()?.takeIf { it.isMediaImage() }
+
     if (uri == null) {
         Gallery(recents, open = { chosen ->
-            val selected = chosen.toString()
-            openPhoto(recents.firstOrNull { it.uri == selected } ?: RecentEdit(selected, "Photo", Random.nextLong(), Edit()))
-        }, resume = ::openPhoto, openPicker = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) })
+            browsingEdited = false
+            openPhoto(chosen.toString())
+        }, resume = { entry ->
+            browsingEdited = true
+            openPhoto(entry)
+        }, openPicker = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) })
     } else Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         run {
             Box(Modifier.fillMaxWidth().weight(1f).background(background)) {
-                Box(Modifier.fillMaxSize().layerBackdrop(photoBackdrop)) { PreviewSurface(renderer) }
+                val swiping by remember { derivedStateOf { pager.offset != 0f } }
+                val page = pageDistance(viewport.width)
+                Box(Modifier.fillMaxSize().layerBackdrop(photoBackdrop)) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { translationX = pager.offset }) {
+                        PreviewSurface(renderer)
+                        cover?.let {
+                            PhotoPage(it.uri, pages[it.uri], viewport, controlsInset, Modifier.graphicsLayer { alpha = coverFade.value })
+                        }
+                    }
+                    for (step in listOf(-1, 1)) {
+                        val beside = remember(album, uri, step) { neighbour(step) } ?: continue
+                        // Off screen but composed, so its preview is ready when a swipe starts.
+                        key(beside) {
+                            PhotoPage(beside, pages[beside], viewport, controlsInset, Modifier.graphicsLayer {
+                                translationX = pager.offset + step * page
+                                alpha = if (swiping) 1f else 0f
+                            })
+                        }
+                    }
+                }
                 CompositionLocalProvider(LocalGlassBackdrop provides photoBackdrop) {
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.fillMaxWidth().weight(1f)
@@ -734,7 +904,7 @@ internal fun Editor() {
                                 }
                             }
                             val status = photoError ?: renderError ?: shownEraseWork?.title ?: erase?.message
-                                ?: "Opening photo…".takeIf { opening || (active == null && original != null) }
+                                ?: "Opening photo…".takeIf { cover == null && (opening || (active == null && original != null)) }
                             if (status != null) Box(
                                 (if (shownEraseWork != null) {
                                     Modifier.align(Alignment.TopCenter).padding(top = with(LocalDensity.current) { toolbarHeight.toDp() } + 12.dp)
@@ -744,7 +914,7 @@ internal fun Editor() {
                             }
                             EditorToolbar(
                                 Modifier.align(Alignment.TopCenter).onSizeChanged { toolbarHeight = it.height },
-                                state, active != null, comparing, progress.takeIf { exporting }, exportMessage,
+                                state, hasPhoto, comparing, progress.takeIf { exporting }, exportMessage,
                                 dispatch = ::dispatch,
                                 back = ::goBack,
                                 compare = { comparing = it },
@@ -753,7 +923,12 @@ internal fun Editor() {
                                     if (picking) photoError = null
                                     dispatch(EditorAction.ApplyMode)
                                 },
-                                export = { active?.let(::startExport) },
+                                delete = mediaPhoto?.let { photo -> {
+                                    asked = photo.toString()
+                                    val request = MediaStore.createDeleteRequest(resolver, listOf(photo))
+                                    deleter.launch(IntentSenderRequest.Builder(request.intentSender).build())
+                                } },
+                                save = { dispatch(EditorAction.ShowSheet(Sheet.Save)) },
                                 cancelExport = {
                                     exportCancel.set(true)
                                     exportJob?.cancel()
@@ -774,10 +949,9 @@ internal fun Editor() {
                     Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                         .onSizeChanged { controlsInset = it.height + it.height % 2 }) {
                         EditorToolDock(
-                            state, active != null, autoGrain, ::dispatch, ::resetSample,
+                            state, hasPhoto, autoGrain, ::dispatch, ::resetSample,
                             newEraseSession = {
-                                val shown = checkNotNull(active)
-                                EraseState(shown.layout.output, state.edit.retouches, eraseEngine.selectionAvailable)
+                                active?.let { EraseState(it.layout.output, state.edit.retouches, eraseEngine.selectionAvailable) }
                             },
                             remove = ::eraseRemove,
                             modelControls = {
@@ -815,6 +989,20 @@ internal fun Editor() {
                                     val mode = state.mode as? EditorMode.Crop
                                     if (mode != null) dispatch(EditorAction.SetCrop(mode.geometry.copy(ratio = index)))
                                     dismissSheet()
+                                }
+                            }
+                        }
+                        Sheet.Save -> EditorSheet("Save", ::dismissSheet) {
+                            SheetChoice("Save a copy", false, "Adds a new JPEG to Pictures/Grainlegit") {
+                                dismissSheet()
+                                active?.let { startExport(it) }
+                            }
+                            if (mediaPhoto != null) {
+                                SheetChoice("Replace original", false, "Overwrites this photo. This can't be undone.") {
+                                    dismissSheet()
+                                    asked = mediaPhoto.toString()
+                                    val request = MediaStore.createWriteRequest(resolver, listOf(mediaPhoto))
+                                    replacer.launch(IntentSenderRequest.Builder(request.intentSender).build())
                                 }
                             }
                         }

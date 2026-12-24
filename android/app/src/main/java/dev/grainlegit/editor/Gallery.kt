@@ -153,7 +153,7 @@ private val mediaPermissions = arrayOf(
 )
 
 /** Every photo MediaStore can show us, newest first. */
-private fun ContentResolver.loadGallery(): List<GalleryPhoto> {
+internal fun ContentResolver.loadGallery(): List<GalleryPhoto> {
     val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
     val columns = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DATE_TAKEN,
         MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.MIME_TYPE)
@@ -205,13 +205,16 @@ private fun dayLabel(date: LocalDate): String {
 }
 
 /** Thumbnails are small and cheap to recreate, so keep about 48 MiB of them across recompositions. */
-private object Thumbnails {
+internal object Thumbnails {
     private val cache = object : LruCache<String, ImageBitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     private val dispatcher = Dispatchers.IO.limitedParallelism(4)
 
     fun cached(uri: Uri, edge: Int): ImageBitmap? = cache["$uri@$edge"]
+
+    /** Drop the thumbnails of a photo whose file has changed. */
+    fun forget(uri: Uri) = cache.snapshot().keys.filter { it.startsWith("$uri@") }.forEach { cache.remove(it) }
 
     suspend fun load(resolver: ContentResolver, uri: Uri, edge: Int): ImageBitmap? {
         cached(uri, edge)?.let { return it }

@@ -38,6 +38,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 
+/** The strength slider's maximum, so the stocks are easy to tell apart. */
+private fun Edit.atFullStrength() =
+    if (stock.id == "generic") this else with(Tool.StockStrength, rangeMax(Tool.StockStrength))
+
 @Composable
 internal fun FilmStockSheet(
     edit: Edit, generation: Long, renderer: Renderer, seed: Long, loadSource: suspend () -> SourceTile,
@@ -54,7 +58,8 @@ internal fun FilmStockSheet(
             val source = loadSource()
             // Render the options on screen first. Each stock uses the slider's maximum.
             for (stock in filmStocks.drop(firstVisible) + filmStocks.take(firstVisible)) {
-                previews[stock.id] = renderer.stockPreview(source, seed, edit.withStock(stock.id)).asImageBitmap()
+                previews[stock.id] =
+                    renderer.fitPreview(source, seed, edit.withStock(stock.id).atFullStrength()).asImageBitmap()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

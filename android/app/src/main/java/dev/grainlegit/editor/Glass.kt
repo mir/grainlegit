@@ -131,16 +131,22 @@ internal fun GlassDock(
 
 private val glassControlHeight = 40.dp
 
-// A round glass button for the top bar.
+// A round glass button for the top bar. A [prominent] button is frosted white, for the screen's main action.
 @Composable
 internal fun GlassIconButton(
-    label: String, symbol: EditorSymbol, enabled: Boolean = true, selected: Boolean = false, action: () -> Unit,
+    label: String, symbol: EditorSymbol, enabled: Boolean = true, selected: Boolean = false, prominent: Boolean = false,
+    action: () -> Unit,
 ) {
+    val tint = when {
+        prominent && enabled -> glassProminentTint
+        selected -> glassSelectedTint
+        else -> glassTint
+    }
     Box(Modifier.minimumInteractiveComponentSize().size(glassControlHeight)
-        .glassCapsule(if (selected) glassSelectedTint else glassTint)
+        .glassCapsule(tint)
         .clickable(enabled = enabled, role = Role.Button, onClick = action)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Glyph(symbol, if (enabled) ink else muted.copy(alpha = 0.55f))
+        Glyph(symbol, if (!enabled) muted.copy(alpha = 0.55f) else if (prominent) onAccent else ink)
     }
 }
 
@@ -163,7 +169,7 @@ internal fun RowScope.GlassGroupButton(label: String, symbol: EditorSymbol, enab
 // A glass capsule with a text label. A [prominent] button is frosted white, for the screen's main action.
 @Composable
 internal fun GlassButton(text: String, enabled: Boolean = true, prominent: Boolean = false, onClick: () -> Unit) {
-    val tint = if (prominent && enabled) Color.White.copy(alpha = 0.86f) else glassTint
+    val tint = if (prominent && enabled) glassProminentTint else glassTint
     val color = when {
         !enabled -> muted.copy(alpha = 0.55f)
         prominent -> onAccent
@@ -176,6 +182,7 @@ internal fun GlassButton(text: String, enabled: Boolean = true, prominent: Boole
     }
 }
 
+private val glassProminentTint = Color.White.copy(alpha = 0.86f)
 private val glassSelectedTint = Color(0xFF5A5A5A).copy(alpha = 0.6f)
 private val scrim = Color.Black.copy(alpha = 0.35f)
 

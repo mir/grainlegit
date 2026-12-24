@@ -13,9 +13,14 @@ import android.os.SystemClock
 import android.os.Trace
 import android.util.Log
 import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import kotlin.coroutines.resume
@@ -44,7 +49,7 @@ internal object NativeRenderer {
     @JvmStatic external fun padding(edit: FloatArray, width: Int, height: Int): Int
     @JvmStatic external fun filmStocks(): String
     @JvmStatic external fun autoGrainSize(edit: FloatArray, width: Int, height: Int): Float
-    @JvmStatic external fun stockPreview(handle: Long, tile: SourceTile, seed: Long, edit: FloatArray): ByteArray
+    @JvmStatic external fun fitPreview(handle: Long, tile: SourceTile, seed: Long, edit: FloatArray): ByteArray
     @JvmStatic external fun prepareExportLens(handle: Long, tile: SourceTile?, edit: FloatArray?)
     @JvmStatic external fun exportTile(
         handle: Long, tile: SourceTile, x: Int, y: Int, left: Int, top: Int,
@@ -94,7 +99,12 @@ internal class Renderer(context: Context, private val reportError: (String?) -> 
     private var source: Source? = null
     private var uploadedGeneration = 0L
     private var lastFrame: Frame? = null
+    private var lastExact = false
     private var lastError: String? = null
+
+    /** The last source whose exact render reached the screen. */
+    var settled by mutableLongStateOf(0L)
+        private set
     // A changed edit first draws from the grain already on screen, so it follows the finger. Once
     // requests pause, this replaces it with the exact render, which the next request can stop.
     private val refine = Runnable {
@@ -190,9 +200,10 @@ internal class Renderer(context: Context, private val reportError: (String?) -> 
         NativeRenderer.prepareExportLens(handle, tile, edit.packed)
     }
 
-    suspend fun stockPreview(tile: SourceTile, seed: Long, edit: Edit): Bitmap = withTile(tile) {
-        val rgb = NativeRenderer.stockPreview(handle, tile, seed, edit.nativeSettings().packed)
-        rgbBitmap(rgb, tile.size.width, tile.size.height)
+    /** Renders a whole-photo [tile] off screen, exactly as the settled preview shows it. */
+    suspend fun fitPreview(tile: SourceTile, seed: Long, edit: Edit): Bitmap {
+        val rgb = withTile(tile) { NativeRenderer.fitPreview(handle, tile, seed, edit.nativeSettings().packed) }
+        return withContext(Dispatchers.Default) { rgbBitmap(rgb, tile.size.width, tile.size.height) }
     }
 
     fun clearExportLens() {
@@ -299,6 +310,10 @@ internal class Renderer(context: Context, private val reportError: (String?) -> 
                 "original=${frame.compare} crop=${frame.previewToSource != null} " +
                 "grain=${when (result) { LIVE -> "live"; STOPPED -> "stopped"; else -> "exact" }}")
         }
+        if (result == EXACT && lastFrame?.takeIf { it.generation == frame.generation && lastExact } == null) {
+            main.post { settled = frame.generation }
+        }
+        lastExact = result == EXACT
         lastFrame = frame
         report(null)
     }
