@@ -141,7 +141,9 @@ Tap an object and SAM 3.1 selects it on the phone's NPU, or paint over it with t
 - **Hold to compare** with the original, pinch to zoom to 100%, and undo or redo any step.
 - **Auto grain** ✦ picks a grain size that is just visible at your photo's size.
 - **Recent edits** reopen with all their settings and the same grain. Edits made in 0.19 or earlier keep the look they were saved with. Tap **Update look** in the Film or Lens tab to switch one to the current film and lens, and undo to go back.
-- **Save copy** exports a full-resolution JPEG to `Pictures/Grainlegit`, with your film settings stored in the file. Your original photo is never changed.
+- **Swipe** left or right on the whole photo to move to the next or previous one.
+- **Save** exports at full resolution, with your film settings stored in the file. **Save a copy** adds a JPEG to `Pictures/Grainlegit` and leaves your original alone. **Replace original** overwrites the photo with a JPEG and keeps its date, place and camera settings. Android asks you first, and it can't be undone.
+- **Delete** removes the open photo from your phone, after Android asks you to confirm.
 
 ## Film controls
 

@@ -83,7 +83,7 @@ internal enum class Panel(val title: String, val defaultTool: Tool) {
 // Retained for activity state saved by Android 0.2.
 internal enum class ToolGroup { Light, Colour, Detail }
 
-internal enum class Sheet { Stock, Format, Ratio }
+internal enum class Sheet { Stock, Format, Ratio, Save }
 
 private val adjustmentTools = listOf(
     Tool.Exposure, Tool.Brightness, Tool.Highlights, Tool.Shadows, Tool.Contrast, Tool.Whites, Tool.Blacks, Tool.Curves,
@@ -299,7 +299,7 @@ internal fun CropControls(
     }
 }
 
-internal enum class EditorSymbol { Down, Close, Back, Undo, Redo, Compare, Check, Rotate, FlipX, FlipY, Auto, Erase, Lens, Film, Adjust, Share, Delete }
+internal enum class EditorSymbol { Down, Close, Back, Undo, Redo, Compare, Check, Rotate, FlipX, FlipY, Auto, Erase, Lens, Film, Adjust, Share, Delete, Save }
 
 @Composable
 internal fun Glyph(symbol: EditorSymbol, color: Color, modifier: Modifier = Modifier.size(22.dp)) {
@@ -374,6 +374,10 @@ internal fun Glyph(symbol: EditorSymbol, color: Color, modifier: Modifier = Modi
                 line(4f, 6.5f, 20f, 6.5f); line(9.5f, 6.5f, 9.5f, 4f, 14.5f, 4f, 14.5f, 6.5f)
                 line(6f, 6.5f, 7f, 20f, 17f, 20f, 18f, 6.5f)
                 line(10f, 10.5f, 10f, 16f); line(14f, 10.5f, 14f, 16f)
+            }
+            EditorSymbol.Save -> {
+                line(12f, 3.5f, 12f, 15f); line(7.5f, 10.5f, 12f, 15f, 16.5f, 10.5f)
+                line(4.5f, 15f, 4.5f, 20f, 19.5f, 20f, 19.5f, 15f)
             }
             EditorSymbol.FlipY -> {
                 line(3f, 12f, 21f, 12f); line(6f, 9f, 18f, 3f, 18f, 9f, 6f, 9f)

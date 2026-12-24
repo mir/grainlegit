@@ -817,7 +817,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_autoGrainSize(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_stockPreview(
+pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_fitPreview(
     env: JNIEnv,
     _class: JClass,
     handle: jlong,
@@ -826,15 +826,7 @@ pub extern "system" fn Java_dev_grainlegit_editor_NativeRenderer_stockPreview(
     edit: JFloatArray,
 ) -> jni::sys::jbyteArray {
     call(env, |env| {
-        let mut edit = parse_edit(env, &edit)?;
-        // Show each stock at its strength slider's maximum so the picker thumbnails are easy to
-        // tell apart.
-        if let Some(stock) = (edit.film.negative_stock as usize)
-            .checked_sub(1)
-            .and_then(|index| grainlegit::negative_stocks().get(index))
-        {
-            edit.film.stock_strength = stock.max_strength;
-        }
+        let edit = parse_edit(env, &edit)?;
         let pixels = with_engine(handle, |engine| {
             let gpu = &engine.gpu;
             let mut fields = unsafe { env.unsafe_clone() };

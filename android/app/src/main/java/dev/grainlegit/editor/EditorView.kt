@@ -40,7 +40,8 @@ internal fun EditorToolbar(
     modifier: Modifier, state: EditorState, hasPhoto: Boolean, comparing: Boolean,
     exportProgress: Float?, exportMessage: String?,
     dispatch: (EditorAction) -> Unit, back: () -> Unit, compare: (Boolean) -> Unit,
-    apply: () -> Unit, export: () -> Unit, cancelExport: () -> Unit, share: (() -> Unit)?, dismissExportMessage: () -> Unit,
+    apply: () -> Unit, delete: (() -> Unit)?, save: () -> Unit, cancelExport: () -> Unit, share: (() -> Unit)?,
+    dismissExportMessage: () -> Unit,
 ) {
     val mode = state.mode
     val erasing = (mode as? EditorMode.Erase)?.session
@@ -78,7 +79,10 @@ internal fun EditorToolbar(
                 mode != null -> GlassButton("Apply", prominent = true,
                     enabled = (mode !is EditorMode.Balance || mode.sampled != null) && erasing?.busy == null,
                     onClick = apply)
-                else -> GlassButton("Save copy", enabled = hasPhoto, prominent = true, onClick = export)
+                else -> {
+                    if (delete != null) GlassIconButton("Delete photo", EditorSymbol.Delete, action = delete)
+                    GlassIconButton("Save", EditorSymbol.Save, enabled = hasPhoto, prominent = true, action = save)
+                }
             }
         }
         if (exportProgress != null) {
@@ -97,7 +101,7 @@ internal fun EditorToolbar(
 @Composable
 internal fun EditorToolDock(
     state: EditorState, hasPhoto: Boolean, autoGrain: Edit?, dispatch: (EditorAction) -> Unit,
-    resetSample: () -> Unit, newEraseSession: () -> EraseState, remove: () -> Unit,
+    resetSample: () -> Unit, newEraseSession: () -> EraseState?, remove: () -> Unit,
     modelControls: @Composable () -> Unit,
 ) {
     when (val mode = state.mode) {
@@ -135,7 +139,7 @@ internal fun EditorToolDock(
             EditControls(state.panel, { dispatch(EditorAction.SelectPanel(it)) },
                 activeTool, state.edit, { dispatch(EditorAction.SelectTool(it)) },
                 onCrop = { dispatch(EditorAction.SetMode(EditorMode.Crop(state.edit.geometry))) },
-                onErase = { dispatch(EditorAction.SetMode(EditorMode.Erase(newEraseSession()))) },
+                onErase = { newEraseSession()?.let { dispatch(EditorAction.SetMode(EditorMode.Erase(it))) } },
                 showSheet = { dispatch(EditorAction.ShowSheet(it)) },
                 change = { dispatch(EditorAction.UpdateEdit(it)) },
                 start = { dispatch(EditorAction.BeginEdit) },
