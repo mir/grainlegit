@@ -23,6 +23,8 @@ struct Develop {
     nodes: f32,
     radius: u32,
     unused: [u32; 3],
+    /// Shares of red, green and blue in the light of a black-and-white film, then 1. Else zeros.
+    spectrum: [f32; 4],
 }
 
 pub struct DevelopPipeline {
@@ -146,6 +148,9 @@ impl DevelopPipeline {
             nodes: (emulsion::RESPONSE_NODES - 1) as f32 / response.span,
             radius: weights.len() as u32 / 2,
             unused: [0; 3],
+            spectrum: film
+                .spectrum()
+                .map_or([0.0; 4], |[r, g, b]| [r as f32, g as f32, b as f32, 1.0]),
         });
         let weights = gpu.buffer(
             "inhibitor spread",

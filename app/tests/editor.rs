@@ -2,16 +2,18 @@
 #![cfg(target_os = "macos")]
 
 use grainlegit_app::edit::{Edit, Tool};
+use grainlegit_app::engine::THUMBNAILS;
 use grainlegit_app::engine::{Engine, Grain};
 use grainlegit_app::export::Job;
 use grainlegit_app::gallery::{Access, PICTURE_EDGE, Shot};
 use grainlegit_app::geometry::Geometry;
 use grainlegit_app::haptics::Haptic;
+use grainlegit_app::looks::LOOKS;
 use grainlegit_app::photo::{self, Memory, Photo, Source};
 use grainlegit_app::scene::{Paint, Rect, Scene};
 use grainlegit_app::state::{Mode, Panel, Sheet};
 use grainlegit_app::ui::{Notice, Page, Request, Touch, Ui};
-use grainlegit_renderer::{Gain, jpeg::CANCELLED};
+use grainlegit_renderer::{FILTERS, Gain, PAPERS, jpeg::CANCELLED, negative_stocks};
 use std::sync::Arc;
 
 const SIZE: [u32; 2] = [1080, 2160];
@@ -579,15 +581,87 @@ fn stocks_have_previews_and_change_the_photo() {
     editor.press("Film");
     editor.settle();
     let before = editor.screenshot("film.ppm");
-    editor.press("Generic");
+    editor.press("Kodak Portra 400");
     editor.settle();
     assert_eq!(editor.ui.state.sheet, Some(Sheet::Stock));
     editor.screenshot("stocks.ppm");
-    editor.press("Kodak Portra 400");
+    editor.press("Kodak Gold 200");
     editor.settle();
     assert_eq!(editor.ui.state.sheet, None);
-    assert_eq!(editor.ui.state.edit.stock, 1);
-    assert!(editor.screenshot("portra.ppm") != before);
+    assert_eq!(editor.ui.state.edit.stock, 2);
+    assert!(editor.screenshot("gold.ppm") != before);
+}
+
+#[test]
+fn a_look_is_one_step_and_its_print_can_be_changed() {
+    let mut editor = Editor::new(pictured());
+    editor.settle();
+    editor.press("Looks");
+    let before = editor.settle();
+    let previews = before.thumbnails.clone().expect("previews");
+    assert_eq!(previews.edits.len(), LOOKS.len());
+    let natural = editor.screenshot("looks.ppm");
+    editor.press("Vivid");
+    let after = editor.settle();
+    // The same previews, so that none of them has to be rendered again.
+    assert_eq!(after.thumbnails, Some(previews));
+    assert!(editor.screenshot("vivid.ppm") != natural);
+    let look = editor.ui.state.edit.look().unwrap();
+    assert_eq!(LOOKS[look].name, "Vivid");
+
+    let [from, to] = [0.6, 0.0].map(|share| editor.slider(share));
+    editor.drag(from, to);
+    let weak = editor.settle();
+    assert_eq!(weak.thumbnails, after.thumbnails);
+    let edit = &editor.ui.state.edit;
+    assert_eq!(edit.look(), Some(look));
+    assert_eq!(edit.get(Tool::Grain), 0.0);
+    assert!(edit.native().film.bypass(), "as it came from the camera");
+    editor.screenshot("look-weak.ppm");
+    editor.ui.state.undo();
+    assert_eq!(editor.ui.state.edit.get(Tool::LookStrength), 1.0);
+
+    editor.press("Print");
+    editor.settle();
+    let vivid = editor.screenshot("print.ppm");
+    let [from, to] = [0.6, 1.0].map(|share| editor.slider(share));
+    editor.drag(from, to);
+    editor.settle();
+    assert_eq!(editor.ui.state.edit.get(Tool::PaperStrength), 1.5);
+    assert!(editor.screenshot("print-strong.ppm") != vivid);
+    editor.press("Gloss");
+    let sheet = editor.settle();
+    assert_eq!(editor.ui.state.sheet, Some(Sheet::Paper));
+    assert_eq!(sheet.thumbnails.unwrap().edits.len(), PAPERS.len() + 1);
+    editor.screenshot("papers.ppm");
+    editor.press("Matte");
+    assert_eq!(editor.ui.state.edit.look(), None);
+    for _ in 0..3 {
+        editor.ui.state.undo();
+    }
+    assert_eq!(editor.ui.state.edit, Edit::default());
+}
+
+#[test]
+fn filters_are_offered_for_black_and_white_film() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Film");
+    editor.settle();
+    assert!(editor.find("Filter").is_none());
+    let classic = LOOKS.iter().position(|look| look.name == "Classic");
+    let classic = editor.ui.state.edit.with_look(classic.unwrap());
+    editor.ui.state.commit(classic);
+    editor.press("Filter");
+    editor.settle();
+    editor.screenshot("filters.ppm");
+    editor.press("Red");
+    assert_eq!(FILTERS[editor.ui.state.edit.filter].id, "red");
+    assert_eq!(editor.ui.state.sheet, None);
+}
+
+#[test]
+fn every_look_has_a_preview() {
+    assert!(LOOKS.len().max(negative_stocks().len() + 1) <= THUMBNAILS as usize);
 }
 
 #[test]
@@ -613,6 +687,8 @@ fn white_balance_makes_the_tapped_area_neutral() {
         size: [1000, 1500],
         rgba,
     });
+    // Neither a film nor a paper should tint it.
+    editor.ui.state.commit(Edit::plain());
     editor.press("WB picker");
     assert!(!editor.ui.state.can_apply());
     editor.tap([540.0, 700.0]);

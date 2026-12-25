@@ -35,6 +35,18 @@ uv run --python 3.14 scripts/estimate-grain.py \
   --vision3 VISION3-500T-Color-Negative-Film-7219-TECHNICAL-DATA.pdf
 ```
 
+## Black-and-white films
+
+| Stock | Published RMS × 1000 | Source |
+|---|---|---|
+| Tri-X 400 | 17 | [Kodak F-4017](https://www.kodakprofessional.com/sites/default/files/wysiwyg/film/f4017_trix_320400.pdf) |
+| T-Max 400 | 10 | D-76, [Kodak F-4043](https://kodakprofessional.com/sites/default/files/wysiwyg/pro/resources/f4043_TMax_400.pdf) |
+| T-Max P3200 | 18 | D-76, [Kodak F-4001](https://business.kodakmoments.com/sites/default/files/files/products/F4001.pdf) |
+
+These are diffuse RMS granularity at net density 1 through a 48 µm aperture. The three layers of the model respond alike and are mixed by luma, which averages out part of their grain, so each layer is fitted to the figure divided by 0.75. Cloud sizes, coarse fractions, tone curves, colour sensitivity and the filters are **estimates**. Grain is assumed to grow with the square root of density. Ilford publishes no granularity for HP5 Plus, so it is not included.
+
+`scripts/fit-film-model.py` without a directory fits only these films.
+
 ## Grain, tone and colour by exposure
 
 `scripts/fit-film-model.py` fits the negatives of film model 2 and writes them to `emulsions.json`. `negatives-0.19.json` holds the earlier ones for older edits. The script starts from the 0.19 cloud sizes and rescales the dye loads, so that each stock still meets its target above at its reference density. Put the datasheets in one directory under the file names in `CURVES`, then run:

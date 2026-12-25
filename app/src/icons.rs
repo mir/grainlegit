@@ -20,6 +20,8 @@ pub enum Icon {
     Film,
     Adjust,
     Share,
+    Looks,
+    Print,
 }
 
 /// Points along a cubic curve, without the first one.
@@ -48,6 +50,16 @@ impl Icon {
                 .collect::<Vec<_>>()
         };
         match self {
+            // Two overlapping pictures.
+            Icon::Looks => vec![
+                line(&[4., 8., 15., 8., 15., 20., 4., 20., 4., 8.]),
+                line(&[8., 8., 8., 4., 20., 4., 20., 16., 15., 16.]),
+            ],
+            // A picture on its paper.
+            Icon::Print => vec![
+                line(&[4., 3., 20., 3., 20., 21., 4., 21., 4., 3.]),
+                line(&[7.5, 6.5, 16.5, 6.5, 16.5, 15., 7.5, 15., 7.5, 6.5]),
+            ],
             Icon::Share => vec![
                 circle(17.5, 5.5, 2.5),
                 circle(6.5, 12., 2.5),

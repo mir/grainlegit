@@ -34,7 +34,72 @@ pub struct Settings {
     /// 1 is the film and lens model of app version 0.19, which edits and exports without this
     /// field keep. 2 is the current one.
     pub film_model: u32,
+    /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
+    pub paper: u32,
+    /// Blend from the scan (0) to the paper (1), and beyond.
+    pub paper_strength: f64,
+    pub paper_contrast: f64,
+    pub paper_brightness: f64,
+    /// From the deepest black (-1) to a faded one (+1).
+    pub paper_black: f64,
+    /// From cold (-1) to warm (+1).
+    pub paper_tone: f64,
+    /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
+    pub filter: u32,
 }
+
+/// A colour filter for black-and-white film.
+pub struct Filter {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// What it does to a picture.
+    pub effect: &'static str,
+    /// The share of red, green and blue light that it lets through. Estimates.
+    light: [f64; 3],
+}
+
+const fn filter(
+    id: &'static str,
+    name: &'static str,
+    effect: &'static str,
+    light: [f64; 3],
+) -> Filter {
+    Filter {
+        id,
+        name,
+        effect,
+        light,
+    }
+}
+
+/// Saved edits hold the id, but [Settings::filter] is the place in this list, so only append.
+pub static FILTERS: [Filter; 5] = [
+    filter(
+        "none",
+        "None",
+        "All colours as the film sees them",
+        [1.0; 3],
+    ),
+    filter(
+        "yellow",
+        "Yellow",
+        "Slightly darker skies",
+        [1.0, 0.92, 0.25],
+    ),
+    filter(
+        "orange",
+        "Orange",
+        "Darker skies, clearer skin",
+        [1.0, 0.5, 0.06],
+    ),
+    filter("red", "Red", "Almost black skies", [1.0, 0.1, 0.02]),
+    filter(
+        "green",
+        "Green",
+        "Lighter leaves, darker lips",
+        [0.3, 1.0, 0.3],
+    ),
+];
 
 pub const FILM_MODEL: u32 = 2;
 
@@ -46,6 +111,9 @@ pub struct Stock {
     /// whose look is already strong blow out well before 4.
     #[serde(default = "full_strength_range")]
     pub max_strength: f64,
+    /// How strongly a black-and-white film responds to red, green and blue light.
+    #[serde(default)]
+    pub spectrum: Option<[f64; 3]>,
 }
 
 fn full_strength_range() -> f64 {
@@ -91,13 +159,21 @@ impl Default for Settings {
             print_medium: 0,
             negative_stock: 0,
             film_model: 1,
+            paper: 0,
+            paper_strength: 1.0,
+            paper_contrast: 0.0,
+            paper_brightness: 0.0,
+            paper_black: 0.0,
+            paper_tone: 0.0,
+            filter: 0,
         }
     }
 }
 
 impl Settings {
     pub fn effective_negative_stock(&self) -> u32 {
-        if self.stock_strength == 0.0 {
+        // Without its strength, a black-and-white film is still black and white.
+        if self.stock_strength == 0.0 && self.spectrum().is_none() {
             0
         } else {
             self.negative_stock
@@ -109,6 +185,41 @@ impl Settings {
         self.film_model < 2
     }
 
+    /// The share of red, green and blue light in the exposure of a black-and-white film, through
+    /// its filter. A filter changes colours and leaves greys alone, as if the exposure made up for
+    /// it. None for a colour film.
+    pub fn spectrum(&self) -> Option<[f64; 3]> {
+        let stock = negative_stocks().get(self.negative_stock.checked_sub(1)? as usize)?;
+        let filter = FILTERS.get(self.filter as usize).unwrap_or(&FILTERS[0]);
+        let film = stock.spectrum?;
+        let light: [f64; 3] = std::array::from_fn(|i| film[i] * filter.light[i]);
+        let sum: f64 = light.iter().sum();
+        Some(light.map(|share| share / sum))
+    }
+
+    /// Whether the scan is printed on paper, or changed by the controls of the print.
+    pub fn prints(&self) -> bool {
+        (self.paper != 0 && self.paper_strength > 0.0)
+            || self.paper_contrast != 0.0
+            || self.paper_brightness != 0.0
+            || self.paper_black != 0.0
+            || self.paper_tone != 0.0
+    }
+
+    /// These settings with the default print, for what does not depend on it.
+    pub fn without_print(self) -> Self {
+        let scan = Self::default();
+        Self {
+            paper: scan.paper,
+            paper_strength: scan.paper_strength,
+            paper_contrast: scan.paper_contrast,
+            paper_brightness: scan.paper_brightness,
+            paper_black: scan.paper_black,
+            paper_tone: scan.paper_tone,
+            ..self
+        }
+    }
+
     pub fn bypass(&self) -> bool {
         self.grain <= 1e-6
             && self.effective_negative_stock() == 0
@@ -117,6 +228,7 @@ impl Settings {
             && self.print_medium == 0
             && self.scan_blur == 0.0
             && self.scan_aperture == 1.0
+            && !self.prints()
     }
 }
 
@@ -139,6 +251,9 @@ mod tests {
                 "portra-800",
                 "ultramax-400",
                 "superia-xtra-400",
+                "tri-x-400",
+                "t-max-400",
+                "t-max-p3200",
             ]
         );
 
@@ -147,7 +262,15 @@ mod tests {
             .filter(|stock| stock.max_strength != 4.0)
             .map(|stock| (stock.id.as_str(), stock.max_strength))
             .collect();
-        assert_eq!(capped, [("vision3-500t", 2.0), ("portra-800", 2.0)]);
+        let mono = ["tri-x-400", "t-max-400", "t-max-p3200"];
+        let expected = [&["vision3-500t", "portra-800"][..], &mono].concat();
+        assert_eq!(
+            capped,
+            expected.iter().map(|id| (*id, 2.0)).collect::<Vec<_>>()
+        );
+        for stock in stocks {
+            assert_eq!(stock.spectrum.is_some(), mono.contains(&&*stock.id));
+        }
     }
 
     #[test]

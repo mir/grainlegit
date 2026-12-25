@@ -1,8 +1,10 @@
 //! The settings of an edit, saved in the format of the Kotlin app before 0.22.
 
 use crate::geometry::Geometry;
+use crate::looks::{LOOKS, NATURAL};
 use grainlegit_renderer::{
-    Adjust, Edit as Native, FILM_MODEL, Lens, Settings, auto_grain_size, negative_stocks,
+    Adjust, Edit as Native, FILM_MODEL, FILTERS, Lens, PAPERS, Settings, auto_grain_size,
+    negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -96,6 +98,12 @@ tools! {
     Yellow "Blue light" -4.0 4.0 0.0 80 " EV" false;
     ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false;
     Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false;
+    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false;
+    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false;
+    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false;
+    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false;
+    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false;
+    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
     Vertical "Vertical" -30.0 30.0 0.0 120 "°" false;
@@ -134,9 +142,19 @@ impl Tool {
             Tool::GrainTone if value < -0.005 => format!("Shadows {}%", round(-value * 100.0)),
             Tool::GrainTone if value > 0.005 => format!("Highlights {}%", round(value * 100.0)),
             Tool::GrainTone => "Even".into(),
+            Tool::PaperTone if value < -0.005 => format!("Cool {}%", round(-value * 100.0)),
+            Tool::PaperTone if value > 0.005 => format!("Warm {}%", round(value * 100.0)),
+            Tool::PaperTone => "Neutral".into(),
+            Tool::PaperBlack if value < -0.005 => format!("Deep {}%", round(-value * 100.0)),
+            Tool::PaperBlack if value > 0.005 => format!("Faded {}%", round(value * 100.0)),
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
             _ => format!("{}%", round(value * 100.0) + 0.0),
         }
+    }
+
+    /// Whether it corrects the photo, whatever film it is on.
+    pub fn adjusts(self) -> bool {
+        self <= Tool::Sharpen
     }
 
     /// Stops on the slider when `top` narrows its upper end. They keep their size.
@@ -203,6 +221,12 @@ pub struct Edit {
     pub stock: usize,
     pub format: usize,
     pub medium: u32,
+    /// Its place in [FILTERS]. Only black-and-white films use it.
+    pub filter: usize,
+    /// Its place in [PAPERS] plus one. Zero is the bare scan.
+    pub paper: usize,
+    /// The look that it began with, as its place in [LOOKS].
+    pub(crate) look: Option<usize>,
     pub balance: [f32; 3],
     /// RGB, red, green and blue, each at five fixed points.
     pub curves: [[f32; 5]; 4],
@@ -213,19 +237,49 @@ pub struct Edit {
 
 pub const NEUTRAL_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
+/// The edit of a photo that was not edited yet.
 impl Default for Edit {
     fn default() -> Self {
+        Self::plain().with_look(NATURAL)
+    }
+}
+
+pub fn paper_name(paper: usize) -> &'static str {
+    match paper {
+        0 => "None",
+        paper => PAPERS[paper - 1].name,
+    }
+}
+
+fn paper_id(paper: usize) -> &'static str {
+    match paper {
+        0 => "none",
+        paper => PAPERS[paper - 1].id,
+    }
+}
+
+impl Edit {
+    /// A scan of the generic film, without a print.
+    pub fn plain() -> Self {
         Self {
             values: BTreeMap::new(),
             stock: 0,
             format: 2,
             medium: 0,
+            filter: 0,
+            paper: 0,
+            look: None,
             balance: [1.0; 3],
             curves: [NEUTRAL_CURVE; 4],
             geometry: Geometry::default(),
             stock_grain_mix: true,
             film_model: FILM_MODEL,
         }
+    }
+
+    /// Whether the film has no colours.
+    pub fn is_mono(&self) -> bool {
+        self.stock > 0 && negative_stocks()[self.stock - 1].spectrum.is_some()
     }
 }
 
@@ -290,6 +344,10 @@ impl Edit {
         if stock != self.stock {
             self.stock = stock;
             self.values.remove(&Tool::StockStrength);
+            // The film model of 0.19 has no black-and-white films.
+            if self.is_mono() {
+                self.film_model = FILM_MODEL;
+            }
         }
         self
     }
@@ -337,13 +395,25 @@ impl Edit {
             print_grain: printed(Tool::PrintGrain, 1.0),
             scan_blur: wide(Tool::ScanBlur),
             scan_aperture: wide(Tool::Aperture),
-            grain_colour: wide(Tool::GrainColour),
+            // Silver has no colour.
+            grain_colour: if self.is_mono() {
+                0.0
+            } else {
+                wide(Tool::GrainColour)
+            },
             grain_strength: wide(Tool::GrainStrength),
             grain_tone: wide(Tool::GrainTone),
             stock_strength: wide(Tool::StockStrength),
             print_medium: self.medium,
             negative_stock: self.stock as u32,
             film_model: self.film_model,
+            paper: self.paper as u32,
+            paper_strength: wide(Tool::PaperStrength),
+            paper_contrast: wide(Tool::PaperContrast),
+            paper_brightness: wide(Tool::PaperBrightness),
+            paper_black: wide(Tool::PaperBlack),
+            paper_tone: wide(Tool::PaperTone),
+            filter: self.filter as u32,
         };
         let [r, g, b] = self.balance;
         let adjust = Adjust {
@@ -394,6 +464,9 @@ impl Edit {
             "stock": stock_id(self.stock),
             "format": self.format,
             "medium": self.medium,
+            "filter": FILTERS[self.filter].id,
+            "paper": paper_id(self.paper),
+            "look": self.look.map(|look| LOOKS[look].name),
             "balance": self.balance.map(f64::from),
             "curves": self.curves.map(|curve| curve.map(f64::from)),
             "geometry": self.geometry.save(),
@@ -421,6 +494,15 @@ impl Edit {
             stock: (0..=negative_stocks().len()).find(|&stock| stock_id(stock) == id)?,
             format: (saved["format"].as_u64()? as usize).min(FORMATS.len() - 1),
             medium: saved["medium"].as_u64()?.min(2) as u32,
+            // Edits from before there were prints have none.
+            filter: FILTERS
+                .iter()
+                .position(|filter| saved["filter"] == filter.id)
+                .unwrap_or(0),
+            paper: (0..=PAPERS.len())
+                .find(|&paper| saved["paper"] == paper_id(paper))
+                .unwrap_or(0),
+            look: LOOKS.iter().position(|look| saved["look"] == look.name),
             balance: numbers(&saved["balance"])?.try_into().ok()?,
             curves: curves
                 .iter()
@@ -474,6 +556,7 @@ mod tests {
         assert_eq!(native.film.negative_width, 56.0);
         assert_eq!(native.film.negative_stock, edit.stock as u32);
         assert_eq!(native.lens.aperture, 2.0);
+        assert!(!native.film.prints(), "no print that it was not saved with");
         assert!(edit.save().get("retouches").is_none());
         assert_eq!(Edit::restore(&edit.save()), Some(edit));
     }

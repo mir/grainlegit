@@ -42,7 +42,10 @@ pub enum Action {
     UpdateModel,
     Show(Sheet),
     CloseSheet,
+    Look(usize),
     Stock(usize),
+    Filter(usize),
+    Paper(usize),
     Format(usize),
     Ratio(usize),
     CropTool(Tool),
@@ -238,7 +241,7 @@ pub struct Ui {
     held: Option<f32>,
     /// A tap on a slider, which waits for a second one.
     tapped: Option<(Ruler, f32, f64)>,
-    rows: [Scroll; 5],
+    rows: [Scroll; 7],
     list: Scroll,
     thumb: Spring,
     tab: Spring,
@@ -251,8 +254,10 @@ pub struct Ui {
 }
 
 /// The rows that remember how far they scrolled.
-const CROP_ROW: usize = 3;
-const STOCK_ROW: usize = 4;
+/// The first ones belong to the panels.
+const CROP_ROW: usize = 5;
+/// The pictures of the open sheet.
+const PICTURE_ROW: usize = 6;
 
 impl Default for Ui {
     fn default() -> Self {

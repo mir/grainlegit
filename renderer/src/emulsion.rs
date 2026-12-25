@@ -115,7 +115,10 @@ fn material(settings: &Settings, print: bool) -> Material {
     if index == 0 {
         return generic;
     }
-    let stock = stocks[index as usize - 1];
+    // The first film model has fewer stocks.
+    let Some(&stock) = stocks.get(index as usize - 1) else {
+        return generic;
+    };
     if settings.stock_strength == 1.0 {
         return Material {
             coupled_edges: stock.interlayer,
@@ -996,7 +999,10 @@ mod tests {
 
     #[test]
     fn grain_peaks_in_the_toe_and_neutrals_keep_their_tone() {
-        for stock in 0..=crate::settings::negative_stocks().len() as u32 {
+        let stocks = crate::settings::negative_stocks().iter();
+        // The black-and-white films are newer than film model 1, and their grain is not like dye.
+        let colour = stocks.filter(|stock| stock.spectrum.is_none()).count();
+        for stock in 0..=colour as u32 {
             let settings = Settings {
                 negative_stock: stock,
                 film_model: 2,

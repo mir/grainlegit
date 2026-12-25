@@ -36,9 +36,10 @@ const THUMBNAIL: u32 = 6;
 const PICTURE: u32 = 7;
 const PAGE: u32 = 8;
 
-/// Longest side of a thumbnail, and how many there can be.
-pub const THUMBNAIL_EDGE: u32 = 512;
-const THUMBNAILS: u32 = 16;
+/// Longest side of a thumbnail, and how many there can be. Together they take 16 MB. With 20 MB, the
+/// first exact render after a slider moved took 30 ms longer on an Adreno 840.
+pub const THUMBNAIL_EDGE: u32 = 448;
+pub const THUMBNAILS: u32 = 20;
 /// Photos that can wait beside the open one.
 pub const PAGES: u32 = 3;
 
