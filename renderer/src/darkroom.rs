@@ -10,11 +10,16 @@
 //! Since film model 5, silver papers follow the grades of Ilford Multigrade FB Classic instead, and
 //! colour papers can keep their silver.
 //!
+//! Since film model 6, [crate::mill] makes the sheets, and [crate::enlarger] has the spectra of the
+//! film and a curve for each layer of colour paper.
+//!
 //! Platinum and cyanotype have no layers and no such curve. Since film model 4, [crate::iron] has
 //! their chemistry, and the three layers of the tables hold the substances of the image instead.
 
 use crate::emulsion;
+use crate::enlarger;
 use crate::iron::{self, HUMIDITY, Process, Response, Sheet};
+use crate::mill;
 use crate::paper::{Image, PAPERS, Paper};
 use crate::settings::Settings;
 use bytemuck::{Pod, Zeroable};
@@ -39,6 +44,8 @@ const GELATIN: f64 = 1.53;
 const MIRRORED: f64 = 0.04;
 /// How bright the room is in that mirror, relative to the lamp over the print.
 const ROOM: f64 = 0.06;
+/// How widely the room around the lamp is lit, as the square of the slope that mirrors it.
+const GLOW: f64 = 0.08;
 /// Slope at which a surface mirrors a lamp at 45° to an eye straight above it: tan 22.5°.
 const GLINT: f64 = 0.414_213_562;
 /// Blur of the enlarger's lens and the paper's emulsion, in micrometres on the paper. A good lens
@@ -53,7 +60,7 @@ const NOISE_SLOPE: f64 = 0.864;
 const BANDS: usize = 31;
 type Spectrum = [f64; BANDS];
 
-fn wavelength(band: usize) -> f64 {
+pub fn wavelength(band: usize) -> f64 {
     400.0 + 10.0 * band as f64
 }
 
@@ -77,7 +84,7 @@ const DYES: [Spectrum; 3] = [
 ];
 
 /// Log sensitivity of the red, green and blue layers of the paper from 400 to 730 nm.
-const SENSITIVITY: [[f64; 34]; 3] = [
+pub const SENSITIVITY: [[f64; 34]; 3] = [
     [
         -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -1.35, -1.25, -1.25, -1.15,
         -1.05, -1.05, -1.35, -1.42, -1.38, -1.35, -1.28, -1.15, -1.0, -0.92, -0.9, -0.93, -0.87,
@@ -198,9 +205,8 @@ fn seen(reflectance: impl Fn(usize) -> f64) -> [f64; 3] {
 
 /// How the layers of the paper see those of the negative: rows for the paper, columns for the
 /// film. Each row adds up to one, because the filters of the enlarger are set for a neutral grey.
-static CROSSTALK: LazyLock<[[f64; 3]; 3]> = LazyLock::new(|| {
-    // A halogen lamp at 3200 K, and the dyes of a colour negative.
-    let lamp = |at: f64| at.powi(-5) / ((1.4388e7 / (at * 3200.0)).exp() - 1.0);
+pub static CROSSTALK: LazyLock<[[f64; 3]; 3]> = LazyLock::new(|| {
+    // The dyes of a colour negative.
     let dye = |layer: usize, at: f64| {
         let (peak, width) = [(695.0, 55.0), (550.0, 36.0), (450.0, 34.0)][layer];
         (-0.5 * f64::powi((at - peak) / width, 2)).exp()
@@ -211,7 +217,7 @@ static CROSSTALK: LazyLock<[[f64; 3]; 3]> = LazyLock::new(|| {
         for (band, sensitivity) in SENSITIVITY[paper].iter().enumerate() {
             let at = wavelength(band);
             let grey: f64 = (0..3).map(|layer| 0.6 * dye(layer, at)).sum();
-            let light = lamp(at) * 10_f64.powf(sensitivity - grey);
+            let light = halogen(at) * 10_f64.powf(sensitivity - grey);
             for (layer, sum) in row.iter_mut().enumerate() {
                 *sum += light * dye(layer, at);
             }
@@ -220,6 +226,11 @@ static CROSSTALK: LazyLock<[[f64; 3]; 3]> = LazyLock::new(|| {
         std::array::from_fn(|layer| (1.0 - MASKED) * row[layer] / sum + MASKED * mask[paper][layer])
     })
 });
+
+/// Light of a halogen lamp at 3200 K.
+pub fn halogen(at: f64) -> f64 {
+    at.powi(-5) / ((1.4388e7 / (at * 3200.0)).exp() - 1.0)
+}
 
 /// The dyes of film and paper absorb outside their own bands, which would make greens yellow and
 /// reds dark. The orange mask and the couplers of a negative are made to undo that in the print,
@@ -245,12 +256,7 @@ fn mask() -> [[f64; 3]; 3] {
         let sum: f64 = row.iter().sum();
         row.map(|value| value / sum)
     });
-    let minor = |row: usize, column: usize| {
-        let at = |r: usize, c: usize| mix[(row + r) % 3][(column + c) % 3];
-        at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)
-    };
-    let determinant: f64 = (0..3).map(|c| mix[0][c] * minor(0, c)).sum();
-    std::array::from_fn(|row| std::array::from_fn(|c| minor(c, row) / determinant))
+    enlarger::inverse(&mix)
 }
 
 /// The curve of a silver paper at some contrast, from grade 00 (-1) over 2 (0) to 5 (+1).
@@ -339,9 +345,23 @@ struct Surface {
     roughness: f64,
     /// RMS slope of the texture along each axis.
     slope: f64,
+    /// Whether the room is brighter around the lamp.
+    glow: bool,
 }
 
 impl Surface {
+    /// The surface of a sheet from [mill] as it is made, and with the settings of the print.
+    fn milled(paper: &Paper, settings: &Settings, made: f64, slope: f64) -> Self {
+        let mut paper = *paper;
+        paper.slope = made.sqrt();
+        let even = Self::new(&paper, settings);
+        Self {
+            slope: slope.sqrt() * settings.paper_texture.max(0.0),
+            glow: true,
+            ..even
+        }
+    }
+
     fn new(paper: &Paper, settings: &Settings) -> Self {
         let gloss = settings.paper_gloss.clamp(-1.0, 1.0);
         let target = if gloss > 0.0 { 0.04 } else { 0.32 };
@@ -356,12 +376,21 @@ impl Surface {
         Self {
             roughness: (rms * rms - own).max(0.0016),
             slope: paper.slope * settings.paper_texture.max(0.0),
+            glow: false,
         }
     }
 
     /// Light from the surface of an average spot, which no black of the print can go below.
     fn veil(&self) -> f64 {
-        MIRRORED * ROOM + sheen(self.roughness + 2.0 * self.slope * self.slope)
+        let roughness = self.roughness + 2.0 * self.slope * self.slope;
+        let room = if self.glow {
+            // The mean over all slopes, as the shader has it.
+            let width = GLOW + roughness;
+            GLOW / width * (GLINT * GLINT * (1.0 / GLOW - 1.0 / width)).exp()
+        } else {
+            1.0
+        };
+        MIRRORED * ROOM * room + sheen(roughness)
     }
 }
 
@@ -394,7 +423,12 @@ pub struct Params {
     pub origin: [u32; 2],
     pub seed: [u32; 2],
     silver: f32,
-    unused: [f32; 3],
+    film: f32,
+    film_start: f32,
+    film_scale: f32,
+    relief: f32,
+    glow: f32,
+    unused: [f32; 2],
 }
 
 pub struct Print {
@@ -405,6 +439,10 @@ pub struct Print {
     pub process: Option<Process>,
     /// Whether they are the inks of film model 4.
     pub early: bool,
+    /// The sheet, since film model 6.
+    pub sheet: Option<mill::Params>,
+    /// Hundredths of the unevenness of a coating by hand that the print shows.
+    pub uneven: u32,
     /// Blur of the light on the paper, and of the light in it, in pixels. Zero if neither shows.
     pub spreads: [f64; 2],
 }
@@ -451,8 +489,25 @@ pub fn padding(edge: u32, settings: &Settings) -> u32 {
 /// that were made before papers were simulated.
 pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
     let paper = &paper(settings)?;
-    let surface = Surface::new(paper, settings);
-    let own = Surface::new(paper, &Settings::default());
+    let mill = |settings: &Settings| {
+        let pitch = pitch(edge, settings) / 1000.0;
+        mill::sheet(
+            paper.make,
+            pitch,
+            paper.scatter,
+            paper.process.is_some(),
+            settings,
+        )
+    };
+    let sheet = settings.milled().then(|| mill(settings));
+    let [surface, own] = if let Some(sheet) = &sheet {
+        let plain = Settings::default();
+        let made = mill(&plain).slope;
+        [(settings, sheet.slope), (&plain, made)]
+            .map(|(settings, slope)| Surface::milled(paper, settings, made, slope))
+    } else {
+        [settings, &Settings::default()].map(|settings| Surface::new(paper, settings))
+    };
     let white = luminance(paper.white());
     let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
     let fade = settings.paper_black.clamp(-1.0, 1.0);
@@ -465,7 +520,15 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
     let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
     let graded = (settings.measured() && matches!(paper.image, Image::Silver { .. }))
         .then(|| graded(contrast));
-    let points: &[(f64, f64)] = graded.as_ref().map_or(&CURVE, |points| points);
+    let single = paper.image != Image::Dyes;
+    let spectral = settings.milled() && !single;
+    let curves: [&[(f64, f64)]; 3] = match &graded {
+        Some(points) => [points; 3],
+        None if spectral => enlarger::CURVES.each_ref().map(|curve| &curve[..]),
+        None => [&CURVE; 3],
+    };
+    // The layer that the eye sees most.
+    let points = curves[1];
     let curve = |exposure: f64| follow(points, exposure);
     // The black of a silver paper is its own, whether or not the negative reaches it.
     let scale = if graded.is_some() {
@@ -499,11 +562,17 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         0.0
     };
     let silver = RETAINED * kept;
+    let beyond = if spectral {
+        enlarger::beyond([grade * grey_light; 3])
+    } else {
+        [0.0; 3]
+    };
     let clear: [f64; 3] = std::array::from_fn(|layer| {
         let filter = [-0.09, 0.0, 0.11][layer] * tone;
         let target = (grey * (1.0 - 0.55 * brightness) / (1.0 + silver) + filter).max(0.02);
+        let points = curves[layer];
         let deepest = scale * points[points.len() - 1].1;
-        exposure_for(points, target.min(0.9 * deepest), scale) + grade * grey_light
+        exposure_for(points, target.min(0.9 * deepest), scale) + grade * grey_light + beyond[layer]
     });
     let withheld = |node: usize| {
         let t = node as f64 / (CURVE_NODES - 1) as f64;
@@ -516,13 +585,14 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         (iron.grade, curves.collect())
     } else {
         let curves = (0..CURVE_NODES).map(|node| {
-            let [r, g, b] = clear.map(|clear| (scale * curve(clear - withheld(node))) as f32);
+            let [r, g, b] = std::array::from_fn(|layer| {
+                (scale * follow(curves[layer], clear[layer] - withheld(node))) as f32
+            });
             [r, g, b, 0.0]
         });
         (grade, curves.collect())
     };
 
-    let single = paper.image != Image::Dyes;
     // Sensitive to every colour like Kodak's Panalure, which was made to print colour negatives in
     // black and white. Ordinary paper is blind to red, and would turn skin dark.
     let rows = if single {
@@ -531,6 +601,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         *CROSSTALK
     };
     let pitch = pitch(edge, settings);
+    let unresolved = |shown: f64| 2.0 * (surface.slope * surface.slope - shown).max(0.0);
     let texture = std::array::from_fn(|octave| {
         let cells = paper.cells * [1.0, 2.17][octave] * pitch / 1000.0;
         let slope = surface.slope * [0.8, 0.6][octave];
@@ -539,7 +610,9 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         (cells, slope * resolved)
     });
     let resolved: f64 = texture.iter().map(|(_, slope)| slope * slope).sum();
-    let unresolved = 2.0 * (surface.slope * surface.slope - resolved).max(0.0);
+    let unresolved = unresolved(sheet.as_ref().map_or(resolved, |sheet| {
+        sheet.shown * settings.paper_texture.max(0.0).powi(2)
+    }));
     let tint: [f64; 3] = [
         1.0 - 0.07 * (-tone).max(0.0),
         1.0 - 0.02 * tone.abs(),
@@ -580,8 +653,17 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             origin: [0; 2],
             seed: [0; 2],
             silver: silver as f32,
-            unused: [0.0; 3],
+            film: if spectral { grade as f32 } else { 0.0 },
+            film_start: enlarger::REACH[0] as f32,
+            film_scale: (1.0 / (enlarger::REACH[1] - enlarger::REACH[0])) as f32,
+            relief: settings.paper_texture.max(0.0) as f32,
+            glow: GLOW as f32,
+            unused: [0.0; 2],
         },
+        uneven: sheet
+            .as_ref()
+            .map_or(0, |sheet| (100.0 * sheet.uneven).round() as u32),
+        sheet: sheet.map(|sheet| sheet.params),
         curves,
         process,
         early: !settings.measured(),
@@ -681,10 +763,13 @@ struct Fibres {
     base: Spectrum,
     /// Density of what [Sheet::inks] has, for a unit of each.
     inks: [Spectrum; 3],
+    /// How much of the image their parts hold.
+    parts: iron::Parts,
 }
 
 impl Fibres {
-    fn new(process: Process, paper: &Paper, early: bool) -> Self {
+    /// `uneven` is as in [Print].
+    fn new(process: Process, paper: &Paper, early: bool, uneven: u32) -> Self {
         fn red(at: f64, less: f64) -> f64 {
             1.0 - less / (1.0 + (-(at - 600.0) / 20.0).exp())
         }
@@ -713,6 +798,7 @@ impl Fibres {
         Self {
             base: base(paper.white(), |light| light, |light| light),
             inks: [main, brown, tannate],
+            parts: iron::hidden_parts(f64::from(uneven) / 100.0),
         }
     }
 
@@ -721,7 +807,7 @@ impl Fibres {
             let density = main * self.inks[0][band]
                 + brown * self.inks[1][band]
                 + tannate * self.inks[2][band];
-            self.base[band] * iron::passed(density)
+            self.base[band] * iron::through(&self.parts, density)
         })
     }
 
@@ -753,7 +839,7 @@ impl IronPrint {
     /// as it is made, relative to its white.
     fn new(process: Process, paper: &Paper, settings: &Settings, grey: f64, veil: f64) -> Self {
         let early = !settings.measured();
-        let fibres = Fibres::new(process, paper, early);
+        let fibres = Fibres::new(process, paper, early, 0);
         let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
         let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
         let fade = settings.paper_black.clamp(-1.0, 1.0);
@@ -834,8 +920,8 @@ impl IronPrint {
 
 /// The colour of a print made with iron, like [dyes]. The table has the substances of [Sheet::inks]
 /// in place of the layers.
-pub fn iron_dyes(process: Process, paper: &Paper, early: bool) -> Vec<[f32; 4]> {
-    let fibres = Fibres::new(process, paper, early);
+pub fn iron_dyes(process: Process, paper: &Paper, early: bool, uneven: u32) -> Vec<[f32; 4]> {
+    let fibres = Fibres::new(process, paper, early, uneven);
     let amount = |node: usize| node as f64 / (DYE_NODES - 1) as f64 * IRON_SPAN;
     let root = |inks: [usize; 3]| {
         let [r, g, b] = fibres
@@ -980,7 +1066,7 @@ mod tests {
         let node =
             (grade * printing_density(light) - CURVE_SPAN[0]) * f64::from(print.params.curve_scale);
         let [main, brown, tannate, _] = print.curves[node.round() as usize];
-        let fibres = Fibres::new(print.process.unwrap(), paper, print.early);
+        let fibres = Fibres::new(print.process.unwrap(), paper, print.early, 0);
         let inks = [main, brown, tannate].map(f64::from);
         (fibres.density(inks), fibres.colour(inks))
     }
@@ -1028,7 +1114,7 @@ mod tests {
     fn prussian_blue_has_the_colour_of_the_pigment() {
         // Bailao (2014) measured L* 42.1, a* -8.4, b* -31.1 on watercolour: linear sRGB with
         // little red, and about half as much green as blue.
-        let fibres = Fibres::new(Process::Cyanotype, &PAPERS[CYANOTYPE], false);
+        let fibres = Fibres::new(Process::Cyanotype, &PAPERS[CYANOTYPE], false, 0);
         let [r, g, b] = fibres.colour([2.0, 0.0, 0.0]);
         assert!(
             r < 0.35 * g && (0.45..0.75).contains(&(g / b)),

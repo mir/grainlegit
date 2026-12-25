@@ -5,6 +5,7 @@
 //! from the black of the paper to its white.
 
 use crate::iron::Process;
+use crate::mill::{Make, Pattern};
 use crate::settings::Settings;
 
 /// Nodes of the table that turns an sRGB code value of the scan into one of the print.
@@ -56,6 +57,12 @@ pub struct Paper {
     pub(crate) scatter: f64,
     /// RMS density of a black of density 1 through a 48 µm hole.
     pub(crate) granularity: f64,
+    /// Since film model 6, in place of `cells` and `slope`.
+    pub(crate) make: Make,
+}
+
+const fn pattern(spacing: f64, height: f64) -> Pattern {
+    Pattern { spacing, height }
 }
 
 /// The papers to choose from. Settings hold the place in this list plus one, so only append.
@@ -80,6 +87,7 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.03,
         scatter: 14.0,
         granularity: 0.008,
+        make: Make::Plastic(pattern(0.28, 4.0)),
     },
     Paper {
         id: "warm",
@@ -100,6 +108,7 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.035,
         scatter: 14.0,
         granularity: 0.008,
+        make: Make::Plastic(pattern(0.36, 5.0)),
     },
     Paper {
         id: "gloss",
@@ -120,6 +129,7 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.006,
         scatter: 14.0,
         granularity: 0.008,
+        make: Make::Plastic(pattern(1.2, 0.5)),
     },
     Paper {
         id: "matte",
@@ -140,6 +150,7 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.06,
         scatter: 25.0,
         granularity: 0.01,
+        make: Make::Plastic(pattern(0.13, 2.5)),
     },
     Paper {
         id: "cinema",
@@ -160,6 +171,7 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.025,
         scatter: 14.0,
         granularity: 0.008,
+        make: Make::Plastic(pattern(0.28, 3.4)),
     },
     Paper {
         id: "silver",
@@ -180,6 +192,7 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.025,
         scatter: 14.0,
         granularity: 0.012,
+        make: Make::Plastic(pattern(0.24, 3.0)),
     },
     Paper {
         id: "fibre",
@@ -200,6 +213,10 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.025,
         scatter: 18.0,
         granularity: 0.015,
+        make: Make::Baryta {
+            ripple: pattern(0.9, 5.0),
+            grain: pattern(0.14, 1.2),
+        },
     },
     Paper {
         id: "warm-fibre",
@@ -220,6 +237,10 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.03,
         scatter: 18.0,
         granularity: 0.015,
+        make: Make::Baryta {
+            ripple: pattern(1.1, 7.0),
+            grain: pattern(0.16, 1.7),
+        },
     },
     Paper {
         id: "platinum",
@@ -240,6 +261,10 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.035,
         scatter: 60.0,
         granularity: 0.03,
+        make: Make::Rag {
+            felt: pattern(0.8, 8.0),
+            press: 0.6,
+        },
     },
     Paper {
         id: "cyanotype",
@@ -260,6 +285,10 @@ pub static PAPERS: [Paper; 10] = [
         slope: 0.035,
         scatter: 60.0,
         granularity: 0.03,
+        make: Make::Rag {
+            felt: pattern(1.0, 12.0),
+            press: 0.45,
+        },
     },
 ];
 

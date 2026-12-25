@@ -111,6 +111,8 @@ tools! {
     PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false;
     PaperReversal "Reversal" 0.0 1.0 0.0 20 "" false;
     PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
+    PaperPress "Press" -1.0 1.0 0.0 40 "" false;
+    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
     LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
@@ -158,6 +160,9 @@ impl Tool {
             Tool::PaperGloss if value < -0.005 => format!("Matte {}%", round(-value * 100.0)),
             Tool::PaperGloss if value > 0.005 => format!("Gloss {}%", round(value * 100.0)),
             Tool::PaperGloss => "As made".into(),
+            Tool::PaperPress if value < -0.005 => format!("Hot {}%", round(-value * 100.0)),
+            Tool::PaperPress if value > 0.005 => format!("Rough {}%", round(value * 100.0)),
+            Tool::PaperPress => "As made".into(),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
             _ => format!("{}%", round(value * 100.0) + 0.0),
@@ -443,6 +448,8 @@ impl Edit {
             paper_humidity: wide(Tool::PaperHumidity),
             paper_reversal: wide(Tool::PaperReversal),
             paper_silver: wide(Tool::PaperSilver),
+            paper_press: wide(Tool::PaperPress),
+            paper_coating: wide(Tool::PaperCoating),
             filter: self.filter as u32,
         };
         let [r, g, b] = self.balance;

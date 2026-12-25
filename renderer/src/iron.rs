@@ -35,10 +35,14 @@ const FERRICYANIDE: f64 = 0.3;
 /// image twice. Metal absorbs a little more in the ultraviolet, and Prussian blue less.
 const METAL_SHADE: f64 = 0.6;
 const BLUE_SHADE: f64 = 0.175;
+/// RMS of how unevenly fibres take up the coating, in its logarithm.
+pub const UNEVENNESS: f64 = 0.2;
+/// How much of the image the parts of a paper hold, and the share of such parts.
+pub type Parts = [[f64; 2]; 5];
 /// How much of the image each part of the paper holds, relative to the mean, and the share of such
 /// parts. Fibres take up the coating unevenly, with an RMS of 0.2 in its logarithm. Fitted, one
 /// value for all processes. The nodes are those of Gauss and Hermite.
-const UNEVEN: [[f64; 2]; 5] = [
+const UNEVEN: Parts = [
     [0.241298, 0.011257],
     [0.481751, 0.222076],
     [0.899391, 0.533334],
@@ -232,11 +236,26 @@ impl Sheet {
     }
 }
 
+/// The parts of a paper where a print shows some of the unevenness, so that less is left between
+/// its pixels. `shown` is an RMS, as [UNEVENNESS] is.
+pub fn hidden_parts(shown: f64) -> Parts {
+    if shown == 0.0 {
+        return UNEVEN;
+    }
+    let spread = LN_10 * (UNEVENNESS * UNEVENNESS - shown * shown).max(0.0).sqrt();
+    // The nodes of [UNEVEN], as multiples of its spread.
+    let nodes = [-2.856_970, -1.355_626, 0.0, 1.355_626, 2.856_970];
+    std::array::from_fn(|i| {
+        let amount = (nodes[i] * spread - 0.5 * spread * spread).exp();
+        [amount, UNEVEN[i][1]]
+    })
+}
+
 /// Light that comes back through an image of some mean density. More gets out between the fibres
 /// that hold little of it, so a print looks lighter than its density, and its colours less pure.
-pub fn passed(density: f64) -> f64 {
-    let parts = UNEVEN.iter();
+pub fn through(parts: &Parts, density: f64) -> f64 {
     parts
+        .iter()
         .map(|[amount, share]| share * (-LN_10 * amount * density).exp())
         .sum()
 }
@@ -258,6 +277,10 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn passed(density: f64) -> f64 {
+        through(&UNEVEN, density)
+    }
 
     const PLATINUM: Sheet = Sheet {
         process: Process::Metal,

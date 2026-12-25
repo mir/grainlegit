@@ -43,10 +43,12 @@ const FILM: [Tool; 12] = [
     Tool::BlueCloudSize,
     Tool::Development,
 ];
-const PRINT: [Tool; 12] = [
+const PRINT: [Tool; 14] = [
     Tool::PaperPalladium,
     Tool::PaperHumidity,
     Tool::PaperReversal,
+    Tool::PaperPress,
+    Tool::PaperCoating,
     Tool::PaperSilver,
     Tool::PaperContrast,
     Tool::PaperBrightness,
@@ -58,7 +60,7 @@ const PRINT: [Tool; 12] = [
     Tool::PaperSize,
 ];
 /// The controls of [PRINT] that need a paper.
-const SHEET: &[Tool] = PRINT.split_at(8).1;
+const SHEET: &[Tool] = PRINT.split_at(10).1;
 const LENS: [Tool; 8] = [
     Tool::LensAperture,
     Tool::LensVignette,
@@ -639,13 +641,11 @@ impl Ui {
 
         let mut chips = Vec::new();
         // Model 2 has the current film and lens, except for its development, but its papers were
-        // only tone curves. Models 3 and 4 have older chemistry.
+        // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets.
         let made = match (edit.film_model, self.state.panel) {
             (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
             (2..FILM_MODEL, Panel::Print) if edit.paper > 0 => Some("Older paper"),
-            (2..FILM_MODEL, Panel::Film) if edit.get(Tool::Development) != 0.0 => {
-                Some("Older development")
-            }
+            (2..5, Panel::Film) if edit.get(Tool::Development) != 0.0 => Some("Older development"),
             _ => None,
         };
         if let Some(made) = made {
@@ -718,6 +718,7 @@ impl Ui {
                 Tool::PaperPalladium | Tool::PaperHumidity => process == Some(Process::Metal),
                 Tool::PaperReversal => process == Some(Process::Cyanotype),
                 Tool::PaperSilver => film.keeps_silver(),
+                Tool::PaperPress | Tool::PaperCoating => film.on_rag(),
                 _ => true,
             });
         chips.extend(tools.map(|&entry| {

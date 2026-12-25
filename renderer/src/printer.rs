@@ -2,12 +2,19 @@
 
 use crate::darkroom::{self, DYE_NODES, Print};
 use crate::emulsion::{self, PRINT_SEED_MASK};
+use crate::enlarger;
 use crate::gpu::{COLOR, Gpu, Kernel, LINEAR, Light, entry, sample, storage, uniform, write};
+use crate::memo::Memo;
+use crate::mill;
 use crate::paper::PAPERS;
 use bytemuck::{Pod, Zeroable};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
+
+/// Bindings that sheet.wgsl has, but early-sheet.wgsl does not.
+const SHEET: u32 = 9;
+const SPECTRA: u32 = 10;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -17,23 +24,57 @@ struct Spread {
     unused: i32,
 }
 
-pub struct Printer {
+/// The steps of a print.
+struct Kernels {
     direct: Kernel,
     expose: Kernel,
     spread: Kernel,
     develop: Kernel,
     look: Kernel,
-    /// The colours of each paper that was used so far, by its number, whether it has chemistry, and
-    /// whether that is of film model 4. No setting changes them.
-    dyes: RefCell<BTreeMap<(u32, bool, bool), wgpu::TextureView>>,
 }
 
-impl Printer {
-    pub fn new(gpu: &Gpu) -> Self {
+/// What the colours of a paper depend on: its number, whether it has chemistry, whether that is of
+/// film model 4, and how much of its uneven coating the print shows.
+type DyeKey = (u32, bool, bool, u32);
+
+pub struct Printer {
+    current: Kernels,
+    /// For film models before 6, once there is such an edit.
+    early: OnceCell<Kernels>,
+    make: Kernel,
+    /// The last sheet. It stays the same while most sliders move.
+    sheet: RefCell<Memo<(mill::Params, wgpu::Extent3d), Light>>,
+    /// The colours of each paper that was used so far.
+    dyes: RefCell<BTreeMap<DyeKey, wgpu::TextureView>>,
+    /// The table of [enlarger].
+    spectra: OnceCell<wgpu::TextureView>,
+}
+
+impl Kernels {
+    fn new(gpu: &Gpu, early: bool) -> Self {
+        let source = if early {
+            concat!(
+                include_str!("shaders/print.wgsl"),
+                include_str!("shaders/early-sheet.wgsl")
+            )
+        } else {
+            concat!(
+                include_str!("shaders/print.wgsl"),
+                include_str!("shaders/sheet.wgsl")
+            )
+        };
         let module = gpu
             .device
-            .create_shader_module(wgpu::include_wgsl!("shaders/print.wgsl"));
-        let kernel = |entry, bindings: &[_]| Kernel::new(gpu, &module, entry, bindings);
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("print"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+        let kernel = |entry, bindings: &[_]| {
+            // Only the current sheets have textures of their own.
+            let own = |&(binding, _): &(u32, _)| !early || binding < SHEET;
+            let bindings: Vec<_> = bindings.iter().copied().filter(own).collect();
+            Kernel::new(gpu, &module, entry, &bindings)
+        };
         let negative = (0, sample(false));
         let light = (1, sample(false));
         let info = (3, uniform(size_of::<darkroom::Params>(), false));
@@ -44,12 +85,16 @@ impl Printer {
             multisampled: false,
         };
         let between = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let [dyes, between] = [(5, dyes), (6, between)];
+        let [dyes, between, spectra] = [(5, dyes), (6, between), (SPECTRA, dyes)];
+        let sheet = (SHEET, sample(false));
         let output = (7, write(LINEAR));
         let rgb = (8, write(COLOR));
         Self {
-            direct: kernel("direct", &[negative, info, curves, dyes, between, rgb]),
-            expose: kernel("expose", &[negative, info, output]),
+            direct: kernel(
+                "direct",
+                &[negative, info, curves, dyes, between, rgb, sheet, spectra],
+            ),
+            expose: kernel("expose", &[negative, info, between, output, spectra]),
             spread: kernel(
                 "spread",
                 &[
@@ -59,7 +104,7 @@ impl Printer {
                     output,
                 ],
             ),
-            develop: kernel("develop", &[light, info, curves, output]),
+            develop: kernel("develop", &[light, info, curves, output, sheet]),
             look: kernel(
                 "look",
                 &[
@@ -70,76 +115,10 @@ impl Printer {
                     dyes,
                     between,
                     rgb,
+                    sheet,
                 ],
             ),
-            dyes: RefCell::default(),
         }
-    }
-
-    /// Prints a negative, given as density above its fog. `paper` is as in the settings, and
-    /// `origin` the place of the image in its frame.
-    #[allow(clippy::too_many_arguments)]
-    pub fn print(
-        &self,
-        gpu: &Gpu,
-        encoder: &mut wgpu::CommandEncoder,
-        extent: wgpu::Extent3d,
-        origin: [u32; 2],
-        seed: u64,
-        negative: &Light,
-        paper: u32,
-        print: &Print,
-        output: &wgpu::TextureView,
-    ) {
-        let seed = seed ^ PRINT_SEED_MASK;
-        let mut params = print.params;
-        params.origin = origin;
-        params.seed = [seed as u32, (seed >> 32) as u32];
-        let info = gpu.params(&params);
-        let curves = gpu.table("paper curves", &print.curves);
-        let mut papers = self.dyes.borrow_mut();
-        let dyes = &*papers
-            .entry((paper, print.process.is_some(), print.early))
-            .or_insert_with(|| {
-                let paper = &PAPERS[paper as usize - 1];
-                let table = match print.process {
-                    Some(process) => darkroom::iron_dyes(process, paper, print.early),
-                    None => darkroom::dyes(paper),
-                };
-                dye_texture(gpu, &table)
-            });
-        let negative = entry(0, Resource::TextureView(negative));
-        let info = entry(3, info.as_entire_binding());
-        let curves = entry(4, curves.as_entire_binding());
-        let dyes = entry(5, Resource::TextureView(dyes));
-        let between = entry(6, Resource::Sampler(&gpu.smooth));
-        let rgb = entry(8, Resource::TextureView(output));
-        if print.spreads == [0.0; 2] {
-            let entries = [negative, info, curves, dyes, between, rgb];
-            self.direct.run(gpu, encoder, extent, &entries);
-            return;
-        }
-
-        let [on_paper, in_paper] = print.spreads;
-        let exposed = gpu.linear(extent);
-        let target = entry(7, Resource::TextureView(&exposed));
-        self.expose.run(
-            gpu,
-            encoder,
-            extent,
-            &[negative.clone(), info.clone(), target],
-        );
-        let exposed = self.blur(gpu, encoder, extent, exposed, on_paper);
-        let passed = gpu.linear(extent);
-        let light = entry(1, Resource::TextureView(&exposed));
-        let target = entry(7, Resource::TextureView(&passed));
-        self.develop
-            .run(gpu, encoder, extent, &[light, info.clone(), curves, target]);
-        let scattered = self.blur(gpu, encoder, extent, passed.clone(), in_paper);
-        let light = entry(1, Resource::TextureView(&passed));
-        let scattered = entry(2, Resource::TextureView(&scattered));
-        let entries = [negative, light, scattered, info, dyes, between, rgb];
-        self.look.run(gpu, encoder, extent, &entries);
     }
 
     fn blur(
@@ -181,8 +160,149 @@ impl Printer {
     }
 }
 
-fn dye_texture(gpu: &Gpu, table: &[[f32; 4]]) -> wgpu::TextureView {
-    let side = DYE_NODES as u32;
+impl Printer {
+    pub fn new(gpu: &Gpu) -> Self {
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::include_wgsl!("shaders/mill.wgsl"));
+        let bindings = [
+            (0, uniform(size_of::<mill::Params>(), false)),
+            (1, write(LINEAR)),
+        ];
+        Self {
+            current: Kernels::new(gpu, false),
+            early: OnceCell::new(),
+            make: Kernel::new(gpu, &module, "make", &bindings),
+            sheet: RefCell::default(),
+            dyes: RefCell::default(),
+            spectra: OnceCell::new(),
+        }
+    }
+
+    /// Makes the part of a sheet under an image, or finds it.
+    fn sheet(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        params: mill::Params,
+    ) -> Light {
+        let mut last = self.sheet.borrow_mut();
+        let key = (params, extent);
+        if let Some(sheet) = last.find(&key) {
+            return sheet.clone();
+        }
+        let sheet = gpu.linear(extent);
+        self.make_sheet(gpu, encoder, extent, &params, &sheet);
+        last.keep(key, sheet.clone());
+        sheet
+    }
+
+    pub fn make_sheet(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        params: &mill::Params,
+        sheet: &wgpu::TextureView,
+    ) {
+        let info = gpu.params(params);
+        let entries = [
+            entry(0, info.as_entire_binding()),
+            entry(1, Resource::TextureView(sheet)),
+        ];
+        self.make.run(gpu, encoder, extent, &entries);
+    }
+
+    /// Prints a negative, given as density above its fog. `paper` is as in the settings, and
+    /// `origin` the place of the image in its frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn print(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        origin: [u32; 2],
+        seed: u64,
+        negative: &Light,
+        paper: u32,
+        print: &Print,
+        output: &wgpu::TextureView,
+    ) {
+        let seed = seed ^ PRINT_SEED_MASK;
+        let mut params = print.params;
+        params.origin = origin;
+        params.seed = [seed as u32, (seed >> 32) as u32];
+        let info = gpu.params(&params);
+        let curves = gpu.table("paper curves", &print.curves);
+        let mut papers = self.dyes.borrow_mut();
+        let dyes = &*papers
+            .entry((paper, print.process.is_some(), print.early, print.uneven))
+            .or_insert_with(|| {
+                let paper = &PAPERS[paper as usize - 1];
+                let table = match print.process {
+                    Some(process) => darkroom::iron_dyes(process, paper, print.early, print.uneven),
+                    None => darkroom::dyes(paper),
+                };
+                colour_table(gpu, &table, DYE_NODES)
+            });
+        let sheet = print.sheet.map(|mut params| {
+            params.origin = origin;
+            params.seed = [seed as u32, (seed >> 32) as u32];
+            self.sheet(gpu, encoder, extent, params)
+        });
+        let kernels = if sheet.is_some() {
+            &self.current
+        } else {
+            self.early.get_or_init(|| Kernels::new(gpu, true))
+        };
+        let spectra = self
+            .spectra
+            .get_or_init(|| colour_table(gpu, &enlarger::table(), enlarger::NODES));
+        let spectra = sheet
+            .as_ref()
+            .map(|_| entry(SPECTRA, Resource::TextureView(spectra)));
+        let sheet = sheet
+            .as_ref()
+            .map(|sheet| entry(SHEET, Resource::TextureView(sheet)));
+        let negative = entry(0, Resource::TextureView(negative));
+        let info = entry(3, info.as_entire_binding());
+        let curves = entry(4, curves.as_entire_binding());
+        let dyes = entry(5, Resource::TextureView(dyes));
+        let between = entry(6, Resource::Sampler(&gpu.smooth));
+        let rgb = entry(8, Resource::TextureView(output));
+        if print.spreads == [0.0; 2] {
+            let mut entries = vec![negative, info, curves, dyes, between, rgb];
+            entries.extend(sheet.into_iter().chain(spectra));
+            kernels.direct.run(gpu, encoder, extent, &entries);
+            return;
+        }
+
+        let [on_paper, in_paper] = print.spreads;
+        let exposed = gpu.linear(extent);
+        let target = entry(7, Resource::TextureView(&exposed));
+        let mut entries = vec![negative.clone(), info.clone(), between.clone(), target];
+        entries.extend(spectra);
+        kernels.expose.run(gpu, encoder, extent, &entries);
+        let exposed = kernels.blur(gpu, encoder, extent, exposed, on_paper);
+        let passed = gpu.linear(extent);
+        let light = entry(1, Resource::TextureView(&exposed));
+        let target = entry(7, Resource::TextureView(&passed));
+        let mut entries = vec![light, info.clone(), curves, target];
+        entries.extend(sheet.clone());
+        kernels.develop.run(gpu, encoder, extent, &entries);
+        let scattered = kernels.blur(gpu, encoder, extent, passed.clone(), in_paper);
+        let light = entry(1, Resource::TextureView(&passed));
+        let scattered = entry(2, Resource::TextureView(&scattered));
+        let mut entries = vec![negative, light, scattered, info, dyes, between, rgb];
+        entries.extend(sheet);
+        kernels.look.run(gpu, encoder, extent, &entries);
+    }
+}
+
+/// A table of colours with as many nodes along each side.
+fn colour_table(gpu: &Gpu, table: &[[f32; 4]], nodes: usize) -> wgpu::TextureView {
+    let side = nodes as u32;
     let size = wgpu::Extent3d {
         width: side,
         height: side,
