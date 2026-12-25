@@ -1,7 +1,7 @@
 //! What to draw, in pixels of the screen.
 
 use crate::geometry::Geometry;
-use grainlegit_renderer::{Edit, View};
+use grainlegit_renderer::{CloseUp, Edit, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -75,6 +75,10 @@ pub enum Paint {
     Line([f32; 4], f32),
     /// A layer of the thumbnails, of which this share is used.
     Thumbnail(u32, [f32; 2]),
+    /// The scene's close-up of the paper.
+    CloseUp,
+    /// The paper with this number from close by.
+    Swatch(u32),
     /// A layer of the gallery's pictures.
     Picture(u32),
     /// A layer of the photos beside the open one, of which this share is used.
@@ -97,10 +101,20 @@ pub struct Item {
     pub clip: (Rect, f32),
 }
 
+/// The close-up of what a slider changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Explained {
+    pub now: CloseUp,
+    /// The same with the slider at its usual value. It takes the upper half, if there is one.
+    pub before: Option<CloseUp>,
+}
+
 /// Edits to preview side by side, the most urgent first, each with its layer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Thumbnails {
     pub edits: Vec<(u32, Edit)>,
+    /// Whether each also gets a swatch of its paper, see [Paint::Swatch].
+    pub swatches: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +129,8 @@ pub struct Scene {
     pub beside: Vec<Item>,
     pub items: Vec<Item>,
     pub thumbnails: Option<Thumbnails>,
+    /// What [Paint::CloseUp] shows.
+    pub close_up: Option<Explained>,
 }
 
 impl Scene {

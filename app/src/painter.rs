@@ -35,11 +35,18 @@ const LINE: u32 = 5;
 const THUMBNAIL: u32 = 6;
 const PICTURE: u32 = 7;
 const PAGE: u32 = 8;
+const SWATCH: u32 = 9;
 
 /// Longest side of a thumbnail, and how many there can be. Together they take 16 MB. With 20 MB, the
 /// first exact render after a slider moved took 30 ms longer on an Adreno 840.
 pub const THUMBNAIL_EDGE: u32 = 424;
 pub const THUMBNAILS: u32 = 22;
+/// Side of a swatch of paper, and how many there can be. Four of them share a layer that the
+/// previews of the papers leave free, so they take no memory.
+pub const SWATCH_EDGE: u32 = THUMBNAIL_EDGE / 2;
+pub const SWATCHES: u32 = 20;
+const SWATCH_LAYER: u32 = THUMBNAILS - SWATCHES / 4;
+const CLOSE_UP_LAYER: u32 = THUMBNAILS - 1;
 /// Photos that can wait beside the open one.
 pub const PAGES: u32 = 3;
 
@@ -75,6 +82,7 @@ pub struct Painter {
     pages: wgpu::Texture,
     /// The thumbnails that have a picture.
     ready: [bool; THUMBNAILS as usize],
+    ready_swatches: [bool; SWATCHES as usize],
     targets: Option<Targets>,
 }
 
@@ -182,6 +190,7 @@ impl Painter {
             pictures: layers("gallery", PICTURE_EDGE, PICTURES),
             pages: layers("pages", PREVIEW_EDGE, PAGES),
             ready: [false; THUMBNAILS as usize],
+            ready_swatches: [false; SWATCHES as usize],
             targets: None,
         }
     }
@@ -283,6 +292,7 @@ impl Painter {
 
     pub fn forget_thumbnails(&mut self) {
         self.ready.fill(false);
+        self.ready_swatches.fill(false);
     }
 
     /// Where the picture of a thumbnail goes, before [Self::show_thumbnail].
@@ -292,6 +302,25 @@ impl Painter {
 
     pub fn show_thumbnail(&mut self, layer: u32) {
         self.ready[layer as usize] = true;
+    }
+
+    /// Where the scene's close-up goes from this row on. It takes the place of a thumbnail.
+    pub fn close_up(&self, top: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+        let mut place = corner(&self.thumbnails, CLOSE_UP_LAYER);
+        place.origin.y = top;
+        place
+    }
+
+    /// Where the swatch of a paper goes, before [Self::show_swatch].
+    pub fn swatch(&self, paper: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+        let (layer, [x, y]) = swatch_place(paper);
+        let mut place = corner(&self.thumbnails, layer);
+        [place.origin.x, place.origin.y] = [x * SWATCH_EDGE, y * SWATCH_EDGE];
+        place
+    }
+
+    pub fn show_swatch(&mut self, paper: u32) {
+        self.ready_swatches[paper as usize - 1] = true;
     }
 
     /// Where a photo goes that waits beside the open one.
@@ -444,6 +473,18 @@ impl Painter {
                     quad.kind = THUMBNAIL;
                     quad.data = [*u, *v, *layer as f32, 0.0];
                 }
+                Paint::CloseUp => {
+                    quad.kind = THUMBNAIL;
+                    quad.data = [1.0, 1.0, CLOSE_UP_LAYER as f32, 0.0];
+                }
+                Paint::Swatch(paper) => {
+                    if !self.ready_swatches[*paper as usize - 1] {
+                        continue;
+                    }
+                    let (layer, [x, y]) = swatch_place(*paper);
+                    quad.kind = SWATCH;
+                    quad.data = [x as f32, y as f32, layer as f32, 0.0];
+                }
                 Paint::Page(layer, [u, v]) => {
                     quad.kind = PAGE;
                     quad.data = [*u, *v, *layer as f32, 0.0];
@@ -487,6 +528,12 @@ impl Painter {
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..4, 0..quads.len() as u32);
     }
+}
+
+/// The layer of a swatch, and its column and row there. Papers count from one.
+fn swatch_place(paper: u32) -> (u32, [u32; 2]) {
+    let index = paper - 1;
+    (SWATCH_LAYER + index / 4, [index % 2, index / 2 % 2])
 }
 
 fn corner(texture: &wgpu::Texture, layer: u32) -> wgpu::TexelCopyTextureInfo<'_> {

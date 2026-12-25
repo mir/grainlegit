@@ -3,7 +3,7 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    Adjust, Edit as Native, FILM_MODEL, FILTERS, Lens, PAPERS, Settings, auto_grain_size,
+    Adjust, Edit as Native, FILM_MODEL, FILTERS, Lens, Making, PAPERS, Settings, auto_grain_size,
     negative_stocks,
 };
 use serde_json::{Map, Value, json};
@@ -113,6 +113,33 @@ tools! {
     PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
     PaperPress "Press" -1.0 1.0 0.0 40 "" false;
     PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
+    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true;
+    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false;
+    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false;
+    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false;
+    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false;
+    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false;
+    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false;
+    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false;
+    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false;
+    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true;
+    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false;
+    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false;
+    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false;
+    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false;
+    LeatherPebble "Pebble size" 0.5 2.0 1.0 14 "×" true;
+    LeatherPores "Pores" 0.0 3.0 1.0 60 "×" false;
+    LeatherCreases "Fine creases" 0.0 3.0 1.0 60 "×" false;
+    LeatherWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false;
+    LeatherScars "Scars" 0.0 5.0 1.0 100 "×" false;
+    LeatherPatina "Patina" 0.0 3.0 1.0 60 "×" false;
+    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true;
+    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false;
+    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true;
+    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false;
+    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false;
+    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true;
+    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false;
     LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
@@ -268,6 +295,85 @@ pub fn paper_name(paper: usize) -> &'static str {
     }
 }
 
+/// The controls of how the sheet of a print was made, in their order. Papers mix them with those of
+/// their chemistry and surface.
+pub fn making(paper: usize) -> &'static [Tool] {
+    use Tool::*;
+    match paper_id(paper) {
+        "silk" => &[ClothThreads, ClothSlubs, ClothStretch, ClothBleed],
+        "cotton" => &[
+            ClothThreads,
+            ClothUneven,
+            ClothNeps,
+            ClothStretch,
+            ClothBleed,
+        ],
+        "linen" => &[
+            ClothThreads,
+            ClothUneven,
+            ClothSlubs,
+            ClothGaps,
+            ClothStraw,
+            ClothStretch,
+            ClothBleed,
+        ],
+        "wool" => &[
+            WoolFluff,
+            WoolLength,
+            WoolCurl,
+            WoolTangle,
+            WoolColours,
+            WoolPills,
+        ],
+        "leather" => &[
+            LeatherPebble,
+            LeatherPores,
+            LeatherCreases,
+            LeatherWrinkles,
+            LeatherScars,
+            LeatherPatina,
+        ],
+        // Too smooth for a pattern to show.
+        "gloss" => &[PaperGloss, PaperGrain],
+        "soft" | "warm" | "matte" | "cinema" | "silver" => {
+            &[PaperTexture, PlasticPattern, PaperGloss, PaperGrain]
+        }
+        "fibre" | "warm-fibre" => &[
+            BarytaRipples,
+            BarytaRipple,
+            BarytaTooth,
+            PaperGloss,
+            PaperGrain,
+        ],
+        "platinum" | "cyanotype" => &[
+            PaperPalladium,
+            PaperHumidity,
+            PaperReversal,
+            PaperPress,
+            RagMarks,
+            RagFelt,
+            RagFibres,
+            PaperCoating,
+            PaperGrain,
+        ],
+        _ => &[],
+    }
+}
+
+/// What a control of the sheet is called on a paper, if that says more than its own title.
+pub fn sheet_title(paper: usize, tool: Tool) -> Option<&'static str> {
+    let id = paper_id(paper);
+    Some(match (tool, id) {
+        (Tool::PaperTexture, "soft" | "warm" | "matte" | "cinema" | "silver") => "Pattern depth",
+        (Tool::PaperTexture, _) if paper > 0 => "Relief",
+        (Tool::PaperGrain, "fibre" | "warm-fibre") => "Silver grain",
+        (Tool::PaperGrain, "platinum") => "Metal grain",
+        (Tool::PaperGrain, "cyanotype") => "Pigment grain",
+        (Tool::PaperGrain, _) if paper > 0 => "Dye grain",
+        _ => return None,
+    })
+}
+
 fn paper_id(paper: usize) -> &'static str {
     match paper {
         0 => "none",
@@ -362,6 +468,28 @@ impl Edit {
         }
     }
 
+    /// Without what else changes the tones, which could hide what this tool does.
+    pub fn alone(&self, tool: Tool) -> Self {
+        const TONES: [Tool; 7] = [
+            Tool::CameraExposure,
+            Tool::Development,
+            Tool::PaperContrast,
+            Tool::PaperBrightness,
+            Tool::PaperBlack,
+            Tool::PaperTone,
+            Tool::PaperSilver,
+        ];
+        let mut edit = self.clone();
+        edit.balance = Self::plain().balance;
+        edit.curves = [NEUTRAL_CURVE; 4];
+        edit.values.retain(|&other, _| {
+            // A look is made of tones.
+            let tones = tool != Tool::LookStrength && TONES.contains(&other);
+            other == tool || !(other.adjusts() || tones)
+        });
+        edit
+    }
+
     pub fn with(mut self, tool: Tool, value: f32) -> Self {
         self.set(tool, value);
         self
@@ -454,6 +582,35 @@ impl Edit {
             paper_silver: wide(Tool::PaperSilver),
             paper_press: wide(Tool::PaperPress),
             paper_coating: wide(Tool::PaperCoating),
+            making: Making {
+                threads: wide(Tool::ClothThreads),
+                uneven: wide(Tool::ClothUneven),
+                slubs: wide(Tool::ClothSlubs),
+                neps: wide(Tool::ClothNeps),
+                gaps: wide(Tool::ClothGaps),
+                straw: wide(Tool::ClothStraw),
+                stretch: wide(Tool::ClothStretch),
+                bleed: wide(Tool::ClothBleed),
+                fluff: wide(Tool::WoolFluff),
+                length: wide(Tool::WoolLength),
+                curl: wide(Tool::WoolCurl),
+                tangle: wide(Tool::WoolTangle),
+                colours: wide(Tool::WoolColours),
+                pills: wide(Tool::WoolPills),
+                pebble: wide(Tool::LeatherPebble),
+                pores: wide(Tool::LeatherPores),
+                creases: wide(Tool::LeatherCreases),
+                wrinkles: wide(Tool::LeatherWrinkles),
+                scars: wide(Tool::LeatherScars),
+                patina: wide(Tool::LeatherPatina),
+                pattern: wide(Tool::PlasticPattern),
+                ripples: wide(Tool::BarytaRipples),
+                ripple: wide(Tool::BarytaRipple),
+                tooth: wide(Tool::BarytaTooth),
+                marks: wide(Tool::RagMarks),
+                felt: wide(Tool::RagFelt),
+                fibres: wide(Tool::RagFibres),
+            },
             filter: self.filter as u32,
         };
         let [r, g, b] = self.balance;
@@ -639,6 +796,54 @@ mod tests {
         let bleached = edit.with(Tool::PaperSilver, 0.0);
         assert_eq!(bleached.native().film.paper_silver, 0.0);
         assert_eq!(Edit::restore(&bleached.save()), Some(bleached));
+    }
+
+    #[test]
+    fn a_tool_alone_keeps_its_film_and_paper() {
+        let edit = Edit::plain()
+            .with(Tool::Exposure, 2.0)
+            .with(Tool::Contrast, 0.5)
+            .with(Tool::PaperTone, 0.5)
+            .with(Tool::Grain, 2.0);
+        let alone = edit.alone(Tool::Contrast);
+        assert_eq!(
+            alone,
+            Edit::plain()
+                .with(Tool::Contrast, 0.5)
+                .with(Tool::Grain, 2.0)
+        );
+        assert_eq!(edit.alone(Tool::LookStrength).get(Tool::PaperTone), 0.5);
+    }
+
+    #[test]
+    fn a_sheet_is_as_it_was_made_until_told_otherwise() {
+        // These have settings of their own.
+        const SHARED: [Tool; 8] = [
+            Tool::PaperTexture,
+            Tool::PaperGloss,
+            Tool::PaperGrain,
+            Tool::PaperPalladium,
+            Tool::PaperHumidity,
+            Tool::PaperReversal,
+            Tool::PaperPress,
+            Tool::PaperCoating,
+        ];
+        assert_eq!(Edit::default().native().film.making, Making::default());
+        let mut tools = std::collections::BTreeSet::new();
+        for paper in 1..=PAPERS.len() {
+            for &tool in making(paper) {
+                let mut edit = Edit::plain();
+                edit.paper = paper;
+                edit.set(tool, tool.spec().max);
+                if SHARED.contains(&tool) {
+                    continue;
+                }
+                tools.insert(tool);
+                assert_ne!(edit.native().film.making, Making::default(), "{tool:?}");
+                assert_eq!(Edit::restore(&edit.save()), Some(edit));
+            }
+        }
+        assert_eq!(tools.len(), 27);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use wgpu::{BindingResource as Resource, TextureFormat, TextureUsages as Usage};
 pub const COLOR: TextureFormat = TextureFormat::Rgba8Unorm;
 pub const LIGHT: TextureFormat = TextureFormat::Rgba32Float;
 /// Linear light before the film, and the density of its layers.
+pub const SIGNED: TextureFormat = TextureFormat::Rgba8Snorm;
 pub const LINEAR: TextureFormat = TextureFormat::Rgba16Float;
 /// How much memory plates that are waiting for reuse may hold.
 const SPARE_LIGHT_BYTES: u64 = 192 * 1024 * 1024;
@@ -401,6 +402,11 @@ impl Gpu {
         self.pooled(extent, LINEAR)
     }
 
+    /// For how the threads of a cloth lie.
+    pub fn signed(&self, extent: wgpu::Extent3d) -> Light {
+        self.pooled(extent, SIGNED)
+    }
+
     fn pooled(&self, extent: wgpu::Extent3d, format: TextureFormat) -> Light {
         let mut lights = self.lights.borrow_mut();
         let spare = |(size, kind, light): &(wgpu::Extent3d, TextureFormat, Light)| {
@@ -428,7 +434,11 @@ impl Gpu {
         for index in (0..lights.len()).rev() {
             let (size, format, light) = &lights[index];
             if Rc::strong_count(light) == 1 {
-                let texel = if *format == LIGHT { 16 } else { 8 };
+                let texel = match *format {
+                    LIGHT => 16,
+                    SIGNED => 4,
+                    _ => 8,
+                };
                 let bytes = u64::from(size.width) * u64::from(size.height) * texel;
                 if kept + bytes > limit {
                     lights.remove(index);

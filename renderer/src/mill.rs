@@ -15,6 +15,8 @@
 //! and 8.5 µm for rough ones. Which paper gets which height, the spacings and the unevenness of a
 //! brush are estimates.
 
+use crate::cloth::{self, Cloth};
+use crate::hide::{self, Hide};
 use crate::iron::UNEVENNESS;
 use crate::settings::Settings;
 use bytemuck::{Pod, Zeroable};
@@ -29,14 +31,40 @@ pub struct Pattern {
     pub height: f64,
 }
 
+impl Pattern {
+    /// As steep as before, but with larger or smaller bumps.
+    fn sized(self, size: f64) -> Self {
+        let size = size.clamp(0.25, 4.0);
+        Self {
+            spacing: size * self.spacing,
+            height: size * self.height,
+        }
+    }
+
+    fn raised(self, height: f64) -> Self {
+        Self {
+            height: height.max(0.0) * self.height,
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Make {
     /// Paper between two sheets of plastic, one of which a roller patterns as it cools.
     Plastic(Pattern),
     /// Fibres under baryta, and gelatin that ripples as it dries in the air, over a finer grain.
-    Baryta { ripple: Pattern, grain: Pattern },
+    Baryta {
+        ripple: Pattern,
+        grain: Pattern,
+    },
     /// Bare cotton paper, with the pattern of the felt. `press` is how far it was flattened.
-    Rag { felt: Pattern, press: f64 },
+    Rag {
+        felt: Pattern,
+        press: f64,
+    },
+    Cloth(Cloth),
+    Hide(Hide),
 }
 
 /// RMS height of the fibres on top of a rag paper before the press, in micrometres.
@@ -103,14 +131,35 @@ pub struct Params {
     press: f32,
     coat_mean: f32,
     fibres: u32,
-    pub origin: [u32; 2],
-    pub seed: [u32; 2],
+    origin: [u32; 2],
+    seed: [u32; 2],
     unused: [u32; 2],
+}
+
+/// The numbers for the shader that makes a sheet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Recipe {
+    Paper(Params),
+    Cloth(cloth::Params),
+    Hide(hide::Params),
+}
+
+impl Recipe {
+    /// The part of the sheet at `origin`. Each seed has a sheet of its own.
+    pub fn at(mut self, origin: [u32; 2], seed: [u32; 2]) -> Self {
+        let (place, number) = match &mut self {
+            Self::Paper(params) => (&mut params.origin, &mut params.seed),
+            Self::Cloth(params) => (&mut params.origin, &mut params.seed),
+            Self::Hide(params) => (&mut params.origin, &mut params.seed),
+        };
+        [*place, *number] = [origin, seed];
+        self
+    }
 }
 
 /// A sheet as a print shows it.
 pub struct Sheet {
-    pub params: Params,
+    pub recipe: Recipe,
     /// Mean square of its slope along each axis, and how much of that the pixels show.
     pub slope: f64,
     pub shown: f64,
@@ -120,7 +169,7 @@ pub struct Sheet {
 
 /// How far a sheet that is seen by light from its depth is shaded by a slope of its surface, if
 /// that light spreads as far as `scatter` and the shape is as wide as `width`, in millimetres.
-fn shading(coated: bool, scatter: f64, width: f64) -> f64 {
+pub fn shading(coated: bool, scatter: f64, width: f64) -> f64 {
     // A matte surface under a lamp at 45° gets lighter by just its slope. In gelatin, the light falls
     // at 27.5° instead, whose tangent is 0.52, and less than half of what comes back has not
     // bounced inside, where it loses its direction.
@@ -145,9 +194,15 @@ fn left(press: f64) -> f64 {
 /// `coat` says whether a print is made by hand on it.
 pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settings) -> Sheet {
     let scatter = scatter / 1000.0;
+    match make {
+        Make::Cloth(cloth) => return cloth.made(&settings.making).sheet(pitch, scatter),
+        Make::Hide(hide) => return hide.made(&settings.making).sheet(pitch, scatter),
+        _ => {}
+    }
     let coated = !matches!(make, Make::Rag { .. });
     let mut params = Params::zeroed();
     let [mut slope, mut shown, mut uneven] = [0.0; 3];
+    let making = &settings.making;
     let mut pattern = |pattern: Pattern, regular: bool, left: f64| {
         let [square, steep] = if regular {
             [ROLLER_SQUARE, ROLLER_SLOPE]
@@ -173,10 +228,15 @@ pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settin
     };
 
     match make {
-        Make::Plastic(roller) => params.bumps[1] = pattern(roller, true, 1.0),
+        // Made above.
+        Make::Cloth(_) | Make::Hide(_) => {}
+        Make::Plastic(roller) => {
+            params.bumps[1] = pattern(roller.sized(making.pattern), true, 1.0);
+        }
         Make::Baryta { ripple, grain } => {
+            let ripple = ripple.sized(making.ripple).raised(making.ripples);
             params.bumps[1] = pattern(ripple, false, 1.0);
-            params.bumps[2] = pattern(grain, false, 1.0);
+            params.bumps[2] = pattern(grain.raised(making.tooth), false, 1.0);
         }
         Make::Rag { felt, press } => {
             let change = settings.paper_press.clamp(-1.0, 1.0);
@@ -187,14 +247,13 @@ pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settin
             };
             // Hot plates also pack the whole sheet closer. Under a light press, the felt sinks in.
             let packed = 1.0 + 0.6 * change.min(0.0);
-            let felt = Pattern {
-                height: felt.height * packed * (1.0 + change.max(0.0)),
-                ..felt
-            };
-            let fibre_height = FIBRE_HEIGHT * packed;
+            // Together with a light press, deeper marks would be holes without any light.
+            let rough = (making.marks.max(0.0) * (1.0 + change.max(0.0))).min(3.0);
+            let felt = felt.sized(making.felt).raised(packed * rough);
+            let fibre_height = FIBRE_HEIGHT * packed * making.fibres.max(0.0);
             let left = left(press);
             // Heights in units of all that goes into the press.
-            let all = felt.height.hypot(fibre_height);
+            let all = felt.height.hypot(fibre_height).max(1e-3);
             params.press = press as f32;
             params.bumps[0] = Bumps {
                 height: (felt.height / all / BUMP_SQUARE.sqrt()) as f32,
@@ -235,7 +294,8 @@ pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settin
             if coat {
                 let care = settings.paper_coating.clamp(0.0, 3.0);
                 let amount = |share: f64| UNEVENNESS * share.sqrt();
-                let along_fibres = amount(ALONG_FIBRES) * high / square.sqrt();
+                let along_fibres =
+                    making.fibres.max(0.0) * amount(ALONG_FIBRES) * high / square.sqrt();
                 let patches = care * amount(IN_PATCHES) * kept(PATCH, pitch);
                 let strokes = care * amount(IN_STROKES) * kept(STROKE[1], pitch);
                 params.coat = (LN_10 * along_fibres) as f32;
@@ -252,7 +312,7 @@ pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settin
         }
     }
     Sheet {
-        params,
+        recipe: Recipe::Paper(params),
         slope,
         shown,
         uneven,

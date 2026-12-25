@@ -1,17 +1,21 @@
 //! Lays the controls out, and remembers where they can be touched.
 
-use super::sheet::{LOOK_WIDTH, Pictures};
+use super::sheet::{LOOK_WIDTH, Pictures, SWATCH_RING};
 use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
-use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, stock_name};
+use crate::edit::{
+    Edit, FORMATS, NEUTRAL_CURVE, Tool, making, paper_name, sheet_title, stock_name,
+};
 use crate::gallery::Tab;
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
 use crate::looks::LOOKS;
 use crate::photo::{PREVIEW_EDGE, fit};
-use crate::scene::{Color, Item, Paint, Rect, Scene, Thumbnails};
+use crate::scene::{Color, Explained, Item, Paint, Rect, Scene, Thumbnails};
 use crate::state::{Mode, Panel, Sheet};
-use grainlegit_renderer::{FILM_MODEL, FILTERS, PAPERS, Process, negative_stocks};
+use grainlegit_renderer::{
+    CloseUp, FILM_MODEL, FILTERS, PAPERS, Process, Subject, negative_stocks,
+};
 
 const ADJUST: [Tool; 14] = [
     Tool::Exposure,
@@ -114,6 +118,7 @@ impl Ui {
     pub fn scene(&mut self) -> Scene {
         let mut canvas = Canvas::new(self.size, self.density);
         let mut page = None;
+        let mut close_up = None;
         if self.browsing() {
             self.gallery.lay_out(&mut canvas, self.size, self.insets);
             page = Some(std::mem::take(&mut canvas.items));
@@ -130,6 +135,7 @@ impl Ui {
             }
             self.lay_out_toolbar(&mut canvas);
             self.lay_out_dock(&mut canvas);
+            close_up = self.lay_out_close_up(&mut canvas);
             self.lay_out_sheet(&mut canvas);
         }
         self.lay_out_message(&mut canvas);
@@ -152,7 +158,79 @@ impl Ui {
             beside,
             items: canvas.items,
             thumbnails,
+            close_up,
         }
+    }
+
+    /// What the slider under a finger changes, in a small picture above it: the sheet from close by,
+    /// or a chart with the usual value over the present one.
+    fn lay_out_close_up(&self, canvas: &mut Canvas<Target>) -> Option<Explained> {
+        let (Gesture::Slide(ruler), Some(_)) = (self.gesture, self.held) else {
+            return None;
+        };
+        let tool = ruler.tool;
+        let mut edit = self.state.edit.clone();
+        let simulated = edit.native().film.darkroom();
+        let pitch = close_up_pitch(tool).filter(|_| simulated);
+        let subject = match pitch {
+            Some(pitch) => Subject::Sheet {
+                pitch,
+                // Black shows how much light the surface mirrors.
+                outline: matches!(tool, Tool::ClothBleed | Tool::PaperGloss),
+            },
+            None => chart(tool)?,
+        };
+        let side = self.dp(CLOSE_UP);
+        let right = self.size[0] - self.dp(12.0);
+        let bottom = self.size[1] - self.insets[1] - self.dock_height() - self.dp(12.0);
+        let place = Rect::new(right - side, bottom - side, side, side);
+        let radius = self.dp(20.0);
+        canvas.paint(place, radius, ACCENT, Paint::CloseUp);
+        let mut before = None;
+        if pitch.is_none() {
+            edit = edit.alone(tool);
+            // A lens has most of its faults only while it is open.
+            let open = shows_until(tool).is_some_and(|stop| edit.get(Tool::LensAperture) >= stop);
+            if open {
+                edit.set(Tool::LensAperture, Tool::LensAperture.spec().min);
+            }
+            let usual = match tool {
+                Tool::LookStrength => edit.with_look_strength(edit.initial(tool)),
+                _ => edit.clone().with(tool, edit.initial(tool)),
+            };
+            let middle = place.center()[1];
+            canvas.fill(
+                Rect::new(place.x, middle - self.dp(0.75), side, self.dp(1.5)),
+                0.0,
+                SWATCH_RING,
+            );
+            for (edit, bottom) in [(&usual, middle), (&edit, place.bottom())] {
+                let mut label = tool.display(edit.get(tool));
+                if open {
+                    label += " at f/1.4";
+                }
+                let width = canvas.text_width(&label, SMALL, true) + self.dp(14.0);
+                let pill = Rect::around(
+                    [place.center()[0], bottom - self.dp(16.0)],
+                    width,
+                    self.dp(20.0),
+                );
+                canvas.fill(pill, self.dp(10.0), LABEL);
+                canvas.centered(&label, pill.center(), SMALL, true, INK);
+            }
+            before = Some(CloseUp {
+                edit: usual.native(),
+                subject,
+            });
+        }
+        canvas.paint(place, radius, SWATCH_RING, Paint::Ring(self.dp(1.5)));
+        Some(Explained {
+            now: CloseUp {
+                edit: edit.native(),
+                subject,
+            },
+            before,
+        })
     }
 
     /// The previews of the open sheet, or of the looks.
@@ -164,6 +242,7 @@ impl Ui {
                 edits: places
                     .map(|place| (place as u32, edit(place).native()))
                     .collect(),
+                swatches: false,
             }
         }
         match self.state.sheet {
@@ -175,11 +254,14 @@ impl Ui {
                 }
                 edit
             })),
-            Some(Sheet::Paper) => Some(from(preview.paper, PAPERS.len() + 1, |paper| {
-                let mut edit = preview.clone();
-                edit.paper = paper;
-                edit
-            })),
+            Some(Sheet::Paper) => Some(Thumbnails {
+                swatches: true,
+                ..from(preview.paper, PAPERS.len() + 1, |paper| {
+                    let mut edit = preview.clone();
+                    edit.paper = paper;
+                    edit
+                })
+            }),
             // Always in the same order, so that choosing a look does not render them again.
             _ if self.state.panel == Panel::Looks
                 && self.state.mode.is_none()
@@ -710,8 +792,19 @@ impl Ui {
         ];
         let film = edit.native().film;
         let (simulated, process) = (film.darkroom(), film.process());
-        let tools = tools
+        // Those of the sheet itself come first. Older film models don't have them.
+        let own = match self.state.panel {
+            Panel::Print if simulated && film.milled() => making(edit.paper),
+            _ => &[],
+        };
+        // Cloth and leather have no emulsion, and the ripples and the tooth of baryta, or the felt
+        // and the fibres of rag, have a height each. What an edit changed can still be undone.
+        let has = |own_tool: Tool| own.is_empty() || own.contains(&own_tool);
+        let changed = |tool: Tool| edit.get(tool) != tool.spec().initial;
+        let cloth = own.iter().any(|tool| !PRINT.contains(tool)) && !has(Tool::PaperGrain);
+        let tools = own
             .iter()
+            .chain(tools.iter().filter(|tool| !own.contains(tool)))
             .filter(|tool| !(mono && coloured.contains(tool)))
             .filter(|tool| simulated || !SHEET.contains(tool))
             .filter(|tool| match tool {
@@ -719,12 +812,18 @@ impl Ui {
                 Tool::PaperReversal => process == Some(Process::Cyanotype),
                 Tool::PaperSilver => film.keeps_silver(),
                 Tool::PaperPress | Tool::PaperCoating => film.on_rag(),
+                Tool::PaperGrain => has(Tool::PaperGrain),
+                Tool::PaperTexture => {
+                    cloth || has(Tool::PaperTexture) || changed(Tool::PaperTexture)
+                }
                 _ => true,
             });
         chips.extend(tools.map(|&entry| {
+            let named = sheet_title(edit.paper, entry).filter(|_| !own.is_empty());
+            let title = named.unwrap_or_else(|| chip_title(entry));
             let chip = Chip {
                 selected: entry == tool,
-                ..Chip::new(chip_title(entry), Action::Tool(entry))
+                ..Chip::new(title, Action::Tool(entry))
             };
             match entry {
                 Tool::Curves | Tool::WhiteBalance => chip,
@@ -1047,6 +1146,71 @@ impl Chip {
             None => canvas.centered(&self.label, [x, y], BODY, true, color),
         }
         canvas.target(slot, Target::Act(self.action));
+    }
+}
+
+/// Side of the close-up above the slider.
+const CLOSE_UP: f32 = 148.0;
+
+/// Millimetres of the sheet in a pixel of the close-up, so that what a tool changes is in it and
+/// large enough to see. None if it does not change the sheet.
+fn close_up_pitch(tool: Tool) -> Option<f64> {
+    Some(match tool {
+        Tool::ClothBleed | Tool::RagFibres => 0.01,
+        Tool::BarytaTooth | Tool::LeatherPores | Tool::PaperGrain | Tool::WoolCurl => 0.0175,
+        Tool::ClothGaps | Tool::WoolLength | Tool::WoolTangle => 0.025,
+        Tool::ClothThreads
+        | Tool::WoolFluff
+        | Tool::WoolColours
+        | Tool::LeatherPebble
+        | Tool::LeatherCreases
+        | Tool::PaperTexture
+        | Tool::PaperGloss
+        | Tool::PaperPress
+        | Tool::PlasticPattern
+        | Tool::BarytaRipples
+        | Tool::BarytaRipple
+        | Tool::RagMarks => 0.03,
+        Tool::RagFelt | Tool::ClothUneven | Tool::ClothNeps | Tool::ClothStraw => 0.05,
+        Tool::ClothSlubs | Tool::ClothStretch | Tool::WoolPills | Tool::LeatherWrinkles => 0.1,
+        Tool::PaperCoating | Tool::LeatherScars | Tool::LeatherPatina => 0.16,
+        _ => return None,
+    })
+}
+
+/// Behind the values on a chart.
+const LABEL: Color = [0.07, 0.07, 0.07, 0.72];
+
+/// The chart that shows best what a tool does. None where the photo itself says it all.
+fn chart(tool: Tool) -> Option<Subject> {
+    use Tool::*;
+    Some(match tool {
+        Exposure | Brightness | Highlights | Shadows | Contrast | Whites | Blacks
+        | CameraExposure | Development | PaperContrast | PaperBrightness | PaperBlack
+        | PaperPalladium | PaperHumidity | PaperReversal => Subject::Greys,
+        Grain | GrainSize | GrainColour | GrainStrength | GrainTone | GrainLoad
+        | CoarseFraction | RedCloudSize | GreenCloudSize | BlueCloudSize | PrintGrain
+        | Enlargement | Aperture => Subject::Grain,
+        Sharpen | EnlargerBlur | ScanBlur => Subject::Lines,
+        LensAperture | LensVignette | LensSoftness | LensWarmth | LensSaturation => Subject::Wall,
+        LensGlow | LensGhosts => Subject::Lamps,
+        LensHaze => Subject::Window,
+        PaperSize => Subject::Print,
+        Straighten | Horizontal | Vertical => return None,
+        _ => Subject::Colours,
+    })
+}
+
+/// The aperture from which on nothing of a fault of the lens is left.
+fn shows_until(tool: Tool) -> Option<f32> {
+    match tool {
+        Tool::LensVignette
+        | Tool::LensHaze
+        | Tool::LensSoftness
+        | Tool::LensWarmth
+        | Tool::LensSaturation => Some(5.6),
+        Tool::LensGhosts => Some(2.8),
+        _ => None,
     }
 }
 

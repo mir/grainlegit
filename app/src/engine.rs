@@ -1,12 +1,17 @@
 //! Owns the GPU. It develops the photo only when the edit or the view changed.
 
 use crate::geometry::{Geometry, Layout, Matrix};
-pub use crate::painter::THUMBNAILS;
-use crate::painter::{Painter, THUMBNAIL_EDGE, glass};
+use crate::painter::{Painter, SWATCH_EDGE, THUMBNAIL_EDGE, glass};
+pub use crate::painter::{SWATCHES, THUMBNAILS};
 use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, Read, fit};
-use crate::scene::{Rect, Scene, Thumbnails};
-use grainlegit_renderer::{Developed, Edit, Export, Film, Memo, Pixels, Tile, View};
+use crate::scene::{Explained, Rect, Scene, Thumbnails};
+use grainlegit_renderer::{
+    CloseUp, Developed, Edit, Export, Film, Memo, Pixels, Subject, Tile, View,
+};
 use std::path::Path;
+
+/// Millimetres of the sheet in a pixel of a swatch.
+const SWATCH_PITCH: f64 = 0.0175;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Grain {
@@ -31,8 +36,11 @@ pub struct Engine {
     developed: Memo<(Seen, Edit, View), (Grain, Option<wgpu::BindGroup>)>,
     /// The glass that the backdrop was blurred for.
     backdrop: Memo<(u64, Vec<Rect>), ()>,
-    /// How many thumbnails are done.
+    /// How many thumbnails and swatches are done, which take turns.
     thumbnails: Memo<(u64, Thumbnails, Geometry), usize>,
+    close_up: Memo<Explained, ()>,
+    /// The upper half of it.
+    before: Memo<CloseUp, ()>,
 }
 
 /// From pixels of a scaled-down frame to those of the scaled-down photo.
@@ -68,6 +76,8 @@ impl Engine {
             developed: Memo::default(),
             backdrop: Memo::default(),
             thumbnails: Memo::default(),
+            close_up: Memo::default(),
+            before: Memo::default(),
         })
     }
 
@@ -194,6 +204,7 @@ impl Engine {
         if scene.page.is_some() {
             return Ok(Grain::Exact);
         }
+        self.close_up(scene)?;
         self.frame(scene.geometry)?;
         let seen = [self.framed.version(), self.detail.version()];
         let key = (seen, scene.edit, scene.view);
@@ -212,6 +223,41 @@ impl Engine {
         Ok(grain)
     }
 
+    /// Renders the close-up of a scene, which has to follow a slider.
+    fn close_up(&mut self, scene: &Scene) -> Result<(), String> {
+        let Some(wanted) = &scene.close_up else {
+            return Ok(());
+        };
+        // A thumbnail was or will be in the same place.
+        if self.thumbnails.value().is_some() {
+            self.thumbnails.forget();
+            self.painter.forget_thumbnails();
+            self.close_up.forget();
+            self.before.forget();
+        }
+        let side = THUMBNAIL_EDGE;
+        let Some(before) = &wanted.before else {
+            self.before.forget();
+            if self.close_up.find(wanted).is_none() {
+                let target = self.painter.close_up(0);
+                self.film.close_up(target, &wanted.now, [side; 2])?;
+                self.close_up.keep(wanted.clone(), ());
+            }
+            return Ok(());
+        };
+        let half = [side, side / 2];
+        if self.before.find(before).is_none() {
+            self.film.close_up(self.painter.close_up(0), before, half)?;
+            self.before.keep(before.clone(), ());
+        }
+        if self.close_up.find(wanted).is_none() {
+            let target = self.painter.close_up(half[1]);
+            self.film.close_up(target, &wanted.now, half)?;
+            self.close_up.keep(wanted.clone(), ());
+        }
+        Ok(())
+    }
+
     /// Renders one more thumbnail, and returns whether there was one to render.
     pub fn thumbnail(&mut self, scene: &Scene) -> Result<bool, String> {
         let (Some(wanted), Some(&(size, base))) = (&scene.thumbnails, self.photo.value()) else {
@@ -222,15 +268,35 @@ impl Engine {
         let key = (self.photo.version(), wanted.clone(), *geometry);
         if self.thumbnails.find(&key).is_none() {
             self.painter.forget_thumbnails();
+            self.close_up.forget();
+            self.before.forget();
             self.thumbnails.keep(key, 0);
         }
         let Some(done) = self.thumbnails.value_mut() else {
             return Ok(false);
         };
-        let Some((layer, edit)) = wanted.edits.get(*done) else {
+        let kinds = if wanted.swatches { 2 } else { 1 };
+        let Some((layer, edit)) = wanted.edits.get(*done / kinds) else {
             return Ok(false);
         };
+        let swatch = *done % kinds == 1;
         *done += 1;
+        if swatch {
+            let paper = edit.film.paper;
+            if paper > 0 {
+                let target = self.painter.swatch(paper);
+                let close_up = CloseUp {
+                    edit: *edit,
+                    subject: Subject::Sheet {
+                        pitch: SWATCH_PITCH,
+                        outline: false,
+                    },
+                };
+                self.film.close_up(target, &close_up, [SWATCH_EDGE; 2])?;
+                self.painter.show_swatch(paper);
+            }
+            return Ok(true);
+        }
         let layout = Layout::new(size, geometry);
         let extent = fit(layout.output, THUMBNAIL_EDGE);
         let matrix = preview_matrix(&layout, extent, base).floats();
