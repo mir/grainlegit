@@ -672,9 +672,7 @@ pub fn response(settings: &Settings) -> Response {
     let contrast = profile.image_density_range / (1.0 / knee).asinh();
     // Scene light reaches 16× white in a photo with a gain map.
     let span = contrast * (16.0 * settings.exposure.exp2().max(1.0) / knee).asinh();
-    let slopes = profile
-        .development_sensitivity
-        .map(|sensitivity| (settings.development * sensitivity / 2.0).exp2());
+    let slopes = slopes(&profile, settings);
     let stops: [f64; SHIFT_NODES] = std::array::from_fn(|index| {
         let t = index as f64 / (SHIFT_NODES - 1) as f64;
         SHIFT_STOPS[0] + t * (SHIFT_STOPS[1] - SHIFT_STOPS[0])
@@ -708,6 +706,34 @@ pub fn response(settings: &Settings) -> Response {
         span: span as f32,
         layers,
     }
+}
+
+/// Contrast in stops for some development, as its slope at the start and how it levels off.
+///
+/// Colour film: the curves of Kodak Portra 800 (E-4040) at EI 800, 1600 and 3200 are 1.20 and 1.32
+/// times as steep. Black-and-white film: those of Tri-X 400 in D-76 (F-4017) are 1.27 times as steep
+/// after Kodak's time for a two-stop push, and 1.14 times after half of the extra time. Other films
+/// borrow these, and pulling mirrors them. In Tri-X, that is close to Kodak's curve for 6 minutes.
+const COLOUR_PUSH: [f64; 2] = [0.3365, 0.0675];
+const SILVER_PUSH: [f64; 2] = [0.2085, 0.0195];
+/// How much of the difference between the layers' `development_sensitivity` shows in Portra 800.
+const PUSH_SPREAD: f64 = 0.35;
+
+/// How much development steepens the tone curve of each layer.
+fn slopes(profile: &Material, settings: &Settings) -> [f64; 3] {
+    let development = settings.development;
+    let sensitivity = profile.development_sensitivity;
+    if !settings.measured() {
+        return sensitivity.map(|sensitivity| (development * sensitivity / 2.0).exp2());
+    }
+    let [start, bend] = if settings.spectrum().is_some() {
+        SILVER_PUSH
+    } else {
+        COLOUR_PUSH
+    };
+    let stops = start * development - bend * development * development.abs();
+    let mean = sensitivity.iter().sum::<f64>() / 3.0;
+    sensitivity.map(|own| (stops * (1.0 + PUSH_SPREAD * (own - mean))).exp2())
 }
 
 /// Random fog that the scan subtracts from each layer.
@@ -981,6 +1007,31 @@ mod tests {
         };
         assert!(auto_grain_size([4000, 3000], &ektar) > size);
         assert!((fit_sigma(4000, 3000, &ektar) - AUTO_SCREEN_SIGMA).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pushed_film_is_as_steep_as_measured() {
+        // Red, green and blue of Portra 800 over middle grey, and Tri-X at two stops.
+        for (stock, development, measured) in [
+            (6, 1.0, [1.225, 1.184, 1.205]),
+            (6, 2.0, [1.339, 1.321, 1.308]),
+            (9, 2.0, [1.265; 3]),
+            (9, -1.0, [0.833; 3]),
+        ] {
+            let settings = Settings {
+                negative_stock: stock,
+                development,
+                film_model: crate::settings::FILM_MODEL,
+                ..Settings::default()
+            };
+            let ours = slopes(&material(&settings, false), &settings);
+            for (ours, measured) in ours.into_iter().zip(measured) {
+                assert!(
+                    (ours - measured).abs() < 0.05,
+                    "{stock} {development}: {ours}"
+                );
+            }
+        }
     }
 
     #[test]

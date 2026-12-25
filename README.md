@@ -11,7 +11,7 @@
 ![Rust and WGSL](https://img.shields.io/badge/Rust_+_WGSL-100%25_native-5a6b2f)
 [![MIT license](https://img.shields.io/badge/license-MIT-5a6b2f)](LICENSE)
 
-[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [How grain works](#where-grain-comes-from) · [The lens](#a-lens-with-flaws) · [The print](#a-print-on-real-paper) · [Platinum and cyanotype](#prints-made-with-iron) · [Build it](#for-developers)
+[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-two-looks) · [How grain works](#where-grain-comes-from) · [The lens](#a-lens-with-flaws) · [The print](#a-print-on-real-paper) · [Silver](#silver-that-stays) · [Platinum and cyanotype](#prints-made-with-iron) · [Build it](#for-developers)
 
 </div>
 
@@ -22,7 +22,7 @@ Most film apps tint your photo and lay a noise texture over it. Grainlegit puts 
 - **Grain that behaves like grain.** It gets coarser on a smaller negative, changes with exposure, and differs in each colour layer.
 - **Eleven films.** Eight colour and three black-and-white, fitted to scans and datasheets where they exist.
 - **Paper that behaves like paper.** The negative is printed by the light of an enlarger. The sheet has its own dyes, grain, texture and gloss.
-- **Platinum and cyanotype from their chemistry.** Simulated sunlight turns iron into metal or Prussian blue, and matches published step tablets.
+- **Chemistry, not filters.** Push the film, skip the bleach, or print in platinum and Prussian blue. Each follows published measurements as far as they go, and this page says where they end.
 - **Live.** Everything runs on the phone's GPU and follows your finger.
 - **Private.** The app has no internet permission, so it can't upload your photos.
 - **Small.** The download is about 8 MB, with no account and no ads.
@@ -48,9 +48,9 @@ You can also skip the darkroom. Without a paper, the negative is scanned, for a 
 
 The preview and the full-size export use the same renderer and the same clouds. What you see is what you save.
 
-## Twenty looks
+## Twenty-two looks
 
-![A sheet with the same picture in all twenty looks, from Clean and Natural to Antique and Blueprint](docs/readme/looks.webp)
+![A sheet with the same picture in all twenty-two looks, from Clean and Natural to Blueprint and Tannin](docs/readme/looks.webp)
 
 A look is a film, a lens and a print in one tap. It leaves your crop and adjustments alone, and nothing about it is locked: open the other tabs and change any part.
 
@@ -86,7 +86,7 @@ The [calibration notes](profiles/grain-calibration.md) have the numbers, sources
 | **Format** | Super 16, 110, 35 mm, 120, 4×5 or 8×10. Smaller negatives show bigger grain. |
 | **Filter** | A colour filter in front of black-and-white film. |
 | **Exposure** | Over- or underexposes the negative. |
-| **Development** | Push for more contrast and grain, or pull for a softer picture. |
+| **Development** | [Push](#pushing-the-film) for more contrast and grain, or pull for a softer picture. |
 | **Amount**, **Size**, **Strength** | How much grain there is, how coarse it is, and how much contrast it has. |
 | **Tone** | Moves grain into the shadows or the highlights. |
 | **Colour** | From neutral grain to red, green and blue speckle. |
@@ -100,6 +100,16 @@ The [calibration notes](profiles/grain-calibration.md) have the numbers, sources
 ![A market stall on Tri-X 400 without a filter, with a red filter that makes the tomatoes almost white, and with a green filter that makes them almost black](docs/readme/filters.webp)
 
 A coloured filter lets its own colour through and holds back the others. A red one turns tomatoes pale and blue skies dark. A green one does the opposite to the tomatoes and lightens leaves. Yellow and orange are the milder choices for skies.
+
+### Pushing the film
+
+Film that stays in the developer for longer gets more contrast and coarser grain. Photographers do that on purpose when there is little light, and call it pushing. **Development** goes two stops either way.
+
+<p align="center">
+  <img src="docs/readme/film-measured.webp" width="640" alt="Two charts. Left: contrast by development. The lines of the app pass the dots measured on Portra 800 and Tri-X, about 1.2 times at one stop and 1.3 times at two. Right: the seven curves of a silver paper, from the gentle grade 00 to the steep grade 5">
+</p>
+
+The effect is smaller than its reputation. Kodak's own curves for Portra 800 get about 1.2 times as steep with a push of one stop, and 1.3 times with two. Tri-X gets 1.27 times as steep with two. The other films borrow these numbers. The chart on the right belongs to the [paper](#a-print-on-real-paper).
 
 ## Where grain comes from
 
@@ -118,7 +128,7 @@ Three groups of layers record blue, green and red light. Each is full of silver 
 1. **Crystals** land at random when the film is coated, in many sizes.
 2. **Exposure** marks some of them. As few as four silver atoms are enough. Big crystals catch more light, so they are marked more often.
 3. **Development** turns the marked crystals into silver, and a small cloud of dye forms around each.
-4. **Bleach and fix** wash the silver away. Only the dye clouds stay.
+4. **Bleach and fix** wash the silver away. Only the dye clouds stay, unless someone [skips the bleach](#silver-that-stays).
 
 So a colour photo on film is a pile of tiny, soft, randomly placed clouds. One cloud is usually too small to see. What you notice is that they are **scattered unevenly**.
 
@@ -187,21 +197,22 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
 </p>
 
 1. **The enlarger** shines a halogen lamp through the negative, grain and all. Each layer of the paper sees the colours that it is sensitive to.
-2. **The paper develops.** Every layer turns its light into dye, or silver, along the curve of a real paper: gentle in the highlights, steep in the middle, and level in the blacks. It has a grain of its own, far finer than the film's.
+2. **The paper develops.** Every layer turns its light into dye, or silver, along the curve of a real paper: gentle in the highlights, steep in the middle, and level in the blacks. Colour papers follow Kodak Portra Endura, and silver papers the seven grades of Ilford Multigrade FB Classic. It has a grain of its own, far finer than the film's.
 3. **Light falls on the print.** It passes the dyes, scatters in the white base, and passes them again on its way out. Some of it bounces inside the gelatin and makes another round. That makes colours deeper than on film, and fine detail a little softer.
 4. **The surface mirrors the lamp.** A polished sheet sends the reflection away from you, so its black is deep. A rough one sends some of it everywhere, so its black is grey. The relief of the paper shows as faint glints, most of all in the shadows.
 
 | Papers | |
 | --- | --- |
 | **Soft**, **Warm**, **Gloss**, **Matte**, **Cinema** | Colour papers with different tints, contrast and surfaces |
-| **Silver** | A colour paper that keeps its silver: harder and paler |
+| **Silver** | A colour paper that [keeps its silver](#silver-that-stays): harder and paler |
 | **Fibre**, **Warm fibre** | Black-and-white silver paper with a slight sheen |
 | **Platinum**, **Cyanotype** | [Made with iron and sunlight](#prints-made-with-iron) instead of silver. The image lies in the fibres of a rag paper: matte, soft and textured |
 
 | Control | What it does |
 | --- | --- |
 | **Paper** | The sheet. Its strength goes from the bare scan to 150%. |
-| **Contrast** | The grade of the paper. Middle grey stays where it is. |
+| **Contrast** | The grade of the paper. On **Fibre** and **Warm fibre** it goes from 00 over 2 in the middle to 5. Middle grey stays where it is. |
+| **Bleach bypass** | For colour papers: how much of the silver stays in the print. |
 | **Brightness** | How long the enlarger's lamp is on. Less light makes a brighter print. |
 | **Blacks** | From deep to faded. |
 | **Tone** | From cool to warm, like the colour filters of an enlarger. |
@@ -210,9 +221,23 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
 | **Grain** | The paper's own grain. At normal print sizes you will hardly see it, as in real life. |
 | **Print size** | From 10 cm to 1 m. On a small print, the paper's texture and blur are larger next to the picture. On a large one, the picture is sharper. |
 
+## Silver that stays
+
+![The same picture three times on Cinema paper. From left to right more silver stays in it: the shadows get blacker, the contrast rises and the colours turn paler, while the white wall stays the same](docs/readme/silver.webp)
+
+A colour print makes its picture twice: once in silver, and once in dye around it. The bleach then removes the silver. Skip it, and a black-and-white picture stays on top of the colour one. Film labs have sold this look to cinemas for decades as *bleach bypass*.
+
+<p align="center">
+  <img src="docs/readme/silver-stages.webp" width="640" alt="Two sketches. Left: three layers of a colour paper with clouds of dye, and the same layers with black grains of silver inside the clouds. Right: silver adds almost no density in white, and most in black">
+</p>
+
+**Bleach bypass** sets how much silver stays. Silver is neutral, so it adds density without adding colour. The print gets less light to make up for it, which keeps middle grey and leaves the dyes with less to do. That is why the colours turn pale.
+
+The amount comes from the lab Deluxe, which published how much silver its processes leave in the deepest black of a cinema print: with a full bypass, 0.44 of density for each 1.0 of dye. Nobody seems to have measured it for paper, so there it is an estimate.
+
 ## Prints made with iron
 
-![Six prints of a village market. Top: platinum in neutral greys, palladium in soft brown, and palladium on dry paper, browner and harder. Bottom: a cyanotype in deep blue, one whose darkest parts stayed pale, and one toned brown in tannin](docs/readme/iron.webp)
+![Six prints of a village market. Top: platinum in warm greys, palladium a little browner, and palladium on dry paper, browner still. Bottom: a cyanotype in deep blue, one whose darkest parts stayed pale, and one toned blue-black in tannin](docs/readme/iron.webp)
 
 Platinum prints and cyanotypes are older than film. They have no crystals and no layers: just paper soaked with an iron salt, and sunlight. A curve borrowed from colour paper can't look like them, so the app simulates their chemistry instead.
 
@@ -229,10 +254,10 @@ The coating also soaks into the fibres unevenly. A little light always comes bac
 
 | Control | What it does |
 | --- | --- |
-| **Palladium** | From pure platinum to pure palladium, which is softer and browner. |
+| **Palladium** | From pure platinum to pure palladium, which is softer and a little browner. |
 | **Humidity** | How damp the platinum paper is under the light. In dry paper the metal grains stay tiny and look brown, and most of them form only in the developer. In damp paper they grow large and neutral while the light is on, and shade more. |
 | **Reversal** | For cyanotypes. Strong light turns the deepest blue into Prussian white. Air turns it blue again within a day, unless you keep some of it pale here. |
-| **Tone** | Makes the metal warmer or cooler. A warm cyanotype was toned in tannin, as with strong tea, which turns the blue brown. |
+| **Tone** | Makes the metal warmer or cooler. Warming a cyanotype bathes it in tannin, which turns Prussian blue into iron tannate, the blue-black of old ink. That is the middle of the slider, and the **Tannin** look. Beyond it, the black turns brown, as it does with age or in strong tea. |
 
 ### How close it is
 
@@ -243,6 +268,8 @@ The coating also soaks into the fibres unevenly. A little light always comes bac
 The chemist Mike Ware has printed step tablets with these processes and published how dark each step became. Six constants of the model, and the speed of each paper, were fitted to three of his curves. It stays within 0.035 of their density.
 
 The chart on the right is the better test. From his figures for how much of the image forms in the light, the model works out how humidity changes the range of the paper. It lands within 0.2 log units of what he measured.
+
+How far the blue bleaches in strong light comes from curves that T. Tomoda measured on blueprint paper in 1955. The colour of platinum agrees with instrument readings of the darkest parts of old prints, and that of tannin with a museum's measurements of dyed cotton.
 
 The sources are his books [*Platinomicon*](https://www.mikeware.co.uk/downloads/Platinomicon.pdf) and [*Cyanomicon*](https://www.mikeware.co.uk/downloads/Cyanomicon.pdf).
 
@@ -259,19 +286,20 @@ The sources are his books [*Platinomicon*](https://www.mikeware.co.uk/downloads/
 <summary><b>Edits from older versions</b></summary>
 <br>
 
-They keep the look they were saved with. Tap **Update look** in the Print tab to print one on the current papers. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
+They keep the look they were saved with. Tap **Update look** in the Print tab to print one on the current papers and with the current chemistry. If the film was pushed or pulled, the button is in the Film tab too. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
 
 </details>
 
 ## How fast it is
 
-Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24, 0.26 and 0.27:
+Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24 and 0.26 to 0.28:
 
 | What | Result |
 | --- | --- |
 | Most sliders | 120 frames per second |
 | The simulated print, on Soft paper | 0.8 ms of GPU time per frame |
-| The Humidity slider, on Platinum | 120 frames per second, with 1.9 ms of GPU time per frame for the print |
+| The Reversal slider, on Cyanotype | 120 frames per second, with 1.7 ms of GPU time per frame for the print |
+| Saving a 24 MP photo on Cyanotype | 1.6 s |
 | Strength of a look, which forms new grain at each step | about 97 frames per second |
 | Exact grain after you tap a look | 21–32 ms |
 | Final grain after you let go of a slider | about 0.14 s |
@@ -286,8 +314,11 @@ Grainlegit takes the physics seriously, but it is a model. Here is where it stop
 - **It starts at the dye clouds.** It doesn't simulate the crystals of the film or the chemistry that leads to them.
 - **Grain strength has the best evidence.** Cloud sizes, and most tones and colours, are estimates. How grain changes with exposure follows Kodak's curves for Vision3 500T, and the other films borrow their shape.
 - **Deep shadows have less grain than Kodak measured.** The full amount would look like noise in a scan this open.
-- **The papers share one set of measurements.** Their curve, dyes and colour sensitivity were read off Kodak's charts for Portra Endura. The contrast, tint, surface and scatter of each paper were tuned by eye, and so were the filters.
-- **Platinum and cyanotype follow their chemistry, but not all of it is measured.** The browns, the tannin and the strength of the reversal are estimates. Prussian blue has the colour of a measured watercolour. Substances don't move between neighbouring points of the paper.
+- **Push is measured on two films, and pull on one.** Portra 800 stands in for all colour films, and Tri-X for all black-and-white ones. Pulled colour film mirrors the push.
+- **The papers share two sets of measurements.** Colour papers have the curve, dyes and colour sensitivity of Kodak's charts for Portra Endura, and silver papers the curves of Ilford's data sheet. The tint, surface and scatter of each paper were tuned by eye, and so were the contrast of the colour papers and the filters.
+- **Bleach bypass borrows from cinema film.** Its amount is measured there, but not on paper, and its grain is a guess.
+- **There is no cross-processing.** We found no measurements of slide film in the wrong developer, so it would only be a filter.
+- **Platinum and cyanotype follow their chemistry, but not all of it is measured.** The browns in the middle tones come from photographs of step tablets, and the reversal from another kind of blueprint paper. Prussian blue has the colour of a measured watercolour. Substances don't move between neighbouring points of the paper.
 - **Yellow-greens turn golden in the highlights.** Red and green both reach the flat end of the paper's curve there. Clean avoids it.
 
 ## Install

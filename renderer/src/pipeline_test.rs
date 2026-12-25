@@ -882,6 +882,8 @@ fn live_preview_matches_exact_grain() {
             (3, "portra-400", 0.4),
             (3, "tri-x-400", 0.0),
             (4, "tri-x-400", 0.0),
+            (5, "portra-400", 0.4),
+            (5, "tri-x-400", 0.0),
         ] {
             let mut start = Edit::default();
             start.film.film_model = film_model;
@@ -934,6 +936,14 @@ fn live_preview_matches_exact_grain() {
                         e.film.paper_tone = 1.0;
                     }),
                 ),
+                (
+                    "silver",
+                    change(|e| {
+                        e.film.paper = 6;
+                        e.film.paper_silver = 1.0;
+                    }),
+                ),
+                ("fibre", change(|e| e.film.paper = 7)),
                 (
                     "cyanotype",
                     change(|e| {

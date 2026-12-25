@@ -32,6 +32,8 @@ struct Print {
     shading: f32,
     origin: vec2<u32>,
     seed: vec2<u32>,
+    // Density of the silver that stays in the paper, per density of its dyes.
+    silver: f32,
 }
 
 @group(0) @binding(0) var negative: texture_2d<f32>;
@@ -88,7 +90,8 @@ fn developed(log_exposure: vec3<f32>, at: vec2<i32>) -> vec3<f32> {
         if info.single == 0u { grain = vec3(grain.r, noise(site(at, 4u)), noise(site(at, 5u))); }
         density = max(density + info.grain * sqrt(density) * grain, vec3(0.0));
     }
-    return density;
+    // Silver is neutral, and lies wherever any of the dyes formed.
+    return density + info.silver * (density.r + density.g + density.b) / 3.0;
 }
 
 fn height(cell: vec2<i32>, octave: u32) -> f32 {

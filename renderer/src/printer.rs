@@ -23,9 +23,9 @@ pub struct Printer {
     spread: Kernel,
     develop: Kernel,
     look: Kernel,
-    /// The colours of each paper that was used so far. No setting changes them.
-    /// The older papers have the same numbers, but no chemistry.
-    dyes: RefCell<BTreeMap<(u32, bool), wgpu::TextureView>>,
+    /// The colours of each paper that was used so far, by its number, whether it has chemistry, and
+    /// whether that is of film model 4. No setting changes them.
+    dyes: RefCell<BTreeMap<(u32, bool, bool), wgpu::TextureView>>,
 }
 
 impl Printer {
@@ -99,11 +99,11 @@ impl Printer {
         let curves = gpu.table("paper curves", &print.curves);
         let mut papers = self.dyes.borrow_mut();
         let dyes = &*papers
-            .entry((paper, print.process.is_some()))
+            .entry((paper, print.process.is_some(), print.early))
             .or_insert_with(|| {
                 let paper = &PAPERS[paper as usize - 1];
                 let table = match print.process {
-                    Some(process) => darkroom::iron_dyes(process, paper),
+                    Some(process) => darkroom::iron_dyes(process, paper, print.early),
                     None => darkroom::dyes(paper),
                 };
                 dye_texture(gpu, &table)

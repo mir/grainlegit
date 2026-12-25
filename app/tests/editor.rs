@@ -651,10 +651,11 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     let mut editor = Editor::new(pictured());
     editor.press("Print");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
-    for (id, metal, blue) in [
-        ("soft", false, false),
-        ("platinum", true, false),
-        ("cyanotype", false, true),
+    for (id, metal, blue, colour) in [
+        ("soft", false, false, true),
+        ("fibre", false, false, false),
+        ("platinum", true, false, false),
+        ("cyanotype", false, true, false),
     ] {
         editor.ui.state.select_paper(paper(id));
         editor.settle();
@@ -663,6 +664,7 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
             ("Palladium", metal),
             ("Humidity", metal),
             ("Reversal", blue),
+            ("Bleach bypass", colour),
         ] {
             assert_eq!(editor.find(control).is_some(), offered, "{id} {control}");
         }

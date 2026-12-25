@@ -21,6 +21,7 @@ pub enum Image {
     PrussianBlue,
 }
 
+#[derive(Clone, Copy)]
 pub struct Paper {
     pub id: &'static str,
     pub name: &'static str,
@@ -261,6 +262,31 @@ pub static PAPERS: [Paper; 10] = [
         granularity: 0.03,
     },
 ];
+
+impl Paper {
+    /// The paper as film model 5 prints on it.
+    pub(crate) fn measured(self) -> Self {
+        match (self.image, self.process) {
+            // Its silver comes on top of the dyes of an ordinary paper, with `paper_silver`.
+            (Image::Dyes, _) if self.id == "silver" => Self {
+                black: 2.31,
+                grade: 0.61,
+                purity: 0.93,
+                ..self
+            },
+            // Ilford's data sheet for Multigrade FB Classic has this black. The grade is that of a
+            // normal negative, which has just the range of light that paper of grade 2 is made
+            // for: 0.94, over 1.41 from the black of the scene to its white. The rest of the
+            // contrast is that of the paper.
+            (Image::Silver { .. }, None) => Self {
+                black: 2.1,
+                grade: 0.67,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
 
 /// Where the S-curve is steepest: a little below middle grey, which is 0.46.
 const PIVOT: f64 = 0.44;
