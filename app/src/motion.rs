@@ -90,6 +90,10 @@ impl Scroll {
             }
             return;
         }
+        if self.velocity == 0.0 {
+            // The limit may still be unknown, and the layout keeps to it.
+            return;
+        }
         self.offset = (self.offset + self.velocity * seconds).clamp(0.0, self.limit);
         self.velocity *= (-3.0 * seconds).exp();
         if self.velocity.abs() < 20.0 * small || self.offset == 0.0 || self.offset == self.limit {

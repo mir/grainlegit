@@ -304,6 +304,7 @@ fn a_slider_follows_the_finger_and_settles_on_an_exact_render() {
 #[test]
 fn taps_set_a_slider_and_double_taps_reset_it() {
     let mut editor = Editor::new(chart(SIZE));
+    editor.press("Adjust");
     let at = editor.slider(0.75);
     editor.tap(at);
     editor.settle();
@@ -413,6 +414,7 @@ fn full_size_shows_every_pixel_of_the_photo() {
 #[test]
 fn crop_is_a_draft_until_applied() {
     let mut editor = Editor::new(pictured());
+    editor.press("Adjust");
     editor.press("Crop");
     editor.settle();
     let whole = editor.engine_size();
@@ -473,6 +475,7 @@ fn near(a: [f32; 2], b: [f32; 2], most: f32) -> bool {
 #[test]
 fn two_fingers_zoom_and_rotate_the_photo_under_the_crop() {
     let mut editor = Editor::new(pictured());
+    editor.press("Adjust");
     editor.press("Crop");
     editor.settle();
     let window = crop_outline(&mut editor.ui);
@@ -534,6 +537,7 @@ fn two_fingers_zoom_and_rotate_the_photo_under_the_crop() {
 #[test]
 fn one_finger_moves_the_photo_under_the_crop() {
     let mut editor = Editor::new(chart(SIZE));
+    editor.press("Adjust");
     editor.press("Crop");
     editor.settle();
     let window = crop_outline(&mut editor.ui);
@@ -595,8 +599,6 @@ fn stocks_have_previews_and_change_the_photo() {
 #[test]
 fn a_look_is_one_step_and_its_print_can_be_changed() {
     let mut editor = Editor::new(pictured());
-    editor.settle();
-    editor.press("Looks");
     let before = editor.settle();
     let previews = before.thumbnails.clone().expect("previews");
     assert_eq!(previews.edits.len(), LOOKS.len());
@@ -660,6 +662,20 @@ fn filters_are_offered_for_black_and_white_film() {
 }
 
 #[test]
+fn photos_open_with_their_look_in_view() {
+    let mut editor = Editor::new(chart(SIZE));
+    assert_eq!(editor.ui.state.panel, Panel::Looks);
+    for name in ["Clean", "Golden", "Blueprint"] {
+        let look = LOOKS.iter().position(|look| look.name == name).unwrap();
+        editor.ui.edit(Edit::default().with_look(look), true);
+        editor.ui.open(SIZE);
+        editor.settle();
+        assert_eq!(editor.ui.state.panel, Panel::Looks);
+        assert!(editor.find(name).is_some(), "{name} is out of view");
+    }
+}
+
+#[test]
 fn every_look_has_a_preview() {
     assert!(LOOKS.len().max(negative_stocks().len() + 1) <= THUMBNAILS as usize);
 }
@@ -669,6 +685,7 @@ fn curves_change_the_photo_and_cancel_restores_it() {
     let mut editor = Editor::new(chart(SIZE));
     editor.settle();
     let (before, _) = patch(&editor.screenshot("curve-before.ppm"));
+    editor.press("Adjust");
     editor.press("Curves");
     let panel = editor.panel();
     let middle = [panel.center()[0], panel.y + 80.0 * DENSITY];
@@ -689,6 +706,7 @@ fn white_balance_makes_the_tapped_area_neutral() {
     });
     // Neither a film nor a paper should tint it.
     editor.ui.state.commit(Edit::plain());
+    editor.press("Adjust");
     editor.press("WB picker");
     assert!(!editor.ui.state.can_apply());
     editor.tap([540.0, 700.0]);
@@ -713,7 +731,7 @@ fn white_balance_makes_the_tapped_area_neutral() {
 #[test]
 fn every_panel_lays_out() {
     let mut editor = Editor::new(pictured());
-    editor.settle();
+    editor.press("Adjust");
     editor.screenshot("adjust.ppm");
     editor.press("Lens");
     editor.settle();
@@ -775,6 +793,7 @@ fn export(editor: &mut Editor, edit: &Edit, name: &str) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn an_export_matches_the_full_size_view() {
     let mut editor = Editor::new(chart([2400, 3200]));
+    editor.press("Adjust");
     let mut edit = Edit::default().with(Tool::Exposure, 0.4);
     edit.set(Tool::LensAperture, 1.4);
     edit.geometry.turns = 1;
@@ -1069,6 +1088,7 @@ fn saving_can_be_followed_cancelled_and_shared() {
 #[test]
 fn swipes_turn_to_the_photo_that_was_shown_beside() {
     let mut editor = Editor::new(chart(SIZE));
+    editor.press("Adjust");
     // The next photo is wider, and edited.
     let next: Arc<dyn Source> = Arc::new(chart([3200, 2400]));
     let photo = Photo::load(next.clone(), 7).unwrap();
