@@ -181,6 +181,10 @@ At f/5.6 the default lens is completely clean.
 
 A screen makes black by switching off. Paper can't. Its deepest black still mirrors some of the light in the room, its white is only as bright as the sheet, and light wanders around inside it. Those small losses are much of what makes a print feel like an object, so the app follows the light through all of them:
 
+<p align="center">
+  <img src="docs/readme/print-stages.webp" width="640" alt="Four sketches: an enlarger shines through a grainy negative onto a paper with three layers; the curve of the paper is gentle in the highlights, steep in the middle and level in the blacks; light crosses the dyes, scatters in the white base and comes back, some of it after a bounce; a polished surface mirrors the lamp away from the eye and a rough one partly into it">
+</p>
+
 1. **The enlarger** shines a halogen lamp through the negative, grain and all. Each layer of the paper sees the colours that it is sensitive to.
 2. **The paper develops.** Every layer turns its light into dye, or silver, along the curve of a real paper: gentle in the highlights, steep in the middle, and level in the blacks. It has a grain of its own, far finer than the film's.
 3. **Light falls on the print.** It passes the dyes, scatters in the white base, and passes them again on its way out. Some of it bounces inside the gelatin and makes another round. That makes colours deeper than on film, and fine detail a little softer.
