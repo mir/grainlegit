@@ -40,7 +40,7 @@ impl Ui {
     }
 
     pub(super) fn can_zoom(&self) -> bool {
-        matches!(self.state.mode, None | Some(Mode::Erase))
+        self.state.mode.is_none()
     }
 
     /// The camera that shows the crop as large as fits, in the middle.

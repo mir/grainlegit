@@ -2,22 +2,17 @@
 //! interface.
 
 use super::decoder;
-use super::erase::{Answer, Eraser, View};
 use super::gpu::{Message, PageJob, reader};
 use super::media::{self, Android};
-use super::models::LICENSE;
 use super::{Job, log, worker};
 use crate::edit::{Edit, Tool};
 use crate::export::{Buffered, Job as ExportJob};
 use crate::gallery::{Access, Shot, Tab, Wanted};
-use crate::geometry::{Geometry, Layout};
+use crate::geometry::Layout;
 use crate::painter::PAGES;
-use crate::photo::{self, Photo, Source};
-use crate::removal::Reader;
-use crate::retouch::Retouch;
+use crate::photo::{self, Photo, Reader, Source};
 use crate::saved::Saved;
-use crate::state::{Brush, Work};
-use crate::ui::{Notice, Osor, Page, Request, Ui};
+use crate::ui::{Notice, Page, Request, Ui};
 use grainlegit_renderer::{Sample, jpeg::CANCELLED};
 use std::collections::HashMap;
 use std::fs::File;
@@ -29,8 +24,6 @@ use std::time::{Duration, Instant};
 
 /// How often to look for new photos.
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
-/// How long a photo shows before models open for it.
-const WARM_DELAY: Duration = Duration::from_millis(500);
 /// How long an edit rests before it is saved.
 pub const SAVE_DELAY: Duration = Duration::from_millis(300);
 
@@ -52,7 +45,6 @@ pub enum News {
     Page(u64),
     /// Saved edits whose photos do not open any more.
     Lost(Vec<i64>),
-    Models(Answer),
 }
 
 /// The pictures that the gallery waits for.
@@ -103,14 +95,6 @@ impl Pictures {
             }
         }
     }
-}
-
-/// Whether the models that every removal needs are open.
-pub enum Warmth {
-    Cold,
-    /// They open at this time.
-    Due(Instant),
-    Warm,
 }
 
 /// The photo in the editor.
@@ -170,13 +154,6 @@ pub struct App {
     generation: Arc<AtomicI64>,
     pub looked: Instant,
     pictures: Arc<Pictures>,
-    pub eraser: Eraser,
-    /// The number of the erase session that the models know of.
-    pub erasing: Option<u64>,
-    /// The last view that they looked at, by the number of the photo's session, and its number.
-    looked_at: Option<(u64, Geometry, Vec<Retouch>)>,
-    looks: u64,
-    pub models: Warmth,
 }
 
 impl App {
@@ -188,18 +165,11 @@ impl App {
         tell: Arc<dyn Fn(News) + Send + Sync>,
         renderer: Sender<Message>,
         decoder: Sender<Job>,
-        eraser: Eraser,
     ) -> Self {
-        let mut ui = Ui::default();
-        ui.can_find = eraser.can_find();
-        ui.license = LICENSE;
-        if eraser.lacks_osor() {
-            ui.osor = Osor::Missing(None);
-        }
         let mut app = Self {
             pictures: Pictures::load(&android, &tell),
             android,
-            ui,
+            ui: Ui::default(),
             saved,
             folder,
             session: None,
@@ -223,11 +193,6 @@ impl App {
             places: worker("places"),
             generation: Arc::default(),
             looked: Instant::now(),
-            eraser,
-            erasing: None,
-            looked_at: None,
-            looks: 0,
-            models: Warmth::Cold,
         };
         app.show_edited();
         app.ui.browse();
@@ -254,102 +219,6 @@ impl App {
                 });
                 tell(News::Place(day, name));
             }));
-        }
-    }
-
-    /// The open photo as the models should see it.
-    fn view(&self) -> Option<View> {
-        let edit = self.ui.state.preview();
-        Some(View {
-            source: self.session.as_ref()?.source.clone()?,
-            geometry: edit.geometry,
-            retouches: edit.retouches,
-        })
-    }
-
-    /// Keeps the models at work on what the Erase tool shows.
-    pub fn prepare_erase(&mut self) {
-        let number = self.ui.state.erase.as_ref().map(|erase| erase.number);
-        if self.erasing != number {
-            if self.erasing.is_some() {
-                self.eraser.end();
-            }
-            self.erasing = number;
-            if number.is_some() {
-                self.eraser.begin();
-            }
-        }
-        let Some(erase) = &self.ui.state.erase else {
-            self.ui.preparing = false;
-            if matches!(self.models, Warmth::Due(at) if at <= Instant::now()) {
-                self.models = Warmth::Warm;
-                self.eraser.warm_up();
-            }
-            return;
-        };
-        // The photo is about to change once more while a removal runs.
-        let settled = !matches!(erase.work, Some(Work::Removing | Work::Refining));
-        if !self.ui.can_find || erase.brush != Brush::Tap || !settled {
-            return;
-        }
-        let Some(session) = self.session.as_ref().filter(|s| s.source.is_some()) else {
-            return;
-        };
-        let session = session.number;
-        let (geometry, retouches) = (self.ui.state.edit.geometry, &erase.draft);
-        let same = self
-            .looked_at
-            .as_ref()
-            .is_some_and(|last| last.0 == session && last.1 == geometry && last.2 == *retouches);
-        if !same && let Some(view) = self.view() {
-            self.looked_at = Some((session, geometry, view.retouches.clone()));
-            self.looks += 1;
-            self.ui.preparing = true;
-            self.eraser.look(self.looks, view);
-        }
-    }
-
-    fn learn(&mut self, answer: Answer) {
-        match answer {
-            Answer::Looked(number, result) => {
-                if number != self.looks {
-                    return;
-                }
-                self.ui.preparing = false;
-                if let Err(error) = result {
-                    log(&format!("Selection: {error}"));
-                    self.ui.can_find = false;
-                    self.looked_at = None;
-                    if let Some(erase) = &mut self.ui.state.erase {
-                        erase.brush = Brush::Add;
-                    }
-                }
-            }
-            Answer::Found(number, result) => {
-                if let Err(error) = &result {
-                    log(&format!("Selection: {error}"));
-                }
-                self.ui.found(number, result);
-            }
-            Answer::Filled(number, result, better) => self.ui.filled(number, result, better),
-            Answer::Refined(number, result) => {
-                if let Err(error) = &result {
-                    log(&format!("OSOR: {error}"));
-                }
-                self.ui.refined(number, result);
-            }
-            Answer::Downloading(share) => self.ui.osor = Osor::Loading(share),
-            Answer::Downloaded(result) => {
-                let error = self.eraser.downloaded(result);
-                self.ui.osor = if self.eraser.lacks_osor() {
-                    Osor::Missing(error)
-                } else {
-                    Osor::Settled
-                };
-                if self.erasing.is_some() {
-                    self.eraser.begin();
-                }
-            }
         }
     }
 
@@ -491,9 +360,6 @@ impl App {
             return;
         };
         self.ui.open(photo.source.size());
-        if !matches!(self.models, Warmth::Warm) {
-            self.models = Warmth::Due(Instant::now() + WARM_DELAY);
-        }
         session.source = Some(photo.source.clone());
         if let Some(id) = media::id(&session.uri) {
             self.decoded.insert(id, Some(photo.clone()));
@@ -560,7 +426,6 @@ impl App {
                 photo,
                 edit: edit.native(),
                 geometry: edit.geometry,
-                retouches: edit.retouches.clone(),
             }));
         }
         self.ui.beside = [-1, 1].map(|step| {
@@ -667,7 +532,6 @@ impl App {
                     self.forget(id);
                 }
             }
-            News::Models(answer) => self.learn(answer),
             News::Place(day, place) => self.ui.gallery.set_place(day, place),
             News::Picture(picture, rgba) => {
                 if self.ui.gallery.loaded(picture) {
@@ -756,32 +620,14 @@ impl App {
                 let source = self.session.as_ref().and_then(|s| s.source.clone());
                 if let Some(source) = source {
                     let tell = self.tell.clone();
-                    let retouches = self.ui.state.edit.retouches.clone();
                     let read = reader(self.renderer.clone());
                     let _ = self.decoder.send(Box::new(move || {
                         let read: &Reader = &read;
-                        let sample =
-                            photo::sample(source.as_ref(), &geometry, &retouches, at, read);
+                        let sample = photo::sample(source.as_ref(), &geometry, at, read);
                         tell(News::Sampled(at, sample));
                     }));
                 }
             }
-            Request::Find(at) => {
-                if let Some(erase) = &self.ui.state.erase {
-                    self.eraser.find(erase.number, at);
-                }
-            }
-            Request::Remove => {
-                let erase = self.ui.state.erase.as_ref();
-                if let (Some(erase), Some(view)) = (erase, self.view())
-                    && let Some(bounds) = erase.selection.bounds
-                {
-                    let mask = erase.selection.mask.clone();
-                    self.eraser.remove(erase.number, view, mask, bounds);
-                }
-            }
-            Request::Download => self.eraser.download(),
-            Request::CancelDownload => self.eraser.cancel_download(),
             Request::Allow => self.android.ask_for_access()?,
             Request::Open(id) => {
                 self.edited = self.ui.gallery.tab == Tab::Edited;
@@ -837,9 +683,7 @@ impl App {
         let (geometry, native, seed) = (edit.geometry, edit.native(), session.seed);
         // From here, so that it still finds this photo open.
         let (reply, ready) = channel();
-        let _ = self
-            .renderer
-            .send(Message::Export(native, geometry, edit.retouches, reply));
+        let _ = self.renderer.send(Message::Export(native, geometry, reply));
         let (android, tell) = (self.android.clone(), self.tell.clone());
         let renderer = self.renderer.clone();
         let path = self.folder.join("export.jpg");

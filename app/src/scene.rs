@@ -1,8 +1,6 @@
 //! What to draw, in pixels of the screen.
 
 use crate::geometry::Geometry;
-use crate::retouch::Retouch;
-use crate::selection::Mask;
 use grainlegit_renderer::{Edit, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -81,13 +79,6 @@ pub enum Paint {
     Picture(u32),
     /// A layer of the photos beside the open one, of which this share is used.
     Page(u32, [f32; 2]),
-    /// The scene's mask, stretched over the rectangle.
-    Mask,
-    /// Waves at this phase from 0 to 1, over the whole rectangle or only its mask.
-    Waves {
-        phase: f32,
-        masked: bool,
-    },
     /// Text from the left end of its baseline, which is the corner of the rectangle.
     Text {
         text: String,
@@ -116,9 +107,6 @@ pub struct Thumbnails {
 pub struct Scene {
     pub edit: Edit,
     pub geometry: Geometry,
-    pub retouches: Vec<Retouch>,
-    /// What is selected for removal.
-    pub mask: Option<Mask>,
     pub view: View,
     pub density: f32,
     /// What the glass shows instead of the photo, if anything.
@@ -138,7 +126,6 @@ impl Scene {
         self.page.is_some() == other.page.is_some()
             && self.edit == other.edit
             && self.geometry == other.geometry
-            && self.retouches == other.retouches
             && self.view == other.view
     }
 }

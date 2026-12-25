@@ -2,10 +2,7 @@
 
 use crate::edit::{Edit, NEUTRAL_CURVE, Tool};
 use crate::geometry::Geometry;
-use crate::retouch::Retouch;
-use crate::selection::Selection;
 use grainlegit_renderer::Sample;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const HISTORY: usize = 60;
 
@@ -26,8 +23,6 @@ pub enum Sheet {
     Format,
     Ratio,
     Save,
-    /// The licence of OSOR.
-    License,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,63 +40,6 @@ pub enum Mode {
         point: Option<[u32; 2]>,
         sample: Option<Sample>,
     },
-    /// With [State::erase].
-    Erase,
-}
-
-/// What a finger does while erasing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Brush {
-    /// A tap selects an object.
-    Tap,
-    Add,
-    Subtract,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Work {
-    Finding,
-    Removing,
-    /// The first fill shows already.
-    Refining,
-}
-
-pub struct Erase {
-    /// Tells apart the answers to this one and to others.
-    pub number: u64,
-    pub selection: Selection,
-    /// What is removed so far.
-    pub draft: Vec<Retouch>,
-    pub brush: Brush,
-    /// Radius of the brush, in dp.
-    pub radius: f32,
-    pub work: Option<Work>,
-}
-
-impl Erase {
-    pub fn idle(&self) -> bool {
-        self.work.is_none() && !self.selection.painting()
-    }
-
-    pub fn can_undo(&self) -> bool {
-        self.idle() && (self.selection.can_undo() || !self.draft.is_empty())
-    }
-
-    /// Takes back the last change of the selection, or else the last removal.
-    pub fn undo(&mut self) {
-        if !self.can_undo() {
-        } else if self.selection.can_undo() {
-            self.selection.undo();
-        } else {
-            self.draft.pop();
-        }
-    }
-
-    /// The last removal, if parts of it can be turned off to compare.
-    pub fn refined(&mut self) -> Option<&mut Retouch> {
-        let last = self.draft.last_mut();
-        last.filter(|last| last.detail.is_some() || last.grain.is_some())
-    }
 }
 
 pub struct State {
@@ -110,7 +48,6 @@ pub struct State {
     pub tool: Tool,
     pub sheet: Option<Sheet>,
     pub mode: Option<Mode>,
-    pub erase: Option<Erase>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     /// The edit before a slider moved.
@@ -125,7 +62,6 @@ impl State {
             tool: Tool::Exposure,
             sheet: None,
             mode: None,
-            erase: None,
             undo: Vec::new(),
             redo: Vec::new(),
             before: None,
@@ -177,24 +113,9 @@ impl State {
         });
     }
 
-    /// Starts to remove things from an edited frame of this size.
-    pub fn start_erasing(&mut self, frame: [u32; 2], can_select: bool) {
-        static LAST: AtomicU64 = AtomicU64::new(0);
-        self.mode = Some(Mode::Erase);
-        self.erase = Some(Erase {
-            number: LAST.fetch_add(1, Ordering::Relaxed) + 1,
-            selection: Selection::new(frame),
-            draft: self.edit.retouches.clone(),
-            brush: if can_select { Brush::Tap } else { Brush::Add },
-            radius: Tool::BrushSize.spec().initial,
-            work: None,
-        });
-    }
-
     /// Leaves the open tool without its draft.
     pub fn cancel(&mut self) {
         self.mode = None;
-        self.erase = None;
     }
 
     fn record(&mut self, previous: Edit) {
@@ -248,8 +169,7 @@ impl State {
     }
 
     pub fn can_apply(&self) -> bool {
-        let working = self.erase.as_ref().is_some_and(|erase| !erase.idle());
-        !working && !matches!(self.mode, None | Some(Mode::Balance { sample: None, .. }))
+        !matches!(self.mode, None | Some(Mode::Balance { sample: None, .. }))
     }
 
     pub fn apply(&mut self) {
@@ -261,9 +181,6 @@ impl State {
                 sample: Some(sample),
                 ..
             }) => edit.balance = sample.gains,
-            Some(Mode::Erase) => {
-                edit.retouches = self.erase.take().map_or(edit.retouches, |e| e.draft);
-            }
             _ => return,
         }
         self.mode = None;
@@ -286,9 +203,6 @@ impl State {
                 ..
             }) => edit.balance = sample.gains,
             _ => {}
-        }
-        if let Some(erase) = &self.erase {
-            edit.retouches.clone_from(&erase.draft);
         }
         edit
     }

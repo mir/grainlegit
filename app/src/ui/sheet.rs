@@ -26,22 +26,11 @@ impl Ui {
         canvas.fill(screen, 0.0, [0.0, 0.0, 0.0, 0.35 * (1.0 - hidden)]);
         canvas.target(screen, Target::Act(Action::CloseSheet));
         const CHOICE: f32 = 56.0;
-        const LINE: f32 = 17.0;
-        let license = if sheet == Sheet::License {
-            let intro = "OSOR needs about 4.3 GiB of storage. By downloading it, you agree to the \
-                         model license, including the use restrictions in paragraph 5 and \
-                         Attachment A.\n\n";
-            let width = self.size[0] - self.dp(2.0 * 12.0 + 32.0);
-            canvas.wrapped(&format!("{intro}{}", self.license), SMALL, width)
-        } else {
-            Vec::new()
-        };
         let content = match sheet {
             Sheet::Stock => self.thumbnail_width() * 1.25 + self.dp(28.0 + 16.0),
             Sheet::Format => self.dp(CHOICE * FORMATS.len() as f32 + 24.0),
             Sheet::Ratio => self.dp(CHOICE * RATIOS.len() as f32),
             Sheet::Save => self.dp(CHOICE * if self.deletable { 2.0 } else { 1.0 }),
-            Sheet::License => self.dp(LINE * license.len() as f32 + 16.0),
         };
         let header = self.dp(64.0);
         let height = (header + content + self.dp(8.0)).min(self.size[1] * 0.8);
@@ -69,13 +58,8 @@ impl Ui {
             Sheet::Format => "Negative format",
             Sheet::Ratio => "Aspect ratio",
             Sheet::Save => "Save",
-            Sheet::License => "Download OSOR",
         };
         canvas.text(title, [panel.x + self.dp(58.0), middle], TITLE, true, INK);
-        if sheet == Sheet::License {
-            let title = "Agree & download";
-            self.text_button(canvas, title, panel.right(), middle, Action::Download);
-        }
 
         let body = Rect::new(
             panel.x,
@@ -108,15 +92,6 @@ impl Ui {
                         Action::Format(index),
                     );
                     y += row.height;
-                }
-            }
-            Sheet::License => {
-                for line in &license {
-                    y += self.dp(LINE);
-                    if (body.y..body.bottom() + self.dp(LINE)).contains(&y) {
-                        let start = [panel.x + self.dp(16.0), y - self.dp(LINE / 2.0)];
-                        canvas.text(line, start, SMALL, false, INK);
-                    }
                 }
             }
             Sheet::Save => {

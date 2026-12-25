@@ -5,34 +5,27 @@
 
 mod app;
 mod decoder;
-mod erase;
 mod frames;
 mod gpu;
 mod media;
-mod models;
-mod ort;
 
 use crate::gallery::Access;
-use crate::retouch::Store;
 use crate::saved::Saved;
 use crate::scene::Scene;
-use crate::ui::{Notice, Osor, Request, Touch};
+use crate::ui::{Notice, Request, Touch};
 use android_activity::input::{InputEvent, KeyAction, Keycode, MotionAction};
-use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent, WindowManagerFlags};
-use app::{App, LOOK_EVERY, News, SAVE_DELAY, Warmth};
+use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
+use app::{App, LOOK_EVERY, News, SAVE_DELAY};
 use decoder::identity;
-use erase::Eraser;
 use frames::{Frames, seconds};
-use gpu::{Message, Renderer, reader};
+use gpu::{Message, Renderer};
 use grainlegit_renderer::interrupt;
 use media::Android;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fs::File;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, Instant};
-
-pub use media::png;
+use std::time::Duration;
 
 /// How often to ask for the insets until Android knows them.
 const RETRY: Duration = Duration::from_millis(8);
@@ -84,14 +77,9 @@ fn android_main(app: AndroidApp) {
     };
     let folder = app.internal_data_path().unwrap_or_default();
     let mut saved = Saved::open(folder.join("recent-edits.json"));
-    // The version in Kotlin had the same app id and the same patches.
+    // The version in Kotlin had the same app id.
     if let Err(error) = saved.import(&folder.join("../shared_prefs/last-edit.xml")) {
         log(&error);
-    }
-    let store = Arc::new(Store::new(folder.join("retouch")));
-    // Patches that no edit needs any more.
-    if let Some(retouches) = saved.retouches() {
-        store.retain(retouches.iter());
     }
     let (sender, receiver) = channel();
     let decoder = worker("decoder");
@@ -101,20 +89,10 @@ fn android_main(app: AndroidApp) {
         let _ = news.send(item);
         waker.wake();
     });
-    let eraser = {
-        let tell = tell.clone();
-        let tell = Arc::new(move |answer| tell(News::Models(answer)));
-        let read = Arc::new(reader(sender.clone()));
-        Eraser::new(&app, &android, store.clone(), worker, tell, read)
-    };
-    let eraser = match eraser {
-        Ok(eraser) => eraser,
-        Err(error) => return log(&error),
-    };
     let gpu = {
         let (decoder, sender, tell) = (decoder.clone(), sender.clone(), tell.clone());
         let compiled = folder.join("compiled-shaders");
-        let run = move || Renderer::new(decoder, sender, tell, store, compiled).run(&receiver);
+        let run = move || Renderer::new(decoder, sender, tell, compiled).run(&receiver);
         std::thread::Builder::new().name("gpu".into()).spawn(run)
     }
     .expect("GPU thread");
@@ -125,7 +103,6 @@ fn android_main(app: AndroidApp) {
         tell,
         sender.clone(),
         decoder,
-        eraser,
     );
     // For tests: photo.jpg in the app's folder opens without the gallery.
     let test = app.external_data_path().map(|path| path.join("photo.jpg"));
@@ -143,7 +120,6 @@ fn android_main(app: AndroidApp) {
     let mut shown: Option<Scene> = None;
     let mut open = true;
     let mut resumed = false;
-    let mut kept_awake = false;
     // Whether the insets are still unknown.
     let mut unmeasured = false;
     // The last touch that the scene knows of.
@@ -157,12 +133,7 @@ fn android_main(app: AndroidApp) {
             // Android tells only Java code about changes, so this looks now and then.
             let looks = resumed && state.ui.browsing();
             let look = looks.then(|| LOOK_EVERY.saturating_sub(state.looked.elapsed()));
-            let now = Instant::now();
-            let warm = match state.models {
-                Warmth::Due(at) => Some(at.saturating_duration_since(now)),
-                Warmth::Cold | Warmth::Warm => None,
-            };
-            save.into_iter().chain(look).chain(warm).min()
+            save.into_iter().chain(look).min()
         };
         if resumed && state.ui.browsing() && state.looked.elapsed() >= LOOK_EVERY {
             state.look();
@@ -200,9 +171,6 @@ fn android_main(app: AndroidApp) {
                     resumed = false;
                     leaving = true;
                 }
-                MainEvent::LowMemory if state.erasing.is_none() => state.eraser.save_memory(),
-                // Other apps need the 4.3 GiB more than one that nobody sees.
-                MainEvent::Stop => state.eraser.release(),
                 MainEvent::Destroy => {
                     leaving = true;
                     open = false;
@@ -292,7 +260,6 @@ fn android_main(app: AndroidApp) {
         if state.ui.browsing() && state.session.is_some() {
             state.close();
         }
-        state.prepare_erase();
         for haptic in state.ui.take_haptics() {
             if let Err(error) = android.haptic(haptic) {
                 log(&error);
@@ -300,15 +267,6 @@ fn android_main(app: AndroidApp) {
         }
         // Now, as the next event may be long after the last touch.
         state.save_edit(false);
-        // A download stops when the phone sleeps.
-        let awake = matches!(state.ui.osor, Osor::Loading(_));
-        if awake != kept_awake {
-            kept_awake = awake;
-            let flag = WindowManagerFlags::KEEP_SCREEN_ON;
-            let none = WindowManagerFlags::empty();
-            let [add, remove] = if awake { [flag, none] } else { [none, flag] };
-            app.set_window_flags(add, remove);
-        }
         // Whatever happened shows in the next frame. While a finger is down this asks at once: after
         // its next move it would be too late for the frame that follows.
         if frame.is_none() || state.ui.animating() || state.ui.touched() {

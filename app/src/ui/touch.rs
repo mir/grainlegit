@@ -9,7 +9,7 @@ use crate::geometry::{Geometry, Reframe};
 use crate::haptics::{Haptic, cross_lines};
 use crate::motion::Scroll;
 use crate::scene::Rect;
-use crate::state::{Brush, Mode, Panel, Work};
+use crate::state::{Mode, Panel};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct CropDrag {
@@ -64,11 +64,7 @@ impl CropDrag {
 
 impl Ui {
     fn set_ruler(&mut self, tool: Tool, value: f32) {
-        if let (Tool::BrushSize, Some(erase)) = (tool, &mut self.state.erase) {
-            erase.radius = value;
-        } else if let (photo, Some(Mode::Crop { geometry, .. })) =
-            (self.photo(), &mut self.state.mode)
-        {
+        if let (photo, Some(Mode::Crop { geometry, .. })) = (self.photo(), &mut self.state.mode) {
             match tool {
                 Tool::Horizontal => geometry.horizontal = value,
                 Tool::Vertical => geometry.vertical = value,
@@ -125,9 +121,6 @@ impl Ui {
         {
             self.slide(&ruler, ruler.rect.x + position * ruler.rect.width, true);
             self.state.finish();
-        }
-        if let (Gesture::Paint, Some(erase)) = (self.gesture, &mut self.state.erase) {
-            erase.selection.cancel();
         }
         if matches!(self.gesture, Gesture::Tabs(_)) {
             self.tab.target = self.state.panel as usize as f32;
@@ -241,18 +234,6 @@ impl Ui {
     }
 
     fn touch_photo(&mut self, at: [f32; 2]) -> Gesture {
-        let place = self.to_frame(at);
-        let (_, scale) = self.camera();
-        if let Some(erase) = &mut self.state.erase
-            && erase.brush != Brush::Tap
-            && erase.idle()
-        {
-            let radius = erase.radius * self.density / scale;
-            let add = erase.brush == Brush::Add;
-            erase.selection.begin(place, radius, add);
-            self.message = None;
-            return Gesture::Paint;
-        }
         let Some(Mode::Crop { geometry, .. }) = self.state.mode else {
             return Gesture::Photo { tap: true };
         };
@@ -427,10 +408,9 @@ impl Ui {
             }
             Gesture::Slide(ruler) => self.slide(&ruler, finger.at[0], false),
             Gesture::Tabs(rect) if far || self.tab.target.fract() != 0.0 => {
-                // Erase is before the panels.
                 let count = Panel::ALL.len() as f32;
-                let share = (finger.at[0] - rect.x) / rect.width * (count + 1.0) - 1.5;
-                self.tab.target = share.clamp(-1.0, count - 1.0) + 1e-4;
+                let share = (finger.at[0] - rect.x) / rect.width * count - 0.5;
+                self.tab.target = share.clamp(0.0, count - 1.0) + 1e-4;
             }
             Gesture::Curve { rect, point, from } => {
                 if let Some(Mode::Curves { points, channel }) = &mut self.state.mode {
@@ -465,12 +445,6 @@ impl Ui {
                 };
                 if self.can_zoom() && !(tap && !far && self.fingers.len() == 1) {
                     self.transform(pinch);
-                }
-            }
-            Gesture::Paint => {
-                let at = self.to_frame(finger.at);
-                if let Some(erase) = &mut self.state.erase {
-                    erase.selection.extend(at);
                 }
             }
             Gesture::Crop(drag) if far || self.crop_changed(&drag) => {
@@ -538,22 +512,14 @@ impl Ui {
             }
             Gesture::Tabs(rect) => {
                 let count = Panel::ALL.len();
-                let share = (finger.at[0] - rect.x) / rect.width * (count + 1) as f32;
-                self.act(match share.clamp(0.0, count as f32) as usize {
-                    0 => Action::Erase,
-                    index => Action::Panel(Panel::ALL[index - 1]),
-                });
+                let share = (finger.at[0] - rect.x) / rect.width * count as f32;
+                self.act(Action::Panel(Panel::ALL[(share as usize).min(count - 1)]));
             }
             Gesture::Sheet => {
                 if self.sheet.value > self.dp(96.0) {
                     self.act(Action::CloseSheet);
                 }
                 self.sheet.target = 0.0;
-            }
-            Gesture::Paint => {
-                if let Some(erase) = &mut self.state.erase {
-                    erase.selection.end();
-                }
             }
             Gesture::Crop(_) => self.crop_hold.target = 0.0,
             Gesture::Compare => self.comparing = false,
@@ -589,16 +555,6 @@ impl Ui {
                     let geometry = self.state.edit.geometry;
                     self.requests.push(Request::Sample(geometry, at));
                 }
-                if let Some(erase) = &mut self.state.erase
-                    && inside
-                    && erase.brush == Brush::Tap
-                    && erase.idle()
-                {
-                    erase.work = Some(Work::Finding);
-                    self.message = None;
-                    let place = [0, 1].map(|i| at[i] / frame[i] as f32);
-                    self.requests.push(Request::Find(place));
-                }
             }
             _ => {}
         }
@@ -622,18 +578,6 @@ impl Ui {
                     self.gesture = self.hold_photo();
                 } else if let Gesture::Photo { tap } = &mut self.gesture {
                     *tap = false;
-                } else if let (Gesture::Paint, Some(erase)) = (self.gesture, &mut self.state.erase)
-                {
-                    // Two fingers move the photo. A stroke that had just begun was a mistake.
-                    let first = self.fingers[0];
-                    let far =
-                        (0..2).any(|i| (first.at[i] - first.start[i]).abs() > SLOP * self.density);
-                    if far {
-                        erase.selection.end();
-                    } else {
-                        erase.selection.cancel();
-                    }
-                    self.gesture = Gesture::Photo { tap: false };
                 }
             }
             Touch::Move => {
@@ -672,11 +616,6 @@ impl Ui {
         let last = self.ticked.unwrap_or(self.now);
         let seconds = ((time - last) as f32).clamp(0.0, 0.05);
         self.now = self.now.max(time);
-        let erase = self.state.erase.as_ref();
-        let works = erase.is_some_and(|erase| {
-            erase.work.is_some() || self.preparing && erase.brush == Brush::Tap
-        });
-        self.working = works.then(|| self.working.unwrap_or(self.now));
         let pixel = 0.25;
         for row in &mut self.rows {
             row.step(seconds, pixel);
@@ -736,7 +675,6 @@ impl Ui {
             .iter()
             .any(|spring| spring.moving())
             || self.tapped.is_some()
-            || self.working.is_some()
             || self.browsing() && self.gallery.animating()
             || self.waits_for_long_press()
     }

@@ -107,30 +107,6 @@ impl<T> Canvas<T> {
         String::new()
     }
 
-    /// Breaks text into lines of a width in pixels.
-    pub fn wrapped(&self, text: &str, size: f32, width: f32) -> Vec<String> {
-        let space = self.text_width(" ", size, false);
-        let mut lines = Vec::new();
-        for paragraph in text.lines() {
-            let (mut line, mut used) = (String::new(), 0.0);
-            for word in paragraph.split_whitespace() {
-                let next = self.text_width(word, size, false);
-                if !line.is_empty() && used + space + next > width {
-                    lines.push(std::mem::take(&mut line));
-                    used = 0.0;
-                }
-                if !line.is_empty() {
-                    line.push(' ');
-                    used += space;
-                }
-                line.push_str(word);
-                used += next;
-            }
-            lines.push(line);
-        }
-        lines
-    }
-
     /// Writes text from a point on its left, at the height of its middle.
     pub fn text(&mut self, text: &str, [x, middle]: [f32; 2], size: f32, bold: bool, color: Color) {
         let size = self.dp(size);

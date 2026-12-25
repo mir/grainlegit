@@ -3,7 +3,6 @@
 use crate::gallery::{PICTURE_EDGE, PICTURES};
 use crate::photo::PREVIEW_EDGE;
 use crate::scene::{Item, Paint, Rect, Scene};
-use crate::selection::Mask;
 use crate::text::Atlas;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt as _;
@@ -36,8 +35,6 @@ const LINE: u32 = 5;
 const THUMBNAIL: u32 = 6;
 const PICTURE: u32 = 7;
 const PAGE: u32 = 8;
-const MASK: u32 = 9;
-const WAVES: u32 = 10;
 
 /// Longest side of a thumbnail, and how many there can be.
 pub const THUMBNAIL_EDGE: u32 = 512;
@@ -75,9 +72,6 @@ pub struct Painter {
     thumbnails: wgpu::Texture,
     pictures: wgpu::Texture,
     pages: wgpu::Texture,
-    mask: wgpu::Texture,
-    /// The version of the mask in the texture.
-    masked: u64,
     /// The thumbnails that have a picture.
     ready: [bool; THUMBNAILS as usize],
     targets: Option<Targets>,
@@ -186,41 +180,9 @@ impl Painter {
             thumbnails: layers("thumbnails", THUMBNAIL_EDGE, THUMBNAILS),
             pictures: layers("gallery", PICTURE_EDGE, PICTURES),
             pages: layers("pages", PREVIEW_EDGE, PAGES),
-            mask: mask_texture(device, [1, 1]),
-            masked: 0,
             ready: [false; THUMBNAILS as usize],
             targets: None,
         }
-    }
-
-    /// Takes over a new mask. Returns whether the backdrop has to be drawn again.
-    pub fn set_mask(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mask: &Mask) -> bool {
-        if self.masked == mask.version {
-            return false;
-        }
-        self.masked = mask.version;
-        let [width, height] = mask.extent;
-        let resized = [self.mask.width(), self.mask.height()] != mask.extent;
-        if resized {
-            self.mask = mask_texture(device, mask.extent);
-            // They hold on to the old one.
-            self.targets = None;
-        }
-        queue.write_texture(
-            self.mask.as_image_copy(),
-            &mask.coverage,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width),
-                rows_per_image: None,
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        resized
     }
 
     fn resize(&mut self, device: &wgpu::Device, size: [u32; 2], density: f32) {
@@ -294,22 +256,13 @@ impl Painter {
         let thumbnails = self.thumbnails.create_view(&Default::default());
         let pictures = self.pictures.create_view(&Default::default());
         let pages = self.pages.create_view(&Default::default());
-        let mask = self.mask.create_view(&Default::default());
         let screen = uniform(bytemuck::bytes_of(&screen));
         let atlas = self.atlas.view();
         let ui = |photo| {
             bind(
                 self.quads.get_bind_group_layout(0),
                 &screen,
-                &[
-                    photo,
-                    &blurred,
-                    &atlas,
-                    &thumbnails,
-                    &pictures,
-                    &pages,
-                    &mask,
-                ],
+                &[photo, &blurred, &atlas, &thumbnails, &pictures, &pages],
             )
         };
         // A pass cannot read the texture that it draws into, so the page gets another one.
@@ -498,11 +451,6 @@ impl Painter {
                     quad.kind = PICTURE;
                     quad.data[2] = *layer as f32;
                 }
-                Paint::Mask => quad.kind = MASK,
-                Paint::Waves { phase, masked } => {
-                    quad.kind = WAVES;
-                    quad.data = [*phase, f32::from(u8::from(*masked)), 0.0, 0.0];
-                }
                 Paint::Text { text, size, bold } => {
                     let start = [item.rect.x, item.rect.y];
                     self.atlas
@@ -538,24 +486,6 @@ impl Painter {
         pass.set_vertex_buffer(0, buffer.slice(..));
         pass.draw(0..4, 0..quads.len() as u32);
     }
-}
-
-fn mask_texture(device: &wgpu::Device, [width, height]: [u32; 2]) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("mask"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    })
 }
 
 fn corner(texture: &wgpu::Texture, layer: u32) -> wgpu::TexelCopyTextureInfo<'_> {

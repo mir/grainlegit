@@ -12,7 +12,7 @@ use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 const IMAGES: &str = "content://media/external/images/media";
@@ -61,60 +61,6 @@ unsafe extern "C" {
         pixels: *mut *mut c_void,
     ) -> c_int;
     fn AndroidBitmap_unlockPixels(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject) -> c_int;
-}
-
-/// Pictures in files, with colours multiplied by their alpha in memory.
-pub mod png {
-    pub use super::super::decoder::decode;
-    use super::*;
-
-    type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> bool;
-
-    #[link(name = "jnigraphics")]
-    unsafe extern "C" {
-        fn AndroidBitmap_compress(
-            info: *const BitmapInfo,
-            space: i32,
-            pixels: *const c_void,
-            format: i32,
-            quality: i32,
-            context: *mut c_void,
-            write: Write,
-        ) -> c_int;
-    }
-
-    unsafe extern "C" fn write(context: *mut c_void, data: *const c_void, size: usize) -> bool {
-        // `encode` passes these.
-        let file = unsafe { &mut *context.cast::<Vec<u8>>() };
-        file.extend(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) });
-        true
-    }
-
-    pub fn encode(extent: [u32; 2], rgba: &[u8]) -> Result<Vec<u8>> {
-        const RGBA_8888: i32 = 1;
-        const SRGB: i32 = 142_671_872;
-        const PNG: i32 = 1;
-        let info = BitmapInfo {
-            width: extent[0],
-            height: extent[1],
-            stride: extent[0] * 4,
-            format: RGBA_8888,
-            // Multiplied by alpha.
-            flags: 0,
-        };
-        if rgba.len() != info.stride as usize * extent[1] as usize {
-            return Err("The picture has the wrong size".into());
-        }
-        let mut file = Vec::new();
-        let context = (&raw mut file).cast();
-        let pixels = rgba.as_ptr().cast();
-        let status =
-            unsafe { AndroidBitmap_compress(&info, SRGB, pixels, PNG, 100, context, write) };
-        match status {
-            0 => Ok(file),
-            _ => Err(format!("Android could not store a picture ({status})")),
-        }
-    }
 }
 
 fn object<'a>(env: &mut JNIEnv<'a>, on: &JObject, name: &str, class: &str) -> Java<JObject<'a>> {
@@ -282,7 +228,7 @@ impl Android {
     }
 
     /// Calls Java with the activity. `what` it was for goes into the error.
-    pub fn call<T>(
+    fn call<T>(
         &self,
         what: &str,
         call: impl FnOnce(&mut JNIEnv, &JObject) -> Java<T>,
@@ -297,112 +243,6 @@ impl Android {
             let _ = env.exception_clear();
         }
         result.map_err(failed)
-    }
-
-    /// The folder with the app's native libraries.
-    pub fn libraries(&self) -> Result<PathBuf> {
-        let path = self.call("find its libraries", |env, activity| {
-            let class = "android/content/pm/ApplicationInfo";
-            let info = object(env, activity, "getApplicationInfo", class)?;
-            let path = env.get_field(info, "nativeLibraryDir", "Ljava/lang/String;")?;
-            let path = path.l()?.into();
-            Ok(String::from(env.get_string(&path)?))
-        })?;
-        Ok(path.into())
-    }
-
-    /// A folder for files that backups should leave out.
-    pub fn unsaved_folder(&self) -> Result<PathBuf> {
-        let path = self.call("find its folder", |env, activity| {
-            let folder = object(env, activity, "getNoBackupFilesDir", "java/io/File")?;
-            let path = object(env, &folder, "getPath", "java/lang/String")?.into();
-            Ok(String::from(env.get_string(&path)?))
-        })?;
-        Ok(path.into())
-    }
-
-    /// The model of the phone's main chip.
-    pub fn chip(&self) -> Result<String> {
-        self.call("name its chip", |env, _| {
-            let kind = "Ljava/lang/String;";
-            let chip = env.get_static_field("android/os/Build", "SOC_MODEL", kind)?;
-            let chip = chip.l()?.into();
-            Ok(env.get_string(&chip)?.into())
-        })
-    }
-
-    /// Bytes that the app may still store in a folder.
-    pub fn free_space(&self, folder: &Path) -> Result<u64> {
-        let folder = folder.to_string_lossy();
-        self.call("measure the free space", |env, _| {
-            let folder = env.new_string(folder)?;
-            let signature = "(Ljava/lang/String;)V";
-            let folder = env.new_object("java/io/File", signature, &[(&folder).into()])?;
-            let space = env.call_method(folder, "getUsableSpace", "()J", &[])?.j()?;
-            Ok(space.max(0) as u64)
-        })
-    }
-
-    /// Downloads a zip archive and hands on its files while they arrive. `take` gets the name of
-    /// each one, then its bytes, and last no bytes; it returns whether it wants more.
-    pub fn unzip(
-        &self,
-        url: &str,
-        take: &mut dyn FnMut(Option<&str>, &[u8]) -> Result<bool>,
-    ) -> Result<()> {
-        const WAIT: i32 = 20_000;
-        const PART: usize = 1 << 20;
-        self.call("download the file", |env, _| {
-            let url = env.new_string(url)?;
-            let url = env.new_object("java/net/URL", "(Ljava/lang/String;)V", &[(&url).into()])?;
-            let connection = object(env, &url, "openConnection", "java/net/URLConnection")?;
-            env.call_method(&connection, "setConnectTimeout", "(I)V", &[WAIT.into()])?;
-            env.call_method(&connection, "setReadTimeout", "(I)V", &[WAIT.into()])?;
-            let status = env.call_method(&connection, "getResponseCode", "()I", &[])?;
-            let status = status.i()?;
-            if status != 200 {
-                return Ok(Err(format!("The server answered with status {status}")));
-            }
-            let stream = object(env, &connection, "getInputStream", "java/io/InputStream")?;
-            let class = "java/util/zip/ZipInputStream";
-            let zip = env.new_object(class, "(Ljava/io/InputStream;)V", &[(&stream).into()])?;
-            let buffer = env.new_byte_array(PART as i32)?;
-            let mut bytes = vec![0_u8; PART];
-            let mut run = |env: &mut JNIEnv| -> Java<Result<()>> {
-                loop {
-                    let entry = object(env, &zip, "getNextEntry", "java/util/zip/ZipEntry")?;
-                    if entry.is_null() {
-                        return Ok(Ok(()));
-                    }
-                    let name = object(env, &entry, "getName", "java/lang/String")?.into();
-                    let name = String::from(env.get_string(&name)?);
-                    if let Err(error) = take(Some(&name), &[]) {
-                        return Ok(Err(error));
-                    }
-                    loop {
-                        let arguments = [(&buffer).into()];
-                        let count = env.call_method(&zip, "read", "([B)I", &arguments)?.i()?;
-                        let count = count.max(0) as usize;
-                        let part = bytemuck::cast_slice_mut(&mut bytes[..count]);
-                        env.get_byte_array_region(&buffer, 0, part)?;
-                        match take(None, &bytes[..count]) {
-                            Ok(true) if count == 0 => break,
-                            Ok(true) => {}
-                            Ok(false) => return Ok(Ok(())),
-                            Err(error) => return Ok(Err(error)),
-                        }
-                    }
-                }
-            };
-            let result = run(env);
-            if result.is_err() {
-                // It is told below. Disconnecting would not work while it is pending.
-                env.exception_describe()?;
-                env.exception_clear()?;
-            }
-            env.call_method(&connection, "disconnect", "()V", &[])?;
-            Ok(result.unwrap_or_else(|_| Err("The connection broke".into())))
-        })?
     }
 
     /// Leaves the app like the Back gesture does elsewhere, and keeps it ready to return to.

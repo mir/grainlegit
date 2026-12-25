@@ -1,10 +1,8 @@
 //! Where a photo's pixels come from, and which of them a view needs.
 
 use crate::geometry::{Geometry, Layout, Matrix};
-use crate::removal::{Baked, Read, Reader};
-use crate::retouch::Retouch;
-use grainlegit_renderer::{Gain, Patch, Pixels, Sample, white_balance};
-use std::sync::Arc;
+use grainlegit_renderer::{Gain, Pixels, Sample, white_balance};
+use std::sync::{Arc, Mutex};
 
 /// Longest side of the image that the preview develops.
 pub const PREVIEW_EDGE: u32 = 1536;
@@ -18,11 +16,6 @@ pub trait Source: Send + Sync {
 
     /// The HDR gain map of the upright photo, if it has one.
     fn gain(&self) -> Option<Gain> {
-        None
-    }
-
-    /// The grain in its pixels, if this app exported it.
-    fn baked(&self) -> Option<Baked> {
         None
     }
 }
@@ -60,14 +53,14 @@ impl Photo {
             seed,
         })
     }
-    /// Its preview, with what was removed.
-    pub fn pixels<'a>(&'a self, patches: &'a [Patch]) -> Pixels<'a> {
+
+    /// Its preview.
+    pub fn pixels(&self) -> Pixels<'_> {
         let [width, height] = self.source.size();
         Pixels {
             extent: self.extent,
             rgba: &self.rgba,
             region: [0, 0, width, height],
-            patches,
         }
     }
 }
@@ -141,11 +134,105 @@ pub fn load_detail(source: &dyn Source, key: DetailKey) -> Result<Detail, String
     })
 }
 
+/// Reads more of a photo than a full-size view asks for, and keeps it for when the view moves on.
+/// A decoder has to go through most of a file for any part of it, so more pixels cost little.
+pub struct Nearby {
+    source: Arc<dyn Source>,
+    kept: Mutex<Option<Kept>>,
+}
+
+struct Kept {
+    region: [u32; 4],
+    rgba: Vec<u8>,
+}
+
+impl Nearby {
+    /// How many pixels to keep, which is all of most photos.
+    const LIMIT: u32 = 16_000_000;
+
+    pub fn new(source: Arc<dyn Source>) -> Self {
+        Self {
+            source,
+            kept: Mutex::default(),
+        }
+    }
+
+    /// Frees the pixels.
+    pub fn forget(&self) {
+        if let Ok(mut kept) = self.kept.lock() {
+            *kept = None;
+        }
+    }
+
+    /// The part to read for a region: with as much around it on every side as the limit allows.
+    fn around([left, top, right, bottom]: [u32; 4], [width, height]: [u32; 2]) -> [u32; 4] {
+        let pixels = |w: u32, h: u32| u64::from(w) * u64::from(h);
+        if pixels(width, height) <= u64::from(Self::LIMIT) {
+            return [0, 0, width, height];
+        }
+        let [w, h] = [right - left, bottom - top];
+        // Solves (w + 2 * margin) * (h + 2 * margin) = LIMIT.
+        let half = f64::from(w + h) / 2.0;
+        let spare = f64::from(Self::LIMIT) - pixels(w, h) as f64;
+        let margin = ((half * half + spare.max(0.0)).sqrt() - half) / 2.0;
+        let margin = margin as u32;
+        [
+            left.saturating_sub(margin),
+            top.saturating_sub(margin),
+            (right + margin).min(width),
+            (bottom + margin).min(height),
+        ]
+    }
+}
+
+impl Source for Nearby {
+    fn size(&self) -> [u32; 2] {
+        self.source.size()
+    }
+
+    fn decode(&self, region: [u32; 4], extent: [u32; 2]) -> Result<Vec<u8>, String> {
+        let [left, top, right, bottom] = region;
+        if extent != [right - left, bottom - top] {
+            return self.source.decode(region, extent);
+        }
+        let mut kept = self.kept.lock().map_err(|error| error.to_string())?;
+        let covers = |[l, t, r, b]: [u32; 4]| l <= left && t <= top && r >= right && b >= bottom;
+        if !kept.as_ref().is_some_and(|kept| covers(kept.region)) {
+            *kept = None;
+            let region = Self::around(region, self.size());
+            let extent = [region[2] - region[0], region[3] - region[1]];
+            let rgba = self.source.decode(region, extent)?;
+            *kept = Some(Kept { region, rgba });
+        }
+        let Kept { region, rgba } = kept.as_ref().expect("read above");
+        let stride = (region[2] - region[0]) as usize * 4;
+        let [start, end] = [left, right].map(|x| (x - region[0]) as usize * 4);
+        let mut part = Vec::with_capacity((end - start) * (bottom - top) as usize);
+        for row in (top - region[1]) as usize..(bottom - region[1]) as usize {
+            part.extend_from_slice(&rgba[row * stride..][start..end]);
+        }
+        Ok(part)
+    }
+}
+
+/// Pixels that the GPU resamples for a measurement.
+pub struct Read {
+    pub extent: [u32; 2],
+    pub rgba: Vec<u8>,
+    /// The part of the photo that they show.
+    pub region: [u32; 4],
+    pub size: [u32; 2],
+    /// From pixels of the result to those above.
+    pub matrix: Matrix,
+}
+
+/// Answers with RGB pixels.
+pub type Reader<'a> = dyn Fn(Read) -> Result<Vec<u8>, String> + 'a;
+
 /// Measures the area around a pixel of the edited frame.
 pub fn sample(
     source: &dyn Source,
     geometry: &Geometry,
-    retouches: &[Retouch],
     at: [u32; 2],
     read: &Reader,
 ) -> Result<Sample, String> {
@@ -164,11 +251,10 @@ pub fn sample(
     if detail.rgba.is_empty() {
         return Err("Tap on the photo".into());
     }
-    let rgb = read(Read::Photo {
+    let rgb = read(Read {
         extent: detail.extent,
         rgba: detail.rgba,
         region: detail.region,
-        retouches: retouches.to_vec(),
         size: [high[0] - low[0], high[1] - low[1]],
         matrix: detail.matrix,
     })?;
@@ -212,6 +298,42 @@ impl Source for Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn nearby_parts_are_read_once() {
+        struct Counted(Memory, AtomicU32);
+        impl Source for Counted {
+            fn size(&self) -> [u32; 2] {
+                self.0.size
+            }
+            fn decode(&self, region: [u32; 4], extent: [u32; 2]) -> Result<Vec<u8>, String> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.decode(region, extent)
+            }
+        }
+        let size = [6000, 4000];
+        let rgba = (0..size[0] * size[1]).flat_map(u32::to_le_bytes).collect();
+        let source = Arc::new(Counted(Memory { size, rgba }, AtomicU32::new(0)));
+        let nearby = Nearby::new(source.clone());
+        // Each region, and how often the file was read after it.
+        for (region, reads) in [
+            ([1000, 1000, 2200, 3000], 1),
+            ([1300, 900, 2500, 2900], 1),
+            ([0, 0, 1200, 2000], 1),
+            ([4800, 2000, 6000, 4000], 2),
+        ] {
+            let extent = [region[2] - region[0], region[3] - region[1]];
+            let part = nearby.decode(region, extent).unwrap();
+            assert_eq!(source.1.load(Ordering::Relaxed), reads, "{region:?}");
+            assert!(
+                part == source.0.decode(region, extent).unwrap(),
+                "{region:?}"
+            );
+        }
+        let kept = nearby.kept.lock().unwrap();
+        assert!(kept.as_ref().unwrap().rgba.len() <= Nearby::LIMIT as usize * 4);
+    }
 
     #[test]
     fn orientations_follow_exif() {
