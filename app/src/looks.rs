@@ -32,12 +32,12 @@ const fn filtered(filter: &'static str, look: Look) -> Look {
     Look { filter, ..look }
 }
 
-/// The look of photos that have no edit yet.
-pub const NATURAL: usize = 1;
+/// The look of photos that have no edit yet, which leaves them as they are.
+pub const CLEAN: usize = 0;
 
 /// At most as many as the painter has thumbnails.
 pub static LOOKS: [Look; 22] = [
-    look("Clean", "generic", "none", &[]),
+    look("Clean", "generic", "none", &[(Tool::Grain, 0.0)]),
     look(
         "Natural",
         "portra-400",
@@ -300,12 +300,25 @@ mod tests {
             assert_eq!(FILTERS[edit.filter].id, look.filter, "{}", look.name);
             assert_eq!(Edit::restore(&edit.save()), Some(edit), "{}", look.name);
         }
-        assert_eq!(Edit::default().look(), Some(NATURAL));
+        assert_eq!(Edit::default().look(), Some(CLEAN));
+    }
+
+    #[test]
+    fn clean_leaves_the_photo_alone_until_it_gets_a_film() {
+        let clean = Edit::default();
+        assert!(clean.native().film.bypass());
+        assert_eq!(clean.native().lens, Default::default());
+        assert_eq!(clean.clone().with_stock(0), clean);
+        assert_eq!(clean.with_stock(1).get(Tool::Grain), 1.0);
+        // Without grain by choice, it stays so with another film.
+        let smooth = Edit::plain().with_look(1).with(Tool::Grain, 0.0);
+        assert_eq!(smooth.with_stock(2).get(Tool::Grain), 0.0);
     }
 
     #[test]
     fn a_look_keeps_the_adjustments_and_the_crop() {
-        let mut edit = Edit::default()
+        let mut edit = Edit::plain()
+            .with_look(1)
             .with(Tool::Exposure, 0.5)
             .with(Tool::Sharpen, 1.0)
             .with(Tool::GrainTone, 0.5);
@@ -332,7 +345,7 @@ mod tests {
             assert_eq!(native.film.bypass(), !full.is_mono(), "{}", look.name);
             let half = none.with_look_strength(0.5);
             assert!(half.get(Tool::GrainSize) < full.get(Tool::GrainSize));
-            assert_eq!(half.get(Tool::Grain), 0.5);
+            assert_eq!(half.get(Tool::Grain), 0.5 * full.get(Tool::Grain));
             assert_eq!(Edit::restore(&half.save()).as_ref(), Some(&half));
             assert_eq!(half.with_look_strength(1.0), full, "{}", look.name);
             for &tool in Tool::ALL {
@@ -376,7 +389,8 @@ mod tests {
 
     #[test]
     fn the_strength_of_a_look_leaves_what_was_changed_since() {
-        let changed = Edit::default()
+        let changed = Edit::plain()
+            .with_look(1)
             .with(Tool::LensGlow, 0.8)
             .with(Tool::Exposure, 0.5);
         let half = changed.with_look_strength(0.5);

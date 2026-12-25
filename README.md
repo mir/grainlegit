@@ -56,7 +56,7 @@ A look is a film, a lens and a print in one tap. It leaves your crop and adjustm
 
 One slider sets its strength, from 0 to 150%. It doesn't fade between two pictures. It moves the settings behind the look, each in proportion to how much the look changes it. Settings that you changed yourself stay where you put them.
 
-New photos open with **Natural**, which is Portra 400 on soft paper. **Clean** is a plain scan of a neutral film, with no print.
+New photos open with **Clean**, which leaves them as they are, with no grain and no print. **Natural** is Portra 400 on soft paper.
 
 ## Film
 
