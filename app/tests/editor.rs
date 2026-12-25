@@ -40,6 +40,12 @@ fn chart([width, height]: [u32; 2]) -> Memory {
     }
 }
 
+/// The edit of a photo with a film and a print, which new photos don't have.
+fn printed() -> Edit {
+    let natural = LOOKS.iter().position(|look| look.name == "Natural");
+    Edit::plain().with_look(natural.unwrap())
+}
+
 /// GRAINLEGIT_PHOTO names a PPM file to use instead, for screenshots.
 fn pictured() -> Memory {
     let Some(path) = std::env::var_os("GRAINLEGIT_PHOTO") else {
@@ -393,7 +399,7 @@ fn full_size_shows_every_pixel_of_the_photo() {
         })
         .collect();
     let mut editor = Editor::new(Memory { size, rgba });
-    let mut edit = Edit::default();
+    let mut edit = printed();
     edit.set(Tool::Grain, 0.0);
     // On a smaller print, such fine lines blur in the paper.
     edit.set(Tool::PaperSize, 100.0);
@@ -587,7 +593,7 @@ fn stocks_have_previews_and_change_the_photo() {
     editor.press("Film");
     editor.settle();
     let before = editor.screenshot("film.ppm");
-    editor.press("Kodak Portra 400");
+    editor.press("Generic");
     editor.settle();
     assert_eq!(editor.ui.state.sheet, Some(Sheet::Stock));
     editor.screenshot("stocks.ppm");
@@ -604,12 +610,12 @@ fn a_look_is_one_step_and_its_print_can_be_changed() {
     let before = editor.settle();
     let previews = before.thumbnails.clone().expect("previews");
     assert_eq!(previews.edits.len(), LOOKS.len());
-    let natural = editor.screenshot("looks.ppm");
+    let clean = editor.screenshot("looks.ppm");
     editor.press("Vivid");
     let after = editor.settle();
     // The same previews, so that none of them has to be rendered again.
     assert_eq!(after.thumbnails, Some(previews));
-    assert!(editor.screenshot("vivid.ppm") != natural);
+    assert!(editor.screenshot("vivid.ppm") != clean);
     let look = editor.ui.state.edit.look().unwrap();
     assert_eq!(LOOKS[look].name, "Vivid");
 
@@ -835,7 +841,7 @@ fn export(editor: &mut Editor, edit: &Edit, name: &str) -> (Vec<u8>, Vec<u8>) {
 fn an_export_matches_the_full_size_view() {
     let mut editor = Editor::new(chart([2400, 3200]));
     editor.press("Adjust");
-    let mut edit = Edit::default().with(Tool::Exposure, 0.4);
+    let mut edit = printed().with(Tool::Exposure, 0.4);
     edit.set(Tool::LensAperture, 1.4);
     edit.geometry.turns = 1;
     editor.ui.state.commit(edit.clone());
@@ -873,7 +879,7 @@ fn an_export_matches_the_full_size_view() {
 #[test]
 fn crops_may_reach_past_the_photo() {
     let mut editor = Editor::new(chart([1500, 2000]));
-    let mut edit = Edit::default();
+    let mut edit = printed();
     edit.geometry.constrain = false;
     edit.geometry.straighten = 30.0;
     let (rgb, _) = export(&mut editor, &edit, "corners");
@@ -886,7 +892,7 @@ fn a_cancelled_export_leaves_no_files() {
     let editor = Editor::new(chart([1500, 2000]));
     let folder = std::env::temp_dir().join(format!("grainlegit-cancel-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let edit = Edit::default();
+    let edit = printed();
     let export = editor.engine.export(edit.native(), &edit.geometry).unwrap();
     let tiles = std::cell::Cell::new(0);
     let job = Job {
@@ -1133,7 +1139,7 @@ fn swipes_turn_to_the_photo_that_was_shown_beside() {
     // The next photo is wider, and edited.
     let next: Arc<dyn Source> = Arc::new(chart([3200, 2400]));
     let photo = Photo::load(next.clone(), 7).unwrap();
-    let edit = Edit::default().with(Tool::Exposure, 0.5);
+    let edit = printed().with(Tool::Exposure, 0.5);
     editor
         .engine
         .page(2, &photo, &edit.native(), &edit.geometry)
@@ -1215,7 +1221,7 @@ fn hdr_highlights_look_the_same_everywhere() {
     let size = [2400, 3200];
     let rgba = [250, 250, 250, 255].repeat(2400 * 3200);
     let mut editor = Editor::new(Bright(Memory { size, rgba }));
-    let mut edit = Edit::default().with(Tool::Exposure, -2.0);
+    let mut edit = printed().with(Tool::Exposure, -2.0);
     edit.set(Tool::Grain, 0.0);
     // Its relief shows at full size, and would hide the light of single pixels.
     edit.set(Tool::PaperTexture, 0.0);

@@ -100,7 +100,7 @@ Steps 2 and 5 are skipped where they are too small to show, which leaves one pas
 
 Film models 1 and 2 print with a tone curve per channel instead, applied in both `read_scan` and the live shader. The print controls still use it for a scan without paper. `print_medium` is an older print that simulates the grain of a second emulsion. It can't follow a slider, and the app doesn't offer it.
 
-Use `Edit::plain()`, not `Edit::default()`, for a photo whose pixels already contain an edit. The default prints.
+For a photo whose pixels already contain an edit, use `Edit::plain()` with **Grain** at zero, not `Edit::default()`. The default is the look **Clean**, which gets grain as soon as a film is chosen.
 
 ### Film model versions
 

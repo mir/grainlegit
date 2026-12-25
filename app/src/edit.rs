@@ -1,7 +1,7 @@
 //! The settings of an edit, saved in the format of the Kotlin app before 0.22.
 
 use crate::geometry::Geometry;
-use crate::looks::{LOOKS, NATURAL};
+use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
     Adjust, Edit as Native, FILM_MODEL, FILTERS, Lens, PAPERS, Settings, auto_grain_size,
     negative_stocks,
@@ -257,7 +257,7 @@ pub const NEUTRAL_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 /// The edit of a photo that was not edited yet.
 impl Default for Edit {
     fn default() -> Self {
-        Self::plain().with_look(NATURAL)
+        Self::plain().with_look(CLEAN)
     }
 }
 
@@ -369,6 +369,10 @@ impl Edit {
 
     pub fn with_stock(mut self, stock: usize) -> Self {
         if stock != self.stock {
+            // Clean has no grain, but a film that is put in its place brings its own.
+            if self.look() == Some(CLEAN) && self.get(Tool::Grain) == 0.0 {
+                self.values.remove(&Tool::Grain);
+            }
             self.stock = stock;
             self.values.remove(&Tool::StockStrength);
             // The film model of 0.19 has no black-and-white films.
@@ -607,11 +611,12 @@ mod tests {
 
     #[test]
     fn edits_keep_the_paper_they_were_printed_on() {
-        let mut saved = Edit::default().save();
+        let printed = Edit::plain().with_look(1);
+        let mut saved = printed.save();
         saved["filmModel"] = json!(2);
         let old = Edit::restore(&saved).unwrap();
         assert!(old.native().film.prints() && !old.native().film.darkroom());
-        assert!(Edit::default().native().film.darkroom());
+        assert!(printed.native().film.darkroom());
         saved["filmModel"] = json!(3);
         saved["paper"] = json!("cyanotype");
         let plain = Edit::restore(&saved).unwrap();
