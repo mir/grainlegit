@@ -43,12 +43,18 @@ const FILM: [Tool; 12] = [
     Tool::BlueCloudSize,
     Tool::Development,
 ];
-const PRINT: [Tool; 4] = [
+const PRINT: [Tool; 8] = [
     Tool::PaperContrast,
     Tool::PaperBrightness,
     Tool::PaperBlack,
     Tool::PaperTone,
+    Tool::PaperTexture,
+    Tool::PaperGloss,
+    Tool::PaperGrain,
+    Tool::PaperSize,
 ];
+/// The controls of [PRINT] that need a paper.
+const SHEET: &[Tool] = PRINT.split_at(4).1;
 const LENS: [Tool; 8] = [
     Tool::LensAperture,
     Tool::LensVignette,
@@ -628,9 +634,14 @@ impl Ui {
         }
 
         let mut chips = Vec::new();
-        let old = edit.film_model < FILM_MODEL;
-        if old && matches!(self.state.panel, Panel::Lens | Panel::Film) {
-            chips.push(Chip::new("Made in 0.19", Action::UpdateModel).value("Update look"));
+        // Model 2 has the current film and lens, but its papers were only tone curves.
+        let made = match (edit.film_model, self.state.panel) {
+            (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
+            (2..FILM_MODEL, Panel::Print) if edit.paper > 0 => Some("Older paper"),
+            _ => None,
+        };
+        if let Some(made) = made {
+            chips.push(Chip::new(made, Action::UpdateModel).value("Update look"));
         }
         let mono = edit.is_mono();
         let tools: &[Tool] = match self.state.panel {
@@ -689,9 +700,11 @@ impl Ui {
             Tool::GreenCloudSize,
             Tool::BlueCloudSize,
         ];
+        let simulated = edit.native().film.darkroom();
         let tools = tools
             .iter()
-            .filter(|tool| !(mono && coloured.contains(tool)));
+            .filter(|tool| !(mono && coloured.contains(tool)))
+            .filter(|tool| simulated || !SHEET.contains(tool));
         chips.extend(tools.map(|&entry| {
             let chip = Chip {
                 selected: entry == tool,
@@ -1034,6 +1047,9 @@ fn chip_title(tool: Tool) -> &'static str {
         Tool::PaperBrightness => "Brightness",
         Tool::PaperBlack => "Blacks",
         Tool::PaperTone => "Tone",
+        Tool::PaperTexture => "Texture",
+        Tool::PaperGloss => "Surface",
+        Tool::PaperGrain => "Grain",
         tool => tool.spec().title,
     }
 }

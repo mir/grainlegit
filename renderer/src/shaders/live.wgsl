@@ -79,7 +79,8 @@ fn redevelop(@builtin(global_invocation_id) at: vec3<u32>) {
     scan(point, before, after, contrast, vec3(0.0));
 }
 
-fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f32>, offset: vec3<f32>) {
+// The light through the re-developed negative, in 16-bit counts.
+fn transmitted(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f32>) -> vec3<f32> {
     // Work in the 16-bit counts of the exact render.
     let unit = select(65535.0, 1.0, info.counts != 0u);
     let site = point / select(1, 2, info.draft != 0u);
@@ -91,7 +92,6 @@ fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f3
     if info.draft != 0u { base = sharp_base; }
     base *= exp2(LOG_TWO_OF_TEN * (before - after));
 
-    var light: vec3<f32>;
     if info.balanced != 0u {
         // Matches balance in optics.wgsl.
         let neutral = dot(shift, vec3(0.2126, 0.7152, 0.0722));
@@ -100,11 +100,13 @@ fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f3
                 - info.fog / info.density_range,
             vec3(0.0), vec3(1.0));
         let weight = info.grain_strength * exp2(info.grain_tone * (2.0 * depth - 1.0));
-        light = max(round(clamp(base + (mixed - base) * weight, vec3(0.0), vec3(65535.0))), vec3(1.0));
-    } else {
-        light = clamp(base * exp2(shift), vec3(1e-3), vec3(65535.0));
+        return max(round(clamp(base + (mixed - base) * weight, vec3(0.0), vec3(65535.0))), vec3(1.0));
     }
+    return clamp(base * exp2(shift), vec3(1e-3), vec3(65535.0));
+}
 
+fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f32>, offset: vec3<f32>) {
+    let light = transmitted(point, before, after, contrast);
     // Matches read_scan in optics.wgsl.
     let fraction = clamp(-log2(light / 65535.0) / (LOG_TWO_OF_TEN * info.density_range) - (info.fog + offset) / info.density_range,
         vec3(0.0), vec3(1.0));
@@ -133,6 +135,22 @@ fn redevelop_density(@builtin(global_invocation_id) at: vec3<u32>) {
     let contrast = clamp(info.dye_contrast * grain_at(after, 0u) / max(grain_at(before, 512u), vec3(1e-6)),
         vec3(0.0), vec3(8.0));
     scan(point, before, after, contrast, grain_at(after, 256u));
+}
+
+@group(0) @binding(8) var net_density: texture_storage_2d<rgba16float, write>;
+
+// The same, but leaves the negative for a print. Matches read_density in optics.wgsl.
+@compute @workgroup_size(8, 8)
+fn redevelop_negative(@builtin(global_invocation_id) at: vec3<u32>) {
+    if any(at.xy >= textureDimensions(exposed)) { return; }
+    let point = vec2<i32>(at.xy);
+    let after = textureLoad(exposed, point, 0).rgb;
+    let before = textureLoad(exposed_before, point, 0).rgb;
+    let contrast = clamp(info.dye_contrast * grain_at(after, 0u) / max(grain_at(before, 512u), vec3(1e-6)),
+        vec3(0.0), vec3(8.0));
+    let light = transmitted(point, before, after, contrast);
+    let above = -log2(light / 65535.0) / LOG_TWO_OF_TEN - info.fog - grain_at(after, 256u);
+    textureStore(net_density, point, vec4(above, 1.0));
 }
 
 @group(0) @binding(0) var full: texture_2d<f32>;

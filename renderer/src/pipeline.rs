@@ -2,15 +2,19 @@
 
 mod legacy;
 
+use crate::darkroom;
 use crate::develop::DevelopPipeline;
 use crate::edit::{Adjust, Edit, LensEffects};
 use crate::emulsion::{self, Emulsion, PRINT_SEED_MASK};
 use crate::gain::GainMap;
-use crate::gpu::{COLOR, Gpu, Kernel, LIGHT, Light, entry, sample, storage, uniform, write};
+use crate::gpu::{
+    COLOR, Gpu, Kernel, LIGHT, LINEAR, Light, entry, sample, storage, uniform, write,
+};
 use crate::lens::{LensLight, LensPipeline};
 use crate::memo::Memo;
 use crate::paper;
 use crate::plate::{PlateKey, PlatePipeline};
+use crate::printer::Printer;
 use crate::settings::Settings;
 use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
@@ -176,6 +180,10 @@ pub struct Pipeline {
     balance: Kernel,
     read_scan: Kernel,
     live: Kernel,
+    /// Like `read_scan` and `live`, but for a print.
+    read_density: Kernel,
+    live_negative: Kernel,
+    printer: Printer,
     legacy: Legacy,
     no_offsets: wgpu::Buffer,
     /// Stands in for the curves of a print.
@@ -225,6 +233,18 @@ impl Pipeline {
                 (8, storage(true)),
             ],
         );
+        let read_density = Kernel::new(
+            &gpu,
+            &optics,
+            "read_density",
+            &[
+                (0, sample(false)),
+                (2, params),
+                (6, sample(false)),
+                (7, storage(true)),
+                (9, write(LINEAR)),
+            ],
+        );
         let adjust_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/adjust.wgsl"));
         let live_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/live.wgsl"));
         let develop = DevelopPipeline::new(&gpu, &adjust_shader);
@@ -239,6 +259,13 @@ impl Pipeline {
             (7, storage(true)),
         ];
         let live = Kernel::new(&gpu, &live_shader, "redevelop_density", &live_layout);
+        let live_negative = Kernel::new(
+            &gpu,
+            &live_shader,
+            "redevelop_negative",
+            &[&live_layout[..6], &[(8, write(LINEAR))]].concat(),
+        );
+        let printer = Printer::new(&gpu);
         let legacy = Legacy::new(&gpu, &adjust_shader, &live_shader, &live_layout);
         let lens = LensPipeline::new(&gpu);
         let source = SourcePipeline::new(&gpu);
@@ -266,6 +293,9 @@ impl Pipeline {
             balance,
             read_scan,
             live,
+            read_density,
+            live_negative,
+            printer,
             legacy,
             no_offsets,
             no_print,
@@ -460,6 +490,25 @@ impl Pipeline {
         let (density, offsets) = black.as_ref().map_or((&scan, &self.no_offsets), |black| {
             (&black.density, &black.offsets)
         });
+        if let Some(print) = darkroom::print(edge, film) {
+            let net_density = self.gpu.linear(extent);
+            self.read_density.run(
+                &self.gpu,
+                encoder,
+                extent,
+                &[
+                    entry(0, Resource::TextureView(&scan)),
+                    entry(2, uniform.as_entire_binding()),
+                    entry(6, Resource::TextureView(density)),
+                    entry(7, offsets.as_entire_binding()),
+                    entry(9, Resource::TextureView(&net_density)),
+                ],
+            );
+            self.gpu.mark(encoder, "scan");
+            self.expose_paper(encoder, image, seed, &net_density, film, &print);
+            image.rendered = Some(render_key);
+            return Ok(());
+        }
         self.read_scan.run(
             &self.gpu,
             encoder,
@@ -476,6 +525,29 @@ impl Pipeline {
         self.gpu.mark(encoder, "scan");
         image.rendered = Some(render_key);
         Ok(())
+    }
+
+    fn expose_paper(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &Image,
+        seed: u64,
+        negative: &Light,
+        film: &Settings,
+        print: &darkroom::Print,
+    ) {
+        self.printer.print(
+            &self.gpu,
+            encoder,
+            image.extent,
+            image.origin,
+            seed,
+            negative,
+            film.paper,
+            print,
+            &image.output_view,
+        );
+        self.gpu.mark(encoder, "print");
     }
 
     /// Whether the scan is printed, the saturation of the print, and its curves.
@@ -568,7 +640,9 @@ impl Pipeline {
         } else {
             self.redevelop(encoder, image, edit, frame_size, seed, lens_light, half)?;
         }
-        self.gpu.mark(encoder, "redevelop");
+        if !film.darkroom() {
+            self.gpu.mark(encoder, "redevelop");
+        }
         image.rendered = None;
         Ok(true)
     }
@@ -676,21 +750,29 @@ impl Pipeline {
         };
         let uniform = self.gpu.params(&settings);
         let grain = self.gpu.table("grain by density", &grain);
-        self.live.run(
-            &self.gpu,
-            encoder,
-            extent,
-            &[
-                entry(0, Resource::TextureView(&exposed)),
-                entry(1, Resource::TextureView(&before)),
-                entry(2, Resource::TextureView(&formed)),
-                entry(3, Resource::TextureView(&mean)),
-                entry(4, uniform.as_entire_binding()),
-                entry(5, grain.as_entire_binding()),
-                entry(6, Resource::TextureView(&image.output_view)),
-                entry(7, curves.as_entire_binding()),
-            ],
-        );
+        let inputs = [
+            entry(0, Resource::TextureView(&exposed)),
+            entry(1, Resource::TextureView(&before)),
+            entry(2, Resource::TextureView(&formed)),
+            entry(3, Resource::TextureView(&mean)),
+            entry(4, uniform.as_entire_binding()),
+            entry(5, grain.as_entire_binding()),
+        ];
+        if let Some(print) = darkroom::print(edge, film) {
+            let negative = self.gpu.linear(extent);
+            let output = [entry(8, Resource::TextureView(&negative))];
+            let entries = [&inputs[..], &output].concat();
+            self.live_negative.run(&self.gpu, encoder, extent, &entries);
+            self.gpu.mark(encoder, "redevelop");
+            self.expose_paper(encoder, image, seed, &negative, film, &print);
+            return Ok(());
+        }
+        let output = [
+            entry(6, Resource::TextureView(&image.output_view)),
+            entry(7, curves.as_entire_binding()),
+        ];
+        let entries = [&inputs[..], &output].concat();
+        self.live.run(&self.gpu, encoder, extent, &entries);
         Ok(())
     }
 

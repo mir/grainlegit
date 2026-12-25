@@ -32,7 +32,8 @@ pub struct Settings {
     pub print_medium: u32,
     pub negative_stock: u32,
     /// 1 is the film and lens model of app version 0.19, which edits and exports without this
-    /// field keep. 2 is the current one.
+    /// field keep. 2 is the current film and lens with papers that are tone curves. 3 simulates
+    /// the papers.
     pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
@@ -44,6 +45,14 @@ pub struct Settings {
     pub paper_black: f64,
     /// From cold (-1) to warm (+1).
     pub paper_tone: f64,
+    /// Length of the longer side of the print, in millimetres.
+    pub paper_size: f64,
+    /// Relief of the paper's surface; 1 is that of the paper.
+    pub paper_texture: f64,
+    /// From a matte surface (-1) to a polished one (+1).
+    pub paper_gloss: f64,
+    /// Grain of the paper's own emulsion; 1 is the simulated amount.
+    pub paper_grain: f64,
     /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
     pub filter: u32,
 }
@@ -101,7 +110,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 2;
+pub const FILM_MODEL: u32 = 3;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -165,6 +174,10 @@ impl Default for Settings {
             paper_brightness: 0.0,
             paper_black: 0.0,
             paper_tone: 0.0,
+            paper_size: 254.0,
+            paper_texture: 1.0,
+            paper_gloss: 0.0,
+            paper_grain: 1.0,
             filter: 0,
         }
     }
@@ -206,6 +219,14 @@ impl Settings {
             || self.paper_tone != 0.0
     }
 
+    /// Whether the print is simulated, instead of a tone curve on the scan.
+    pub fn darkroom(&self) -> bool {
+        self.film_model >= 3
+            && self.print_medium == 0
+            && self.paper != 0
+            && self.paper_strength > 0.0
+    }
+
     /// These settings with the default print, for what does not depend on it.
     pub fn without_print(self) -> Self {
         let scan = Self::default();
@@ -216,6 +237,10 @@ impl Settings {
             paper_brightness: scan.paper_brightness,
             paper_black: scan.paper_black,
             paper_tone: scan.paper_tone,
+            paper_size: scan.paper_size,
+            paper_texture: scan.paper_texture,
+            paper_gloss: scan.paper_gloss,
+            paper_grain: scan.paper_grain,
             ..self
         }
     }

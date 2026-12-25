@@ -97,3 +97,16 @@ fn read_scan(@builtin(global_invocation_id) at: vec3<u32>) {
         linear * 12.92, linear <= vec3(0.0031308));
     textureStore(rgb, point, vec4(print_tone(srgb), 1.0));
 }
+
+@group(0) @binding(9) var net_density: texture_storage_2d<rgba16float, write>;
+
+// The density of the negative above its fog, for a print.
+@compute @workgroup_size(8, 8)
+fn read_density(@builtin(global_invocation_id) at: vec3<u32>) {
+    if any(at.xy >= textureDimensions(input)) { return; }
+    let point = vec2<i32>(at.xy);
+    var linear = textureLoad(input, point, 0).rgb;
+    if info.quantized != 0u { linear = max(linear, vec3(1.0)) / 65535.0; }
+    let above = -log2(linear) / 3.3219280949 - info.fog - black_offset(point);
+    textureStore(net_density, point, vec4(above, 1.0));
+}
