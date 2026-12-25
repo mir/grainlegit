@@ -121,6 +121,10 @@ impl State {
 
     pub fn select_paper(&mut self, paper: usize) {
         let mut edit = self.edit.clone();
+        // Model 4 differs from 3 only in the chemistry of some papers, so a new sheet can have it.
+        if edit.film_model == 3 && edit.paper != paper {
+            edit = edit.updated();
+        }
         edit.paper = paper;
         self.commit(edit);
         self.select_panel(Panel::Print);

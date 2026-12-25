@@ -24,7 +24,8 @@ pub struct Printer {
     develop: Kernel,
     look: Kernel,
     /// The colours of each paper that was used so far. No setting changes them.
-    dyes: RefCell<BTreeMap<u32, wgpu::TextureView>>,
+    /// The older papers have the same numbers, but no chemistry.
+    dyes: RefCell<BTreeMap<(u32, bool), wgpu::TextureView>>,
 }
 
 impl Printer {
@@ -98,8 +99,15 @@ impl Printer {
         let curves = gpu.table("paper curves", &print.curves);
         let mut papers = self.dyes.borrow_mut();
         let dyes = &*papers
-            .entry(paper)
-            .or_insert_with(|| dye_texture(gpu, &darkroom::dyes(&PAPERS[paper as usize - 1])));
+            .entry((paper, print.process.is_some()))
+            .or_insert_with(|| {
+                let paper = &PAPERS[paper as usize - 1];
+                let table = match print.process {
+                    Some(process) => darkroom::iron_dyes(process, paper),
+                    None => darkroom::dyes(paper),
+                };
+                dye_texture(gpu, &table)
+            });
         let negative = entry(0, Resource::TextureView(negative));
         let info = entry(3, info.as_entire_binding());
         let curves = entry(4, curves.as_entire_binding());

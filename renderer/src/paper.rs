@@ -4,6 +4,7 @@
 //! and how the controls of the print still change a scan without paper: a curve for each channel
 //! from the black of the paper to its white.
 
+use crate::iron::Process;
 use crate::settings::Settings;
 
 /// Nodes of the table that turns an sRGB code value of the scan into one of the print.
@@ -33,6 +34,8 @@ pub struct Paper {
 
     // From here on for `darkroom`.
     pub(crate) image: Image,
+    /// The chemistry of a paper that is coated with iron, since film model 4.
+    pub(crate) process: Option<Process>,
     /// Whether gelatin holds the image above the paper, or it lies in the fibres.
     pub(crate) coated: bool,
     /// Density of the deepest black above the base, without the light from the surface.
@@ -65,6 +68,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 2.0,
         saturation: 0.96,
         image: Image::Dyes,
+        process: None,
         coated: true,
         black: 2.31,
         grade: 0.6,
@@ -84,6 +88,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 2.0,
         saturation: 0.94,
         image: Image::Dyes,
+        process: None,
         coated: true,
         black: 2.26,
         grade: 0.6,
@@ -103,6 +108,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 3.6,
         saturation: 1.06,
         image: Image::Dyes,
+        process: None,
         coated: true,
         black: 2.7,
         grade: 0.77,
@@ -122,6 +128,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 1.2,
         saturation: 0.84,
         image: Image::Dyes,
+        process: None,
         coated: true,
         black: 1.83,
         grade: 0.56,
@@ -141,6 +148,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 3.2,
         saturation: 0.92,
         image: Image::Dyes,
+        process: None,
         coated: true,
         black: 2.4,
         grade: 0.73,
@@ -160,6 +168,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 4.6,
         saturation: 0.42,
         image: Image::Dyes,
+        process: None,
         coated: true,
         black: 2.5,
         grade: 0.88,
@@ -179,6 +188,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 2.6,
         saturation: 0.0,
         image: Image::Silver { warmth: 0.05 },
+        process: None,
         coated: true,
         black: 2.44,
         grade: 0.65,
@@ -198,6 +208,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 2.4,
         saturation: 0.0,
         image: Image::Silver { warmth: 0.25 },
+        process: None,
         coated: true,
         black: 2.26,
         grade: 0.58,
@@ -217,6 +228,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 1.6,
         saturation: 0.0,
         image: Image::Silver { warmth: 0.3 },
+        process: Some(Process::Metal),
         coated: false,
         black: 1.78,
         grade: 0.56,
@@ -236,6 +248,7 @@ pub static PAPERS: [Paper; 10] = [
         contrast: 2.6,
         saturation: 0.0,
         image: Image::PrussianBlue,
+        process: Some(Process::Cyanotype),
         coated: false,
         black: 1.8,
         grade: 0.65,

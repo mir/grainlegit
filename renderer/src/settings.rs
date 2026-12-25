@@ -1,5 +1,7 @@
 //! The settings of the film, as edits and exports store them, and the stocks to choose from.
 
+use crate::iron::{HUMIDITY, Process};
+use crate::paper::PAPERS;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -33,7 +35,7 @@ pub struct Settings {
     pub negative_stock: u32,
     /// 1 is the film and lens model of app version 0.19, which edits and exports without this
     /// field keep. 2 is the current film and lens with papers that are tone curves. 3 simulates
-    /// the papers.
+    /// the papers. 4 also simulates the chemistry of platinum and cyanotype.
     pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
@@ -53,6 +55,13 @@ pub struct Settings {
     pub paper_gloss: f64,
     /// Grain of the paper's own emulsion; 1 is the simulated amount.
     pub paper_grain: f64,
+    /// Share of palladium in a platinum print.
+    pub paper_palladium: f64,
+    /// Relative humidity of a platinum print when it is exposed, in percent.
+    pub paper_humidity: f64,
+    /// How much of the Prussian white in the shadows of a cyanotype stays, from none (0), as in a
+    /// dry print, to all of it (1), as when the light goes out.
+    pub paper_reversal: f64,
     /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
     pub filter: u32,
 }
@@ -110,7 +119,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 3;
+pub const FILM_MODEL: u32 = 4;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -178,6 +187,9 @@ impl Default for Settings {
             paper_texture: 1.0,
             paper_gloss: 0.0,
             paper_grain: 1.0,
+            paper_palladium: 0.0,
+            paper_humidity: HUMIDITY,
+            paper_reversal: 0.0,
             filter: 0,
         }
     }
@@ -227,6 +239,14 @@ impl Settings {
             && self.paper_strength > 0.0
     }
 
+    /// The chemistry of the print, if it is simulated.
+    pub fn process(&self) -> Option<Process> {
+        if self.film_model < 4 || !self.darkroom() {
+            return None;
+        }
+        PAPERS.get(self.paper as usize - 1)?.process
+    }
+
     /// These settings with the default print, for what does not depend on it.
     pub fn without_print(self) -> Self {
         let scan = Self::default();
@@ -241,6 +261,9 @@ impl Settings {
             paper_texture: scan.paper_texture,
             paper_gloss: scan.paper_gloss,
             paper_grain: scan.paper_grain,
+            paper_palladium: scan.paper_palladium,
+            paper_humidity: scan.paper_humidity,
+            paper_reversal: scan.paper_reversal,
             ..self
         }
     }

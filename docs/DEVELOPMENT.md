@@ -78,6 +78,10 @@ The slider of a look changes the settings themselves, from `weakest` at 0% to th
 6. A 3D table has the colour of every mix of dyes, from their spectra and the reflections inside the gelatin (Williams and Clapper, 1953).
 7. The surface shades the picture and mirrors a lamp at 45°. Texture that falls between the pixels counts as roughness.
 
+Platinum and cyanotype replace step 3 and the table of step 6. `renderer/src/iron.rs` solves the exposure of their coating in 16 slabs, by the Beer–Lambert law and first-order kinetics, and gives the image for every dose. The result depends only on the dose of a point, so it fits the same curve table, and the shader does not know about it. The channels of the curves then hold the main substance and its brown form instead of three layers, and `iron_dyes` has their colours. `IronPrint` picks the contrast of the copy negative and the exposure.
+
+The constants marked as fitted were fitted together to figure 11.3 of Mike Ware's [Platinomicon](https://www.mikeware.co.uk/downloads/Platinomicon.pdf) (2017) and figure 7.1 of his [Cyanomicon](https://www.mikeware.co.uk/downloads/Cyanomicon.pdf) (2020), acid developed. The tests hold points read off both. Table 7.1 of the Platinomicon gave the share of the image that forms in the light at each humidity, and its exposure ranges check the result. The spectrum of Prussian blue is a band at 700 nm on a constant, chosen to give the colour that [Bailão](https://ijcs.ro/public/IJCS-14-30-Bailao.pdf) (2014) measured on watercolour.
+
 Steps 2 and 5 are skipped where they are too small to show, which leaves one pass. They count towards `Edit::padding`.
 
 Film models 1 and 2 print with a tone curve per channel instead, applied in both `read_scan` and the live shader. The print controls still use it for a scan without paper. `print_medium` is an older print that simulates the grain of a second emulsion. It can't follow a slider, and the app doesn't offer it.
@@ -86,7 +90,7 @@ Use `Edit::plain()`, not `Edit::default()`, for a photo whose pixels already con
 
 ### Film model versions
 
-`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 3. Versions 2 and 3 read `profiles/emulsions.json` and have the same film and lens, but version 2 (up to 0.25) has papers that are only tone curves. Versions 1 and 2 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 3 after a release needs a new version.
+`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 4. Versions 2 to 4 read `profiles/emulsions.json` and have the same film and lens. Version 2 (up to 0.25) has papers that are only tone curves, and version 3 (0.26) prints platinum and cyanotype along the curve of a colour paper. Versions 1 to 3 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 4 after a release needs a new version.
 
 `scripts/fit-film-model.py` writes the negatives of version 2 from the datasheets. See the [calibration notes](../profiles/grain-calibration.md).
 

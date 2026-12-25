@@ -6,8 +6,12 @@
 //!
 //! The curve, dyes and sensitivities are read off the charts for Kodak Portra Endura (publication
 //! E-4021). The grade, black, roughness, scatter and texture of each paper are estimates.
+//!
+//! Platinum and cyanotype have no layers and no such curve. Since film model 4, [crate::iron] has
+//! their chemistry, and the three layers of the tables hold the substances of the image instead.
 
 use crate::emulsion;
+use crate::iron::{self, HUMIDITY, Process, Response, Sheet};
 use crate::paper::{Image, PAPERS, Paper};
 use crate::settings::Settings;
 use bytemuck::{Pod, Zeroable};
@@ -20,6 +24,8 @@ const CURVE_SPAN: [f64; 2] = [-0.5, 3.5];
 /// Nodes along each side of [dyes], and the density at the last one.
 pub const DYE_NODES: usize = 25;
 const DYE_SPAN: f64 = 3.2;
+/// The same for [iron_dyes]. Between the fibres, even much of an image lets some light through.
+const IRON_SPAN: f64 = 4.2;
 
 /// Linear light at which the toe of a film begins, with the flare of a camera.
 const FILM_TOE: f64 = 0.04;
@@ -341,6 +347,8 @@ pub struct Print {
     pub params: Params,
     /// Density of each layer by log exposure.
     pub curves: Vec<[f32; 4]>,
+    /// Whether `curves` are the inks of [iron_dyes] instead of the layers of [dyes].
+    pub process: Option<Process>,
     /// Blur of the light on the paper, and of the light in it, in pixels. Zero if neither shows.
     pub spreads: [f64; 2],
 }
@@ -417,14 +425,22 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         let target = (grey * (1.0 - 0.55 * brightness) + filter).max(0.02);
         exposure_for(target.min(0.9 * scale * curve(-0.2)), scale) + grade * grey_light
     });
-    let curves = (0..CURVE_NODES)
-        .map(|node| {
-            let t = node as f64 / (CURVE_NODES - 1) as f64;
-            let density = CURVE_SPAN[0] + t * (CURVE_SPAN[1] - CURVE_SPAN[0]);
-            let [r, g, b] = clear.map(|clear| (scale * curve(clear - density)) as f32);
+    let withheld = |node: usize| {
+        let t = node as f64 / (CURVE_NODES - 1) as f64;
+        CURVE_SPAN[0] + t * (CURVE_SPAN[1] - CURVE_SPAN[0])
+    };
+    let process = settings.process();
+    let (grade, curves) = if let Some(process) = process {
+        let iron = IronPrint::new(process, paper, settings, grey, own.veil() / white);
+        let curves = (0..CURVE_NODES).map(|node| iron.inks(withheld(node)));
+        (iron.grade, curves.collect())
+    } else {
+        let curves = (0..CURVE_NODES).map(|node| {
+            let [r, g, b] = clear.map(|clear| (scale * curve(clear - withheld(node))) as f32);
             [r, g, b, 0.0]
-        })
-        .collect();
+        });
+        (grade, curves.collect())
+    };
 
     let single = paper.image != Image::Dyes;
     // Sensitive to every colour like Kodak's Panalure, which was made to print colour negatives in
@@ -461,7 +477,12 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             toe: FILM_TOE as f32,
             curve_start: CURVE_SPAN[0] as f32,
             curve_scale: ((CURVE_NODES - 1) as f64 / (CURVE_SPAN[1] - CURVE_SPAN[0])) as f32,
-            dye_scale: (1.0 / DYE_SPAN) as f32,
+            dye_scale: (1.0
+                / if process.is_some() {
+                    IRON_SPAN
+                } else {
+                    DYE_SPAN
+                }) as f32,
             strength: settings.paper_strength as f32,
             purity: paper.purity as f32,
             // Selwyn's law: the noise falls with the side of the pixel. Granularity is measured
@@ -479,6 +500,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             seed: [0; 2],
         },
         curves,
+        process,
         spreads: spreads(edge, settings, paper),
     })
 }
@@ -548,6 +570,186 @@ fn mirrored(ratio: f64, angle: f64) -> f64 {
     0.5 * (across * across + along * along)
 }
 
+/// Shares of a wavelength in red, green and blue.
+fn bands(at: f64) -> [f64; 3] {
+    let step = |edge: f64| 1.0 / (1.0 + (-(at - edge) / 12.0).exp());
+    [step(585.0), step(490.0) - step(585.0), 1.0 - step(490.0)]
+}
+
+/// A base with a smooth spectrum, whose bare sheet is `white`. `under` has the base that shows a
+/// reflectance, and `bare` the opposite.
+fn base(white: [f64; 3], under: impl Fn(f64) -> f64, bare: impl Fn(f64) -> f64) -> Spectrum {
+    let mut levels = white;
+    let mut base: Spectrum = [0.0; BANDS];
+    for _ in 0..12 {
+        base = std::array::from_fn(|band| {
+            let shares = bands(wavelength(band));
+            under((0..3).map(|c| shares[c] * levels[c]).sum())
+        });
+        let shown = seen(|band| bare(base[band]));
+        levels = std::array::from_fn(|c| levels[c] * white[c] / shown[c]);
+    }
+    base
+}
+
+/// The image of a print made with iron, in the fibres of its paper.
+struct Fibres {
+    base: Spectrum,
+    /// Density of the main substance and of its brown form, for a unit of each.
+    inks: [Spectrum; 2],
+}
+
+impl Fibres {
+    fn new(process: Process, paper: &Paper) -> Self {
+        let spectrum = |density: fn(f64) -> f64| std::array::from_fn(|i| density(wavelength(i)));
+        // Small particles scatter and absorb more blue light. How much is an estimate.
+        let brown = spectrum(|at| (550.0 / at).powf(1.3));
+        let main = match process {
+            Process::Metal => spectrum(|at| (550.0 / at).powf(0.1)),
+            // The charge transfer band of Prussian blue is at 700 nm. Its width and the rest give
+            // the colour that Bailao (2014) measured on watercolour. Densitometers see it at 620 nm.
+            Process::Cyanotype => spectrum(|at| {
+                let blue = |at: f64| 0.2 + 0.8 * (-0.5 * ((at - 700.0) / 89.5_f64).powi(2)).exp();
+                blue(at) / blue(620.0)
+            }),
+        };
+        Self {
+            base: base(paper.white(), |light| light, |light| light),
+            inks: [main, brown],
+        }
+    }
+
+    fn colour(&self, [main, brown]: [f64; 2]) -> [f64; 3] {
+        seen(|band| {
+            let density = main * self.inks[0][band] + brown * self.inks[1][band];
+            self.base[band] * iron::passed(density)
+        })
+    }
+
+    /// Density to the eye, over the bare paper.
+    fn density(&self, inks: [f64; 2]) -> f64 {
+        let bare = luminance(self.colour([0.0; 2]));
+        -(luminance(self.colour(inks)) / bare).log10()
+    }
+}
+
+/// Density of the white of the scene in a print made with iron. Printers want a trace of tone.
+const FAINTEST: f64 = 0.06;
+
+/// How a print is made with iron: under a copy of the negative, in contact, because the paper
+/// needs far more light than an enlarger has.
+struct IronPrint {
+    sheet: Sheet,
+    response: Response,
+    /// Log dose under clear film.
+    clear: f64,
+    /// Contrast of the copy, relative to the film.
+    grade: f64,
+    tone: f64,
+    reversal: f64,
+}
+
+impl IronPrint {
+    /// `grey` is the density of a middle grey, and `veil` the light from the surface of the paper
+    /// as it is made, relative to its white.
+    fn new(process: Process, paper: &Paper, settings: &Settings, grey: f64, veil: f64) -> Self {
+        let fibres = Fibres::new(process, paper);
+        let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
+        let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
+        let fade = settings.paper_black.clamp(-1.0, 1.0);
+        let tone = settings.paper_tone.clamp(-1.0, 1.0);
+        let normal = Sheet {
+            process,
+            palladium: settings.paper_palladium.clamp(0.0, 1.0),
+            humidity: HUMIDITY,
+            coat: 1.0,
+        };
+        let sheet = Sheet {
+            humidity: settings.paper_humidity.clamp(32.0, 80.0),
+            coat: 1.0 - if fade > 0.0 { 0.4 } else { 0.15 } * fade,
+            ..normal
+        };
+        let density = |sheet: &Sheet, response: &Response, tone: f64, dose: f64| {
+            let [image, _] = response.at(dose);
+            fibres.density(split(sheet, image, tone))
+        };
+        let find = |density: &dyn Fn(f64) -> f64, target: f64| {
+            let [mut low, mut high] = Response::DOSES;
+            for _ in 0..30 {
+                let middle = 0.5 * (low + high);
+                if density(middle) < target {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            0.5 * (low + high)
+        };
+
+        // The copy is made for the coating, but not for the weather. With middle grey where it
+        // belongs, it has the range to reach almost the deepest black of the paper under clear
+        // film, and almost its white under the white of the scene.
+        let reference = normal.expose();
+        let plain = |dose: f64| density(&normal, &reference, 0.0, dose);
+        let shown = |dose: f64| -((10_f64.powf(-plain(dose)) + veil) / (1.0 + veil)).log10();
+        let black = find(&shown, 0.95 * shown(Response::DOSES[1]));
+        let middle = find(&plain, grey);
+        let shadows = (black - middle) / printing_density(GREY);
+        let lights =
+            (middle - find(&plain, FAINTEST)) / (printing_density(1.0) - printing_density(GREY));
+        let grade = shadows.max(lights);
+        let grade = grade * (if contrast > 0.0 { 0.7 } else { 0.45 } * contrast).exp2();
+
+        // The test strip, judged when it is dry.
+        let response = if sheet == normal {
+            reference
+        } else {
+            sheet.expose()
+        };
+        let printed = |dose: f64| density(&sheet, &response, tone, dose);
+        let deepest = printed(Response::DOSES[1]);
+        let target = (grey * (1.0 - 0.55 * brightness)).clamp(0.02, 0.9 * deepest);
+        let clear = find(&printed, target) + grade * printing_density(GREY);
+        Self {
+            clear,
+            grade,
+            tone,
+            reversal: settings.paper_reversal.clamp(0.0, 1.0),
+            sheet,
+            response,
+        }
+    }
+
+    /// The image where the negative withholds some of the light, for the table of [iron_dyes].
+    fn inks(&self, withheld: f64) -> [f32; 4] {
+        let [image, white] = self.response.at(self.clear - withheld);
+        let [main, brown] = split(&self.sheet, image - self.reversal * white, self.tone);
+        [main as f32, brown as f32, 0.0, 0.0]
+    }
+}
+
+fn split(sheet: &Sheet, image: f64, tone: f64) -> [f64; 2] {
+    let brown = image * sheet.brown(image, tone);
+    [image - brown, brown]
+}
+
+/// The colour of a print made with iron, like [dyes]. The table has the main substance and its
+/// brown form in place of the first two layers, and nothing in place of the third.
+pub fn iron_dyes(process: Process, paper: &Paper) -> Vec<[f32; 4]> {
+    let fibres = Fibres::new(process, paper);
+    let amount = |node: usize| node as f64 / (DYE_NODES - 1) as f64 * IRON_SPAN;
+    let layer: Vec<[f32; 4]> = (0..DYE_NODES * DYE_NODES)
+        .map(|node| {
+            let inks = [node % DYE_NODES, node / DYE_NODES].map(amount);
+            let [r, g, b] = fibres
+                .colour(inks)
+                .map(|light| light.max(0.0).cbrt() as f32);
+            [r, g, b, 1.0]
+        })
+        .collect();
+    layer.repeat(DYE_NODES)
+}
+
 /// The colour of a paper by the density of its three layers, as cube roots of linear sRGB, which
 /// are smooth enough for a small table. Equal densities are the greys of that paper.
 pub fn dyes(paper: &Paper) -> Vec<[f32; 4]> {
@@ -560,28 +762,18 @@ pub fn dyes(paper: &Paper) -> Vec<[f32; 4]> {
             base * (-2.0 * LN_10 * density).exp()
         }
     };
-    let bands = |at: f64| {
-        let step = |edge: f64| 1.0 / (1.0 + (-(at - edge) / 12.0).exp());
-        [step(585.0), step(490.0) - step(585.0), 1.0 - step(490.0)]
-    };
-
-    // The base: a smooth spectrum with the tint of the paper.
     let white = paper.white();
-    let mut levels = white;
-    let mut base: Spectrum = [0.0; BANDS];
-    for _ in 0..12 {
-        base = std::array::from_fn(|band| {
-            let shares = bands(wavelength(band));
-            let reflectance: f64 = (0..3).map(|c| shares[c] * levels[c]).sum();
+    let base = base(
+        white,
+        |reflectance| {
             if paper.coated {
                 layered.base(reflectance)
             } else {
                 reflectance
             }
-        });
-        let bare = seen(|band| reflect(base[band], 0.0));
-        levels = std::array::from_fn(|c| levels[c] * white[c] / bare[c]);
-    }
+        },
+        |base| reflect(base, 0.0),
+    );
 
     let layers: [Spectrum; 3] = match paper.image {
         Image::Dyes => DYES,
@@ -659,11 +851,91 @@ impl Paper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::FILM_MODEL;
+
+    const PLATINUM: usize = 8;
+    const CYANOTYPE: usize = 9;
+
+    /// Density over the bare paper for linear light in the scene, and the colour.
+    fn printed(settings: &Settings, light: f64) -> (f64, [f64; 3]) {
+        let paper = &PAPERS[settings.paper as usize - 1];
+        let print = print(4000, settings).unwrap();
+        let grade: f64 = print.params.layers[0].iter().map(|&w| f64::from(w)).sum();
+        let node =
+            (grade * printing_density(light) - CURVE_SPAN[0]) * f64::from(print.params.curve_scale);
+        let [main, brown, ..] = print.curves[node.round() as usize];
+        let fibres = Fibres::new(print.process.unwrap(), paper);
+        let inks = [main, brown].map(f64::from);
+        (fibres.density(inks), fibres.colour(inks))
+    }
+
+    #[test]
+    fn iron_prints_keep_middle_grey_and_reach_from_white_to_black() {
+        for paper in [PLATINUM, CYANOTYPE] {
+            for palladium in [0.0, 1.0] {
+                for humidity in [32.0, 55.0, 80.0] {
+                    let settings = Settings {
+                        paper_palladium: palladium,
+                        paper_humidity: humidity,
+                        ..settings(paper)
+                    };
+                    let [black, grey, white] = [0.0, GREY, 1.0].map(|at| printed(&settings, at).0);
+                    let sheet = &PAPERS[paper];
+                    let veil = Surface::new(sheet, &settings).veil();
+                    let expected = (luminance(sheet.white()) / (sheet.grey - veil)).log10();
+                    eprintln!("{paper} {palladium} {humidity}: {black:.2} {grey:.2} {white:.2}");
+                    assert!((grey - expected).abs() < 0.02, "{grey} {expected}");
+                    // A blue is never as dark to the eye as in the red light it absorbs.
+                    let least = if paper == PLATINUM { 1.45 } else { 1.1 };
+                    assert!(black > least && white < 0.08, "{black} {white}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dry_paper_and_palladium_print_browner() {
+        let warmth = |palladium: f64, humidity: f64| {
+            let settings = Settings {
+                paper_palladium: palladium,
+                paper_humidity: humidity,
+                ..settings(PLATINUM)
+            };
+            let [r, _, b] = printed(&settings, GREY).1;
+            r / b
+        };
+        assert!(warmth(1.0, 32.0) > warmth(1.0, 55.0) && warmth(1.0, 55.0) > warmth(1.0, 80.0));
+        assert!(warmth(1.0, 55.0) > warmth(0.0, 55.0));
+    }
+
+    #[test]
+    fn prussian_blue_has_the_colour_of_the_pigment() {
+        // Bailao (2014) measured L* 42.1, a* -8.4, b* -31.1 on watercolour: linear sRGB with
+        // little red, and about half as much green as blue.
+        let fibres = Fibres::new(Process::Cyanotype, &PAPERS[CYANOTYPE]);
+        let [r, g, b] = fibres.colour([2.0, 0.0]);
+        assert!(
+            r < 0.35 * g && (0.45..0.75).contains(&(g / b)),
+            "{r} {g} {b}"
+        );
+    }
+
+    #[test]
+    fn a_cyanotype_that_did_not_dry_is_pale_in_its_shadows() {
+        let wet = Settings {
+            paper_reversal: 1.0,
+            ..settings(CYANOTYPE)
+        };
+        let dry = printed(&settings(CYANOTYPE), 0.0).0;
+        assert!(printed(&wet, 0.0).0 < 0.7 * dry);
+        let [wet, dry] = [wet, settings(CYANOTYPE)].map(|s| printed(&s, 0.6).0);
+        assert!(wet > 0.75 * dry, "{wet} {dry}");
+    }
 
     fn settings(paper: usize) -> Settings {
         Settings {
             paper: paper as u32 + 1,
-            film_model: 3,
+            film_model: FILM_MODEL,
             ..Settings::default()
         }
     }

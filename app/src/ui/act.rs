@@ -7,7 +7,7 @@ use crate::gallery::Tab;
 use crate::geometry::Geometry;
 use crate::motion::Scroll;
 use crate::state::{Mode, Panel, Sheet};
-use grainlegit_renderer::{FILM_MODEL, Sample};
+use grainlegit_renderer::Sample;
 
 impl Ui {
     /// Scrolls the row of looks to the one that the photo has.
@@ -62,9 +62,7 @@ impl Ui {
                 state.commit(edit);
             }
             Action::UpdateModel => {
-                let mut edit = state.edit.clone();
-                edit.film_model = FILM_MODEL;
-                state.commit(edit);
+                state.commit(state.edit.updated());
             }
             Action::Show(sheet) => {
                 state.sheet = Some(sheet);

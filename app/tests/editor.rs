@@ -647,6 +647,39 @@ fn a_look_is_one_step_and_its_print_can_be_changed() {
 }
 
 #[test]
+fn papers_of_iron_have_the_controls_of_their_chemistry() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Print");
+    let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+    for (id, metal, blue) in [
+        ("soft", false, false),
+        ("platinum", true, false),
+        ("cyanotype", false, true),
+    ] {
+        editor.ui.state.select_paper(paper(id));
+        editor.settle();
+        editor.screenshot(&format!("print-{id}.ppm"));
+        for (control, offered) in [
+            ("Palladium", metal),
+            ("Humidity", metal),
+            ("Reversal", blue),
+        ] {
+            assert_eq!(editor.find(control).is_some(), offered, "{id} {control}");
+        }
+    }
+
+    // An older edit keeps its paper until it is asked to change, or gets another sheet.
+    let mut old = editor.ui.state.edit.clone();
+    old.film_model = 3;
+    editor.ui.state.commit(old);
+    editor.settle();
+    assert!(editor.find("Reversal").is_none());
+    editor.press("Older paper");
+    editor.settle();
+    assert!(editor.find("Reversal").is_some() && editor.find("Older paper").is_none());
+}
+
+#[test]
 fn filters_are_offered_for_black_and_white_film() {
     let mut editor = Editor::new(pictured());
     editor.press("Film");

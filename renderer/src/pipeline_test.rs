@@ -881,6 +881,7 @@ fn live_preview_matches_exact_grain() {
             (3, "generic", 1.0),
             (3, "portra-400", 0.4),
             (3, "tri-x-400", 0.0),
+            (4, "tri-x-400", 0.0),
         ] {
             let mut start = Edit::default();
             start.film.film_model = film_model;
@@ -931,6 +932,13 @@ fn live_preview_matches_exact_grain() {
                         e.film.paper_contrast = 0.5;
                         e.film.paper_brightness = -0.3;
                         e.film.paper_tone = 1.0;
+                    }),
+                ),
+                (
+                    "cyanotype",
+                    change(|e| {
+                        e.film.paper = 10;
+                        e.film.paper_reversal = 0.5;
                     }),
                 ),
             ] {
@@ -994,7 +1002,7 @@ fn prints_match_across_tiles() {
         let edge = if (x / 50 + y / 40) % 2 == 0 { 30 } else { 220 };
         [edge, (x * 255 / 599) as u8, (y * 255 / 399) as u8]
     };
-    for (paper, length) in [(1, 254.0), (4, 25.0), (9, 25.0)] {
+    for (paper, length) in [(1, 254.0), (4, 25.0), (9, 25.0), (10, 25.0)] {
         let mut edit = current("portra-400");
         edit.film.paper = paper;
         edit.film.paper_size = length;
