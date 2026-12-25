@@ -121,8 +121,10 @@ impl State {
 
     pub fn select_paper(&mut self, paper: usize) {
         let mut edit = self.edit.clone();
-        // Model 4 differs from 3 only in the chemistry of some papers, so a new sheet can have it.
-        if edit.film_model == 3 && edit.paper != paper {
+        // Since model 3, only papers and development have changed, so a new sheet can be a current
+        // one if that leaves the film alone.
+        let same_film = edit.film_model >= 3 && edit.get(Tool::Development) == 0.0;
+        if same_film && edit.paper != paper {
             edit = edit.updated();
         }
         edit.paper = paper;

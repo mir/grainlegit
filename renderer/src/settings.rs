@@ -1,7 +1,7 @@
 //! The settings of the film, as edits and exports store them, and the stocks to choose from.
 
 use crate::iron::{HUMIDITY, Process};
-use crate::paper::PAPERS;
+use crate::paper::{Image, PAPERS};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -35,7 +35,8 @@ pub struct Settings {
     pub negative_stock: u32,
     /// 1 is the film and lens model of app version 0.19, which edits and exports without this
     /// field keep. 2 is the current film and lens with papers that are tone curves. 3 simulates
-    /// the papers. 4 also simulates the chemistry of platinum and cyanotype.
+    /// the papers. 4 also simulates the chemistry of platinum and cyanotype. 5 corrects it, and has
+    /// measured push development, silver that stays in colour paper, and grades of silver paper.
     pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
@@ -62,6 +63,9 @@ pub struct Settings {
     /// How much of the Prussian white in the shadows of a cyanotype stays, from none (0), as in a
     /// dry print, to all of it (1), as when the light goes out.
     pub paper_reversal: f64,
+    /// How much of its silver a colour paper keeps, from none (0) to all of it (1), as when the
+    /// bleach is skipped.
+    pub paper_silver: f64,
     /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
     pub filter: u32,
 }
@@ -119,7 +123,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 4;
+pub const FILM_MODEL: u32 = 5;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -190,6 +194,7 @@ impl Default for Settings {
             paper_palladium: 0.0,
             paper_humidity: HUMIDITY,
             paper_reversal: 0.0,
+            paper_silver: 0.0,
             filter: 0,
         }
     }
@@ -222,6 +227,11 @@ impl Settings {
         Some(light.map(|share| share / sum))
     }
 
+    /// Whether development, silver and iron follow the measurements that film model 5 brought.
+    pub fn measured(&self) -> bool {
+        self.film_model >= 5
+    }
+
     /// Whether the scan is printed on paper, or changed by the controls of the print.
     pub fn prints(&self) -> bool {
         (self.paper != 0 && self.paper_strength > 0.0)
@@ -247,6 +257,12 @@ impl Settings {
         PAPERS.get(self.paper as usize - 1)?.process
     }
 
+    /// Whether the print is on a colour paper that can keep its silver.
+    pub fn keeps_silver(&self) -> bool {
+        let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
+        self.measured() && self.darkroom() && paper.is_some_and(|paper| paper.image == Image::Dyes)
+    }
+
     /// These settings with the default print, for what does not depend on it.
     pub fn without_print(self) -> Self {
         let scan = Self::default();
@@ -264,6 +280,7 @@ impl Settings {
             paper_palladium: scan.paper_palladium,
             paper_humidity: scan.paper_humidity,
             paper_reversal: scan.paper_reversal,
+            paper_silver: scan.paper_silver,
             ..self
         }
     }

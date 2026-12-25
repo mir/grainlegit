@@ -110,6 +110,7 @@ tools! {
     PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false;
     PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false;
     PaperReversal "Reversal" 0.0 1.0 0.0 20 "" false;
+    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
     LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
@@ -333,6 +334,8 @@ impl Edit {
                 let aperture = self.get(Tool::LensAperture) / Tool::LensAperture.spec().min;
                 spec.initial * (1.0 - aperture.log2()).clamp(0.0, 1.0).powi(2)
             }
+            // This paper is named after the silver that it keeps.
+            Tool::PaperSilver if paper_id(self.paper) == "silver" => spec.max,
             _ => spec.initial,
         }
     }
@@ -439,6 +442,7 @@ impl Edit {
             paper_palladium: wide(Tool::PaperPalladium),
             paper_humidity: wide(Tool::PaperHumidity),
             paper_reversal: wide(Tool::PaperReversal),
+            paper_silver: wide(Tool::PaperSilver),
             filter: self.filter as u32,
         };
         let [r, g, b] = self.balance;
@@ -611,6 +615,18 @@ mod tests {
             mono.film_model, 2,
             "another film is no reason for another paper"
         );
+    }
+
+    #[test]
+    fn silver_paper_keeps_its_silver_unless_told_otherwise() {
+        let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+        let mut edit = Edit::default();
+        assert_eq!(edit.native().film.paper_silver, 0.0);
+        edit.paper = paper("silver");
+        assert_eq!(edit.native().film.paper_silver, 1.0);
+        let bleached = edit.with(Tool::PaperSilver, 0.0);
+        assert_eq!(bleached.native().film.paper_silver, 0.0);
+        assert_eq!(Edit::restore(&bleached.save()), Some(bleached));
     }
 
     #[test]

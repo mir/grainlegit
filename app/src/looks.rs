@@ -36,7 +36,7 @@ const fn filtered(filter: &'static str, look: Look) -> Look {
 pub const NATURAL: usize = 1;
 
 /// At most as many as the painter has thumbnails.
-pub static LOOKS: [Look; 20] = [
+pub static LOOKS: [Look; 22] = [
     look("Clean", "generic", "none", &[]),
     look(
         "Natural",
@@ -152,6 +152,12 @@ pub static LOOKS: [Look; 20] = [
         ],
     ),
     look("Platinum", "t-max-400", "platinum", &[]),
+    look(
+        "Palladium",
+        "t-max-400",
+        "platinum",
+        &[(Tool::PaperPalladium, 1.0)],
+    ),
     filtered(
         "green",
         look(
@@ -161,11 +167,18 @@ pub static LOOKS: [Look; 20] = [
             &[
                 (Tool::LensAperture, 2.0),
                 (Tool::LensVignette, -1.5),
-                (Tool::PaperTone, 0.7),
+                (Tool::PaperPalladium, 0.8),
+                (Tool::PaperHumidity, 40.0),
             ],
         ),
     ),
     look("Blueprint", "t-max-400", "cyanotype", &[]),
+    look(
+        "Tannin",
+        "t-max-400",
+        "cyanotype",
+        &[(Tool::PaperTone, 0.5)],
+    ),
 ];
 
 fn stock(id: &str) -> usize {

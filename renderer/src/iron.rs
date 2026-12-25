@@ -49,23 +49,43 @@ const UNEVEN: [[f64; 2]; 5] = [
 /// Density of all the image that a coating can make, if it were spread evenly. Fitted.
 const PLATINUM_MOST: f64 = 3.342;
 const PALLADIUM_MOST: f64 = 2.761;
-const BLUE_MOST: f64 = 3.484;
 /// Platinum takes two electrons, and loses iron(II) to side reactions while there is little of it.
 /// This is how much holds it back. Palladium reacts at once. Fitted.
 const PLATINUM_DELAY: f64 = 0.12;
-/// Iron(II) prefers ferricyanide, which makes Prussian blue, by this factor over a full
-/// conversion. Fitted.
-const BLUE_RATE: f64 = 6.46;
-/// The same for Prussian blue, which becomes Prussian white. The deepest shadows of a well exposed
-/// cyanotype have to turn pale in the frame, and that is all that is known of it. An estimate.
-const WHITE_RATE: f64 = 0.6 * BLUE_RATE;
+
+/// How Prussian blue forms and bleaches.
+struct Blue {
+    /// Density of all the blue that a coating can make, if it were spread evenly. Fitted.
+    most: f64,
+    /// Iron(II) prefers ferricyanide, which makes Prussian blue, by this factor over a full
+    /// conversion. Fitted.
+    rate: f64,
+    /// The same for Prussian blue, which becomes Prussian white, relative to `rate`.
+    bleach: f64,
+}
+
+/// The bleaching leaves as much blue, 31% once all the iron is used, as in a fit to the curves that
+/// Tomoda measured on blueprint paper during and after the exposure (1955).
+const BLUE: Blue = Blue {
+    most: 3.612,
+    rate: 4.675,
+    bleach: 0.325,
+};
+/// Of film model 4, where the bleaching was a guess.
+const EARLY_BLUE: Blue = Blue {
+    most: 3.484,
+    rate: 6.46,
+    bleach: 0.6,
+};
 
 /// Humidity in percent, and how many log units of exposure platinum and palladium gain in the
 /// developer. In damp paper, the whole image forms in the light. Platinomicon, table 7.1.
 const DEVELOPMENT: [[f64; 3]; 3] = [[32.0, 0.9, 0.4], [55.0, 0.3, 0.2], [80.0, 0.0, 0.0]];
 /// Share of particles so small that they look brown, at the same humidities. Estimates, from
-/// Ware's names of the colours.
-const FINE: [[f64; 3]; 3] = [[32.0, 0.3, 0.9], [55.0, 0.18, 0.5], [80.0, 0.05, 0.1]];
+/// Ware's names of the colours and photographs of step tablets by the National Gallery of Art.
+const FINE: [[f64; 3]; 3] = [[32.0, 0.25, 0.6], [55.0, 0.15, 0.28], [80.0, 0.05, 0.1]];
+/// Of film model 4, from the names alone.
+const EARLY_FINE: [[f64; 3]; 3] = [[32.0, 0.3, 0.9], [55.0, 0.18, 0.5], [80.0, 0.05, 0.1]];
 
 /// The platinum and palladium columns of a table at some humidity.
 fn at_humidity(table: &[[f64; 3]; 3], humidity: f64) -> [f64; 2] {
@@ -85,6 +105,8 @@ pub struct Sheet {
     pub humidity: f64,
     /// How much metal or ferricyanide is in the coating, relative to a normal one.
     pub coat: f64,
+    /// Whether it is as in film model 4.
+    pub early: bool,
 }
 
 /// What a slab holds after a share of its iron has been reduced, relative to all it can hold.
@@ -97,6 +119,10 @@ struct Slab {
 }
 
 impl Sheet {
+    fn blue(&self) -> &'static Blue {
+        if self.early { &EARLY_BLUE } else { &BLUE }
+    }
+
     fn slab(&self, reduced: f64) -> Slab {
         match self.process {
             Process::Metal => {
@@ -117,13 +143,14 @@ impl Sheet {
                 }
             }
             Process::Cyanotype => {
-                let ferricyanide = (-BLUE_RATE * reduced).exp();
-                let blue = BLUE_RATE / (WHITE_RATE - BLUE_RATE)
-                    * (ferricyanide - (-WHITE_RATE * reduced).exp());
+                let &Blue { most, rate, bleach } = self.blue();
+                let bleach = bleach * rate;
+                let ferricyanide = (-rate * reduced).exp();
+                let blue = rate / (bleach - rate) * (ferricyanide - (-bleach * reduced).exp());
                 Slab {
-                    shading: BLUE_SHADE * BLUE_MOST * blue,
-                    image: BLUE_MOST * (1.0 - ferricyanide),
-                    white: BLUE_MOST * (1.0 - ferricyanide - blue),
+                    shading: BLUE_SHADE * most * blue,
+                    image: most * (1.0 - ferricyanide),
+                    white: most * (1.0 - ferricyanide - blue),
                     ferricyanide,
                 }
             }
@@ -170,26 +197,38 @@ impl Sheet {
         Response(nodes)
     }
 
-    /// The share of an image that looks brown, for its density. `tone` goes from cold (-1) to
-    /// warm (+1).
+    /// The image as its substances, for its density: the metal or Prussian blue, then what looks
+    /// brown, then iron tannate. `tone` goes from cold (-1) to warm (+1).
     ///
-    /// Metal particles stay small, and brown, where there is little water or little metal. A
-    /// cyanotype turns brown in a bath of tannin, which makes iron tannate of it.
-    pub fn brown(&self, density: f64, tone: f64) -> f64 {
-        match self.process {
-            Process::Metal => {
-                let [pt, pd] = at_humidity(&FINE, self.humidity);
-                let fine = pt + (pd - pt) * self.palladium;
-                let fine = if tone > 0.0 {
-                    fine + 0.5 * tone
-                } else {
-                    fine * (1.0 + tone)
-                };
-                let light = 1.0 - (density / (PLATINUM_MOST * self.coat)).min(1.0);
-                (fine * (1.0 + 0.5 * light)).clamp(0.0, 1.0)
+    /// Metal particles stay small, and brown, where there is little water or little metal. A bath
+    /// of tannin turns Prussian blue into iron tannate, which is a blue-black like that of iron
+    /// gall ink. It turns brown with age, or in tea, which also stains.
+    pub fn inks(&self, density: f64, tone: f64) -> [f64; 3] {
+        let [brown, tannate] = match self.process {
+            Process::Metal => [self.fine(density, tone), 0.0],
+            Process::Cyanotype if self.early => [0.9 * tone.max(0.0), 0.0],
+            Process::Cyanotype => {
+                let bath = 2.0 * tone.max(0.0);
+                let brown = (bath - 1.0).max(0.0);
+                [brown, bath.min(1.0) - brown]
             }
-            Process::Cyanotype => 0.9 * tone.max(0.0),
-        }
+        };
+        let [brown, tannate] = [brown, tannate].map(|share| density * share);
+        [density - brown - tannate, brown, tannate]
+    }
+
+    /// The share of metal in particles so fine that they look brown.
+    fn fine(&self, density: f64, tone: f64) -> f64 {
+        let table = if self.early { &EARLY_FINE } else { &FINE };
+        let [pt, pd] = at_humidity(table, self.humidity);
+        let fine = pt + (pd - pt) * self.palladium;
+        let fine = if tone > 0.0 {
+            fine + 0.5 * tone
+        } else {
+            fine * (1.0 + tone)
+        };
+        let light = 1.0 - (density / (PLATINUM_MOST * self.coat)).min(1.0);
+        (fine * (1.0 + 0.5 * light)).clamp(0.0, 1.0)
     }
 }
 
@@ -225,6 +264,7 @@ mod tests {
         palladium: 0.0,
         humidity: HUMIDITY,
         coat: 1.0,
+        early: false,
     };
     const PALLADIUM: Sheet = Sheet {
         palladium: 1.0,
@@ -307,7 +347,12 @@ mod tests {
             (-0.44, 1.40),
             (-0.1, 1.435),
         ];
-        compare(CYANOTYPE, 0.031, -0.538, &cyanotype);
+        compare(CYANOTYPE, 0.031, -0.665, &cyanotype);
+        let early = Sheet {
+            early: true,
+            ..CYANOTYPE
+        };
+        compare(early, 0.031, -0.538, &cyanotype);
     }
 
     #[test]
@@ -338,7 +383,15 @@ mod tests {
             let [image, white] = response.at(dose);
             image - white
         };
-        assert!(blue(0.0) > blue(-1.0) && blue(1.0) < 0.8 * blue(0.0));
+        assert!(blue(0.0) > blue(-1.0) && blue(1.0) < 0.8 * blue(0.25));
+        let slab = CYANOTYPE.slab(1.0);
+        let left = (slab.image - slab.white) / BLUE.most;
+        assert!((left - 0.31).abs() < 0.01, "{left}");
+        // On his paper, which holds less blue, the density fell from 0.90 to 0.62.
+        let doses = (0..DOSES).map(|node| FIRST_DOSE + DOSE_STEP * node as f64);
+        let most = doses.map(blue).fold(0.0, f64::max);
+        let [most, later] = [most, blue(2.0)].map(|density| measured(density, 0.031));
+        assert!((0.6..0.8).contains(&(later / most)), "{most} {later}");
         let response = PALLADIUM.expose();
         for node in 0..DOSES {
             assert_eq!(response.at(FIRST_DOSE + DOSE_STEP * node as f64)[1], 0.0);
@@ -356,6 +409,7 @@ mod tests {
                             palladium,
                             humidity,
                             coat,
+                            early: false,
                         };
                         let Response(nodes) = sheet.expose();
                         for pair in nodes.windows(2) {

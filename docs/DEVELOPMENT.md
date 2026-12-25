@@ -72,15 +72,23 @@ The slider of a look changes the settings themselves, from `weakest` at 0% to th
 
 1. The enlarger's light passes the negative. A matrix has what each layer of the paper sees, from the spectra of the lamp, the film's dyes and the paper, after the orange mask.
 2. The light blurs in the enlarger's lens and the emulsion.
-3. Each layer follows the paper's curve. Exposure is set like a test strip: middle grey lands on `grey`, and clear film gives `black`.
+3. Each layer follows the paper's curve. Exposure is set like a test strip: middle grey lands on `grey`, and clear film gives `black`. Silver papers have a curve for each grade instead (`GRADES`), read off Ilford's data sheet for Multigrade FB Classic, and Contrast moves between them. The film then has a fixed contrast, and need not reach the black. With `paper_silver`, the shader adds neutral density in proportion to the mean of the three dyes, and the exposure makes up for it at middle grey.
 4. The paper's grain follows Selwyn's law, so it depends on the size of a pixel on the print.
 5. Viewing light scatters in the base between its two ways through the dyes.
 6. A 3D table has the colour of every mix of dyes, from their spectra and the reflections inside the gelatin (Williams and Clapper, 1953).
 7. The surface shades the picture and mirrors a lamp at 45°. Texture that falls between the pixels counts as roughness.
 
-Platinum and cyanotype replace step 3 and the table of step 6. `renderer/src/iron.rs` solves the exposure of their coating in 16 slabs, by the Beer–Lambert law and first-order kinetics, and gives the image for every dose. The result depends only on the dose of a point, so it fits the same curve table, and the shader does not know about it. The channels of the curves then hold the main substance and its brown form instead of three layers, and `iron_dyes` has their colours. `IronPrint` picks the contrast of the copy negative and the exposure.
+Platinum and cyanotype replace step 3 and the table of step 6. `renderer/src/iron.rs` solves the exposure of their coating in 16 slabs, by the Beer–Lambert law and first-order kinetics, and gives the image for every dose. The result depends only on the dose of a point, so it fits the same curve table, and the shader does not know about it. The channels of the curves then hold the substances of `Sheet::inks` instead of three layers: metal or Prussian blue, its brown form, and iron tannate, and `iron_dyes` has their colours. `IronPrint` picks the contrast of the copy negative and the exposure.
 
 The constants marked as fitted were fitted together to figure 11.3 of Mike Ware's [Platinomicon](https://www.mikeware.co.uk/downloads/Platinomicon.pdf) (2017) and figure 7.1 of his [Cyanomicon](https://www.mikeware.co.uk/downloads/Cyanomicon.pdf) (2020), acid developed. The tests hold points read off both. Table 7.1 of the Platinomicon gave the share of the image that forms in the light at each humidity, and its exposure ranges check the result. The spectrum of Prussian blue is a band at 700 nm on a constant, chosen to give the colour that [Bailão](https://ijcs.ro/public/IJCS-14-30-Bailao.pdf) (2014) measured on watercolour.
+
+Film model 5 took these from other sources:
+
+- **Reversal.** T. Tomoda's curves of blueprint paper during and after the exposure (1955). A fit to them leaves 31% of the blue when all the iron is used. `BLUE` keeps that share, and was then fitted to Ware's curve again.
+- **Metal.** The red step and the share of brown particles were fitted to photographs of step tablets by the National Gallery of Art. The blacks agree with readings by Lewis and Koseki: L* 28, a* 1.8, b* 4.1.
+- **Iron tannate.** Dyed cotton at L* 35.7, a* 0.7, b* −4.3, which moved by +3.0 in a* and +13.2 in b* as it aged.
+- **Push.** The curves of Kodak Portra 800 (E-4040) and Tri-X 400 (F-4017), as slopes over middle grey. The constants are `COLOUR_PUSH` and `SILVER_PUSH` in `emulsion.rs`.
+- **Bleach bypass.** Infrared densities that Deluxe published ([Film Atlas](https://www.filmatlas.com/entry/622)), over the dye density of Kodak's print film 2383.
 
 Steps 2 and 5 are skipped where they are too small to show, which leaves one pass. They count towards `Edit::padding`.
 
@@ -90,7 +98,7 @@ Use `Edit::plain()`, not `Edit::default()`, for a photo whose pixels already con
 
 ### Film model versions
 
-`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 4. Versions 2 to 4 read `profiles/emulsions.json` and have the same film and lens. Version 2 (up to 0.25) has papers that are only tone curves, and version 3 (0.26) prints platinum and cyanotype along the curve of a colour paper. Versions 1 to 3 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 4 after a release needs a new version.
+`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 5. Versions 2 to 5 read `profiles/emulsions.json` and have the same film and lens, except that version 5 has measured push development. Version 2 (up to 0.25) has papers that are only tone curves, and version 3 (0.26) prints platinum and cyanotype along the curve of a colour paper, and version 4 (0.27) has first guesses of their reversal and browns. Version 5 also has grades of silver paper and bleach bypass. `Settings::measured` tells it from the others. Versions 1 to 4 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 5 after a release needs a new version.
 
 `scripts/fit-film-model.py` writes the negatives of version 2 from the datasheets. See the [calibration notes](../profiles/grain-calibration.md).
 
