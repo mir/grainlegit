@@ -36,7 +36,8 @@ pub struct Settings {
     /// 1 is the film and lens model of app version 0.19, which edits and exports without this
     /// field keep. 2 is the current film and lens with papers that are tone curves. 3 simulates
     /// the papers. 4 also simulates the chemistry of platinum and cyanotype. 5 corrects it, and has
-    /// measured push development, silver that stays in colour paper, and grades of silver paper.
+    /// measured push development, silver that stays in colour paper, and grades of silver paper. 6
+    /// makes the sheets as a paper mill does, and prints with the spectra of the film.
     pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
@@ -66,6 +67,10 @@ pub struct Settings {
     /// How much of its silver a colour paper keeps, from none (0) to all of it (1), as when the
     /// bleach is skipped.
     pub paper_silver: f64,
+    /// How a rag paper was pressed: smooth between hot plates (-1), as it is made (0), or barely (+1).
+    pub paper_press: f64,
+    /// Patches and strokes of the brush in a coating by hand; 1 is a careful one.
+    pub paper_coating: f64,
     /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
     pub filter: u32,
 }
@@ -123,7 +128,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 5;
+pub const FILM_MODEL: u32 = 6;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -195,6 +200,8 @@ impl Default for Settings {
             paper_humidity: HUMIDITY,
             paper_reversal: 0.0,
             paper_silver: 0.0,
+            paper_press: 0.0,
+            paper_coating: 1.0,
             filter: 0,
         }
     }
@@ -230,6 +237,17 @@ impl Settings {
     /// Whether development, silver and iron follow the measurements that film model 5 brought.
     pub fn measured(&self) -> bool {
         self.film_model >= 5
+    }
+
+    /// Whether sheets are made as a paper mill does, and the enlarger has the spectra of real dyes.
+    pub fn milled(&self) -> bool {
+        self.film_model >= 6
+    }
+
+    /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.
+    pub fn on_rag(&self) -> bool {
+        let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
+        self.milled() && self.darkroom() && paper.is_some_and(|paper| !paper.coated)
     }
 
     /// Whether the scan is printed on paper, or changed by the controls of the print.
@@ -281,6 +299,8 @@ impl Settings {
             paper_humidity: scan.paper_humidity,
             paper_reversal: scan.paper_reversal,
             paper_silver: scan.paper_silver,
+            paper_press: scan.paper_press,
+            paper_coating: scan.paper_coating,
             ..self
         }
     }

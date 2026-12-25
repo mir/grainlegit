@@ -7,6 +7,9 @@
 // 5. view:    the colour of the dyes on their base, under a textured surface
 //
 // Where the blurs are too small to show, `direct` does all of it in one pass.
+//
+// The module goes on in sheet.wgsl, or in early-sheet.wgsl for film models before 6. They have what
+// depends on the paper as it was made: `beyond`, `coated` and `surface`.
 struct Print {
     layers: array<vec4<f32>, 3>,
     tint: vec4<f32>,
@@ -34,6 +37,15 @@ struct Print {
     seed: vec2<u32>,
     // Density of the silver that stays in the paper, per density of its dyes.
     silver: f32,
+    // Since film model 6: density of the film on its way to the table of `beyond`, or no table.
+    film: f32,
+    film_start: f32,
+    film_scale: f32,
+    // Strength of the texture, and how widely the room around the lamp is lit, as a slope squared.
+    relief: f32,
+    glow: f32,
+    unused_a: f32,
+    unused_b: f32,
 }
 
 @group(0) @binding(0) var negative: texture_2d<f32>;
@@ -69,7 +81,7 @@ fn scene(density: vec3<f32>) -> vec3<f32> {
 // density for its scan, so this first finds the density that a film has for the same light.
 fn withheld(density: vec3<f32>) -> vec3<f32> {
     let film = log(1.0 + max(scene(density), vec3(-0.5 * info.toe)) / info.toe) / LOG_TEN;
-    return vec3(dot(info.layers[0].rgb, film), dot(info.layers[1].rgb, film), dot(info.layers[2].rgb, film));
+    return beyond(film, vec3(dot(info.layers[0].rgb, film), dot(info.layers[1].rgb, film), dot(info.layers[2].rgb, film)));
 }
 
 // Nearly normal, with a variance of one.
@@ -94,23 +106,6 @@ fn developed(log_exposure: vec3<f32>, at: vec2<i32>) -> vec3<f32> {
     return density + info.silver * (density.r + density.g + density.b) / 3.0;
 }
 
-fn height(cell: vec2<i32>, octave: u32) -> f32 {
-    return f32(site(cell, 6u + octave) >> 8u) / 8388607.5 - 1.0;
-}
-
-// Slope of smooth noise with one random height per cell.
-fn relief(at: vec2<f32>, octave: u32) -> vec2<f32> {
-    let cell = vec2<i32>(floor(at));
-    let t = fract(at);
-    let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    let ds = 30.0 * t * t * (t * (t - 2.0) + 1.0);
-    let a = height(cell, octave);
-    let b = height(cell + vec2(1, 0), octave) - a;
-    let c = height(cell + vec2(0, 1), octave) - a;
-    let d = height(cell + vec2(1, 1), octave) - a - b - c;
-    return ds * vec2(b + d * s.y, c + d * s.x);
-}
-
 // What the eye gets from a spot of the print, in sRGB. `density` is what its light passes on
 // average on the way in and out.
 fn view(point: vec2<i32>, density: vec3<f32>) -> vec3<f32> {
@@ -119,16 +114,7 @@ fn view(point: vec2<i32>, density: vec3<f32>) -> vec3<f32> {
     let root = textureSampleLevel(dyes, between, at, 0.0).rgb;
     let picture = root * root * root * info.tint.rgb;
 
-    // The lamp is above the top left corner, at 45°.
-    let place = vec2<f32>(vec2<i32>(info.origin) + point) + 0.5;
-    var slope = vec2(0.0);
-    if info.texture.y > 0.0 { slope += info.texture.y * relief(place * info.texture.x, 0u); }
-    if info.texture.w > 0.0 { slope += info.texture.w * relief(place * info.texture.z, 1u); }
-    let lamp = vec2(-0.7071068);
-    let shade = max(1.0 - info.shading * dot(slope, lamp), 0.0);
-    let miss = slope + info.glint * lamp;
-    let sheen = info.sheen * exp(-dot(miss, miss) / info.roughness) / info.roughness;
-    let print = to_srgb(clamp(picture * shade + min(sheen, 0.5) + info.room, vec3(0.0), vec3(1.0)));
+    let print = to_srgb(clamp(surface(point, picture), vec3(0.0), vec3(1.0)));
     if info.strength == 1.0 { return print; }
     // A weaker print lets the scan through.
     let scan = to_srgb(clamp(scene(textureLoad(negative, point, 0).rgb), vec3(0.0), vec3(1.0)));
@@ -144,7 +130,7 @@ fn direct(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(negative)) { return; }
     let point = vec2<i32>(at.xy);
     let exposure = withheld(textureLoad(negative, point, 0).rgb);
-    let density = developed(exposure, vec2<i32>(info.origin) + point);
+    let density = coated(point, developed(exposure, vec2<i32>(info.origin) + point));
     textureStore(rgb, point, vec4(view(point, density), 1.0));
 }
 
@@ -161,7 +147,7 @@ fn develop(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(light)) { return; }
     let point = vec2<i32>(at.xy);
     let exposure = -log(max(textureLoad(light, point, 0).rgb, vec3(1e-5))) / LOG_TEN;
-    let density = developed(exposure, vec2<i32>(info.origin) + point);
+    let density = coated(point, developed(exposure, vec2<i32>(info.origin) + point));
     // Light after one of its two ways through the dye.
     textureStore(output, point, vec4(exp(-0.5 * LOG_TEN * density), 1.0));
 }

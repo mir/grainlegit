@@ -665,10 +665,14 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
             ("Humidity", metal),
             ("Reversal", blue),
             ("Bleach bypass", colour),
+            ("Press", metal || blue),
         ] {
             assert_eq!(editor.find(control).is_some(), offered, "{id} {control}");
         }
     }
+    // The last is a cyanotype, which is brushed by hand.
+    editor.press("Brushwork");
+    assert_eq!(editor.ui.state.edit.native().film.paper_coating, 1.0);
 
     // An older edit keeps its paper until it is asked to change, or gets another sheet.
     let mut old = editor.ui.state.edit.clone();
@@ -1213,6 +1217,8 @@ fn hdr_highlights_look_the_same_everywhere() {
     let mut editor = Editor::new(Bright(Memory { size, rgba }));
     let mut edit = Edit::default().with(Tool::Exposure, -2.0);
     edit.set(Tool::Grain, 0.0);
+    // Its relief shows at full size, and would hide the light of single pixels.
+    edit.set(Tool::PaperTexture, 0.0);
     edit.geometry.turns = 1;
     editor.ui.state.commit(edit.clone());
     editor.settle();

@@ -186,7 +186,7 @@ At f/5.6 the default lens is completely clean.
 
 ## A print on real paper
 
-![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Soft has a faint relief. Matte has a fine, even texture and a grey black. Platinum is soft, warm and has a coarse relief](docs/readme/papers.webp)
+![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Soft has the pebbles of a lustre paper. Matte has a much finer grain and a grey black. Platinum is soft and warm, and shows its cotton fibres](docs/readme/papers.webp)
 
 <p align="center"><sub>A piece of a 25 cm print about 13 mm wide. The blacks are different because the surfaces are.</sub></p>
 
@@ -196,10 +196,20 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
   <img src="docs/readme/print-stages.webp" width="640" alt="Four sketches: an enlarger shines through a grainy negative onto a paper with three layers; the curve of the paper is gentle in the highlights, steep in the middle and level in the blacks; light crosses the dyes, scatters in the white base and comes back, some of it after a bounce; a polished surface mirrors the lamp away from the eye and a rough one partly into it">
 </p>
 
-1. **The enlarger** shines a halogen lamp through the negative, grain and all. Each layer of the paper sees the colours that it is sensitive to.
-2. **The paper develops.** Every layer turns its light into dye, or silver, along the curve of a real paper: gentle in the highlights, steep in the middle, and level in the blacks. Colour papers follow Kodak Portra Endura, and silver papers the seven grades of Ilford Multigrade FB Classic. It has a grain of its own, far finer than the film's.
+1. **The enlarger** shines a halogen lamp through the negative, grain and all. Each wavelength passes the orange mask and the dyes of Kodak Portra 400, and exposes the layers of the paper that are sensitive to it.
+2. **The paper develops.** Every layer turns its light into dye, or silver, along the curve of a real paper: gentle in the highlights, steep in the middle, and level in the blacks. Colour papers follow Kodak Portra Endura, with a curve for each layer, and silver papers the seven grades of Ilford Multigrade FB Classic. It has a grain of its own, far finer than the film's.
 3. **Light falls on the print.** It passes the dyes, scatters in the white base, and passes them again on its way out. Some of it bounces inside the gelatin and makes another round. That makes colours deeper than on film, and fine detail a little softer.
 4. **The surface mirrors the lamp.** A polished sheet sends the reflection away from you, so its black is deep. A rough one sends some of it everywhere, so its black is grey. The relief of the paper shows as faint glints, most of all in the shadows.
+
+### How the sheet is made
+
+The texture isn't an image laid over the photo. Each print gets a sheet of its own, made in the steps of a paper mill:
+
+1. **Fibres settle.** Cotton fibres fall at random places and angles.
+2. **The sheet is pressed.** Felt leaves its pattern in it, and the press flattens what stands out.
+3. **It is coated.** On colour paper, plastic fills the gaps and a roller stamps the surface. On fibre paper, baryta fills them, and the gelatin ripples as it dries. For platinum and cyanotype, a brush spreads the solution on the bare sheet, and thirstier parts take up more.
+
+What is too fine to see at your zoom still counts: it makes the surface duller by just as much.
 
 | Papers | |
 | --- | --- |
@@ -216,6 +226,8 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
 | **Brightness** | How long the enlarger's lamp is on. Less light makes a brighter print. |
 | **Blacks** | From deep to faded. |
 | **Tone** | From cool to warm, like the colour filters of an enlarger. |
+| **Press** | For platinum and cyanotype: from smooth, between hot plates, to rough. |
+| **Brushwork** | For platinum and cyanotype: how much the patches and strokes of the coating show. |
 | **Texture** | How strong the relief of the sheet is. |
 | **Surface** | From matte to polished. |
 | **Grain** | The paper's own grain. At normal print sizes you will hardly see it, as in real life. |
@@ -292,14 +304,15 @@ They keep the look they were saved with. Tap **Update look** in the Print tab to
 
 ## How fast it is
 
-Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24 and 0.26 to 0.28:
+Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24 and 0.26 to 0.29:
 
 | What | Result |
 | --- | --- |
 | Most sliders | 120 frames per second |
 | The simulated print, on Soft paper | 0.8 ms of GPU time per frame |
 | The Reversal slider, on Cyanotype | 120 frames per second, with 1.7 ms of GPU time per frame for the print |
-| Saving a 24 MP photo on Cyanotype | 1.6 s |
+| The Print size slider on Platinum, which makes a new sheet of fibres at each step | about 60 frames per second, with 9 ms of GPU time per frame for the print |
+| Saving a 19.5 MP photo on Platinum | 1.8 s |
 | Strength of a look, which forms new grain at each step | about 97 frames per second |
 | Exact grain after you tap a look | 21–32 ms |
 | Final grain after you let go of a slider | about 0.14 s |
@@ -315,11 +328,12 @@ Grainlegit takes the physics seriously, but it is a model. Here is where it stop
 - **Grain strength has the best evidence.** Cloud sizes, and most tones and colours, are estimates. How grain changes with exposure follows Kodak's curves for Vision3 500T, and the other films borrow their shape.
 - **Deep shadows have less grain than Kodak measured.** The full amount would look like noise in a scan this open.
 - **Push is measured on two films, and pull on one.** Portra 800 stands in for all colour films, and Tri-X for all black-and-white ones. Pulled colour film mirrors the push.
-- **The papers share two sets of measurements.** Colour papers have the curve, dyes and colour sensitivity of Kodak's charts for Portra Endura, and silver papers the curves of Ilford's data sheet. The tint, surface and scatter of each paper were tuned by eye, and so were the contrast of the colour papers and the filters.
+- **The papers share two sets of measurements.** Colour papers have the curves, dyes and colour sensitivity of Kodak's charts for Portra Endura, and silver papers the curves of Ilford's data sheet. All colour films print with the dyes of Portra 400. The tint, surface and scatter of each paper were tuned by eye, and so were the contrast of the colour papers and the filters.
+- **The sheets follow the steps of a paper mill, not its physics.** Fibres are as wide as real cotton, and the relief is as high as that of measured photographic papers. Which paper gets which relief, and how unevenly a brush coats, are estimates.
 - **Bleach bypass borrows from cinema film.** Its amount is measured there, but not on paper, and its grain is a guess.
 - **There is no cross-processing.** We found no measurements of slide film in the wrong developer, so it would only be a filter.
 - **Platinum and cyanotype follow their chemistry, but not all of it is measured.** The browns in the middle tones come from photographs of step tablets, and the reversal from another kind of blueprint paper. Prussian blue has the colour of a measured watercolour. Substances don't move between neighbouring points of the paper.
-- **Yellow-greens turn golden in the highlights.** Red and green both reach the flat end of the paper's curve there. Clean avoids it.
+- **Yellow-greens turn golden in the highlights.** Red and green both reach the flat end of the paper's curve there. Other colour couplers in the film would hardly change it: the best we found turned the average error from 7.9° of hue to 7.3°, and made all colours paler. Clean avoids it.
 
 ## Install
 

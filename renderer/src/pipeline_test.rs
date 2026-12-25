@@ -1,8 +1,12 @@
 use crate::edit::{Edit, Lens};
 use crate::gain::GainMap;
+use crate::gpu::{LINEAR, wait_for};
 use crate::memo::Memo;
+use crate::mill;
+use crate::paper::{PAPERS, Paper};
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
+use crate::printer::Printer;
 use crate::settings::{FILM_MODEL, Settings, negative_stocks};
 
 const SEED: u64 = 457;
@@ -1102,6 +1106,161 @@ fn a_print_shows_its_paper() {
     for c in 0..3 {
         assert!((scan[c] - faint[c]).abs() < 1.0, "{scan:?} {faint:?}");
     }
+}
+
+/// Sheets as the print has them, against sheets on which every fibre can be seen: made with pixels
+/// of 4 µm, which are then averaged. So this holds the shortcuts of mill.rs, which gives each fibre
+/// and bump the mean over a pixel before the press, and works out what the pixels can't show.
+#[test]
+fn sheets_look_the_same_from_afar_as_every_fibre_does() {
+    const FINE: f64 = 0.004;
+    const SIDE: u32 = 1536;
+    let film = metal();
+    let printer = Printer::new(&film.gpu);
+    let make = |paper: &Paper, pitch: f64, side: u32| {
+        let settings = Settings {
+            paper_coating: 3.0,
+            ..Settings::default()
+        };
+        let sheet = mill::sheet(paper.make, pitch, paper.scatter, !paper.coated, &settings);
+        let gpu = &film.gpu;
+        let extent = gpu.image_extent([side; 2]).unwrap();
+        let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
+        let texture = gpu.texture(extent, LINEAR, "sheet", usage);
+        let view = texture.create_view(&Default::default());
+        let size = u64::from(side * side) * 8;
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        printer.make_sheet(gpu, &mut encoder, extent, &sheet.params, &view);
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(side * 8),
+                    rows_per_image: None,
+                },
+            },
+            extent,
+        );
+        let submission = gpu.queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        gpu.device.poll(wait_for(submission.unwrap())).unwrap();
+        let bytes = buffer.slice(..).get_mapped_range().unwrap();
+        let halves: &[u16] = bytemuck::cast_slice(&bytes);
+        let pixels: Vec<[f64; 4]> = halves
+            .chunks_exact(4)
+            .map(|texel| std::array::from_fn(|c| from_half(texel[c])))
+            .collect();
+        (sheet, pixels)
+    };
+    let square = |pixels: &[[f64; 4]], c: usize, mean: f64| {
+        pixels.iter().map(|p| (p[c] - mean).powi(2)).sum::<f64>() / pixels.len() as f64
+    };
+    // One of each make, and the finest pattern.
+    let ids = ["soft", "matte", "fibre", "platinum"];
+    for paper in PAPERS.iter().filter(|paper| ids.contains(&paper.id)) {
+        let (fine, all) = make(paper, FINE, SIDE);
+        let whole = square(&all, 0, 0.0).sqrt();
+        for step in [4, 8, 16, 24, 48] {
+            let side = SIDE / step;
+            let averaged: Vec<[f64; 4]> = (0..side * side)
+                .map(|i| {
+                    let [x, y] = [i % side * step, i / side * step];
+                    let mut sum = [0.0; 4];
+                    for at in 0..step * step {
+                        let pixel = all[((y + at / step) * SIDE + x + at % step) as usize];
+                        sum = std::array::from_fn(|c| sum[c] + pixel[c]);
+                    }
+                    sum.map(|sum| sum / f64::from(step * step))
+                })
+                .collect();
+            let (sheet, live) = make(paper, FINE * f64::from(step), side);
+            // The slope along x, and the coating.
+            for c in [0, 3] {
+                let mean = f64::from(u8::from(c == 3));
+                let [ours, theirs] = [&live, &averaged].map(|p| square(p, c, mean).sqrt());
+                // A coating without a pattern, or pixels wider than a bump, which show little.
+                if theirs < 1e-6 || c == 0 && theirs < 0.4 * whole {
+                    continue;
+                }
+                let both = live.iter().zip(&averaged);
+                let product: f64 = both.map(|(a, b)| (a[c] - mean) * (b[c] - mean)).sum();
+                let alike = product / live.len() as f64 / ours / theirs;
+                let told = if c == 0 {
+                    sheet.shown.sqrt()
+                } else {
+                    sheet.uneven * std::f64::consts::LN_10
+                };
+                eprintln!(
+                    "{} {step} {c}: {ours:.4}, not {theirs:.4}, told {told:.4}, alike {alike:.3}",
+                    paper.id
+                );
+                assert!(
+                    (ours / theirs - 1.0).abs() < 0.2 && (told / theirs - 1.0).abs() < 0.3,
+                    "{} {step} {c}: {ours} {theirs} {told}",
+                    paper.id
+                );
+                assert!(alike > 0.9, "{} {step} {c}: {alike}", paper.id);
+            }
+        }
+        // All of the slope counts, whether it shows or not.
+        assert!(
+            (whole / fine.slope.sqrt() - 1.0).abs() < 0.25,
+            "{}: {whole} {}",
+            paper.id,
+            fine.slope.sqrt()
+        );
+    }
+}
+
+/// Run with `--release --nocapture`. How long a print takes, with and without a new sheet.
+#[test]
+#[ignore = "a measurement"]
+fn time_sheets() {
+    let film = metal();
+    let printer = Printer::new(&film.gpu);
+    let extent = film.gpu.image_extent([4000, 3000]).unwrap();
+    for paper in &PAPERS {
+        let settings = Settings::default();
+        let pitch = 254.0 / 4000.0;
+        let sheet = mill::sheet(paper.make, pitch, paper.scatter, !paper.coated, &settings);
+        let view = film.gpu.linear(extent);
+        let mut times: Vec<f64> = (0..12)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+                printer.make_sheet(&film.gpu, &mut encoder, extent, &sheet.params, &view);
+                film.gpu.finish(encoder).unwrap();
+                let wait = wgpu::PollType::wait_indefinitely();
+                film.gpu.device.poll(wait).unwrap();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("{}: {:.1} ms for 12 MP", paper.id, times[6]);
+    }
+    let start = std::time::Instant::now();
+    let rows = crate::darkroom::iron_dyes(crate::Process::Cyanotype, &PAPERS[9], false, 5).len();
+    println!("{rows} colours of a cyanotype: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let rows = crate::enlarger::table().len();
+    println!("{rows} spectra: {:?}", start.elapsed());
+}
+
+fn from_half(half: u16) -> f64 {
+    let sign = if half >> 15 == 1 { -1.0 } else { 1.0 };
+    let [exponent, fraction] = [half >> 10 & 31, half & 1023].map(f64::from);
+    let whole = if exponent == 0.0 { 0.0 } else { 1.0 };
+    sign * (whole + fraction / 1024.0) * (exponent.max(1.0) - 15.0).exp2()
 }
 
 fn metal() -> Pipeline {
