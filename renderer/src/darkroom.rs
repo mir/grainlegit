@@ -19,7 +19,7 @@
 use crate::emulsion;
 use crate::enlarger;
 use crate::iron::{self, HUMIDITY, Process, Response, Sheet};
-use crate::mill;
+use crate::mill::{self, Make};
 use crate::paper::{Image, PAPERS, Paper};
 use crate::settings::Settings;
 use bytemuck::{Pod, Zeroable};
@@ -53,6 +53,8 @@ const GLINT: f64 = 0.414_213_562;
 const EXPOSURE_SPREAD: f64 = 14.0;
 /// Blurs below this many pixels do not show.
 const LEAST_BLUR: f64 = 0.3;
+/// How much of the way to the middle of its thread ink evens out. An estimate.
+const SOAK: f64 = 0.6;
 /// RMS slope of the shader's noise, per cell and unit of height.
 const NOISE_SLOPE: f64 = 0.864;
 
@@ -347,6 +349,9 @@ struct Surface {
     slope: f64,
     /// Whether the room is brighter around the lamp.
     glow: bool,
+    /// As in [Paper].
+    combed: f64,
+    shine: f64,
 }
 
 impl Surface {
@@ -358,6 +363,8 @@ impl Surface {
         Self {
             slope: slope.sqrt() * settings.paper_texture.max(0.0),
             glow: true,
+            combed: paper.combed,
+            shine: paper.shine,
             ..even
         }
     }
@@ -377,7 +384,18 @@ impl Surface {
             roughness: (rms * rms - own).max(0.0016),
             slope: paper.slope * settings.paper_texture.max(0.0),
             glow: false,
+            combed: 0.0,
+            shine: 1.0,
         }
+    }
+
+    fn sheen(&self, roughness: f64) -> f64 {
+        if self.combed == 0.0 {
+            return sheen(roughness);
+        }
+        // The lamp is halfway between the directions of the threads.
+        let wide = 0.5 * (self.combed + 1.0 / self.combed);
+        sheen_scale() * (-GLINT * GLINT * wide / roughness).exp() / roughness
     }
 
     /// Light from the surface of an average spot, which no black of the print can go below.
@@ -390,7 +408,7 @@ impl Surface {
         } else {
             1.0
         };
-        MIRRORED * ROOM * room + sheen(roughness)
+        MIRRORED * ROOM * room + self.shine * self.sheen(roughness)
     }
 }
 
@@ -428,7 +446,12 @@ pub struct Params {
     film_scale: f32,
     relief: f32,
     glow: f32,
-    unused: [f32; 2],
+    /// How much wider the sheen is across the warp than along it. Zero for sheets without threads.
+    combed: f32,
+    unused: f32,
+    /// How far ink runs along a thread, and to its middle for each thread of the warp and the weft
+    /// that it is away from there, in pixels. Then the density of the colour of the threads.
+    wick: [f32; 4],
 }
 
 pub struct Print {
@@ -440,11 +463,18 @@ pub struct Print {
     /// Whether they are the inks of film model 4.
     pub early: bool,
     /// The sheet, since film model 6.
-    pub sheet: Option<mill::Params>,
+    pub sheet: Option<mill::Recipe>,
     /// Hundredths of the unevenness of a coating by hand that the print shows.
     pub uneven: u32,
     /// Blur of the light on the paper, and of the light in it, in pixels. Zero if neither shows.
     pub spreads: [f64; 2],
+}
+
+impl Print {
+    /// Whether the sheet has a colour that differs from place to place, as cloth and leather do.
+    pub fn stained(&self) -> bool {
+        self.params.wick[3] > 0.0
+    }
 }
 
 /// Micrometres of the print in a pixel.
@@ -452,10 +482,25 @@ fn pitch(edge: u32, settings: &Settings) -> f64 {
     1000.0 * settings.paper_size.clamp(20.0, 5000.0) / f64::from(edge)
 }
 
+/// As in [Params].
+fn wick(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 4] {
+    let cloth = match paper.make {
+        Make::Cloth(cloth) => cloth.made(&settings.making),
+        Make::Hide(_) => return [0.0, 0.0, 0.0, 0.5],
+        _ => return [0.0; 4],
+    };
+    let pitch = pitch(edge, settings) / 1000.0;
+    cloth.detail.map_or([0.0; 4], |detail| {
+        let [warp, weft] = [cloth.warp, cloth.weft].map(|own| SOAK * own.spacing / pitch);
+        [detail.wick / pitch, warp, weft, 0.5]
+    })
+}
+
 fn spreads(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 2] {
     let pitch = pitch(edge, settings);
     let spreads = [EXPOSURE_SPREAD, paper.scatter].map(|spread| spread / pitch);
-    if spreads.iter().all(|&spread| spread < LEAST_BLUR) {
+    let wick = wick(edge, settings, paper)[0];
+    if spreads.iter().all(|&spread| spread < LEAST_BLUR) && wick < LEAST_BLUR {
         [0.0; 2]
     } else {
         spreads
@@ -478,10 +523,15 @@ fn paper(settings: &Settings) -> Option<Paper> {
 pub fn padding(edge: u32, settings: &Settings) -> u32 {
     paper(settings).map_or(0, |paper| {
         let spreads = spreads(edge, settings, &paper);
-        spreads
-            .map(|spread| (4.0 * spread).ceil() as u32)
-            .iter()
-            .sum()
+        let blurs = spreads.map(|spread| (4.0 * spread).ceil() as u32);
+        let [wick, warp, weft, _] = wick(edge, settings, &paper);
+        // The shader looks as far as this along a thread, and half a thread across.
+        let soaked = if spreads == [0.0; 2] {
+            0.0
+        } else {
+            (2.25 * wick).max(0.5 * warp.max(weft)).ceil()
+        };
+        blurs.iter().sum::<u32>() + soaked as u32
     })
 }
 
@@ -647,7 +697,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             room: (MIRRORED * ROOM * shine) as f32,
             texture: texture.map(|(cells, slope)| [cells as f32, (slope / NOISE_SLOPE) as f32]),
             roughness: (surface.roughness + unresolved) as f32,
-            sheen: (sheen_scale() * shine) as f32,
+            sheen: (sheen_scale() * shine * surface.shine) as f32,
             glint: GLINT as f32,
             shading: if paper.coated { 0.15 } else { 0.35 },
             origin: [0; 2],
@@ -658,12 +708,14 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             film_scale: (1.0 / (enlarger::REACH[1] - enlarger::REACH[0])) as f32,
             relief: settings.paper_texture.max(0.0) as f32,
             glow: GLOW as f32,
-            unused: [0.0; 2],
+            combed: paper.combed as f32,
+            unused: 0.0,
+            wick: wick(edge, settings, paper).map(|value| value as f32),
         },
         uneven: sheet
             .as_ref()
             .map_or(0, |sheet| (100.0 * sheet.uneven).round() as u32),
-        sheet: sheet.map(|sheet| sheet.params),
+        sheet: sheet.map(|sheet| sheet.recipe),
         curves,
         process,
         early: !settings.measured(),

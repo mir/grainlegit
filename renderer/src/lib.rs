@@ -12,6 +12,7 @@ mod enlarger;
 mod film;
 mod gain;
 mod gpu;
+mod hide;
 mod iron;
 pub mod jpeg;
 mod lens;
@@ -29,17 +30,18 @@ mod white_balance;
 
 #[cfg(target_os = "android")]
 mod clock;
+mod cloth;
 #[cfg(all(test, target_os = "macos"))]
 mod pipeline_test;
 
 pub use edit::{Adjust, Edit, Lens};
 pub use emulsion::auto_grain_size;
-pub use film::{Developed, Export, Film, Pixels, Tile};
+pub use film::{CloseUp, Developed, Export, Film, Pixels, Subject, Tile};
 pub use gain::Gain;
 pub use gpu::interrupt;
 pub use iron::Process;
 pub use memo::Memo;
 pub use paper::{PAPERS, Paper};
 pub use present::View;
-pub use settings::{FILM_MODEL, FILTERS, Filter, Settings, Stock, negative_stocks};
+pub use settings::{FILM_MODEL, FILTERS, Filter, Making, Settings, Stock, negative_stocks};
 pub use white_balance::{Sample, white_balance};

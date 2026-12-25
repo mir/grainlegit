@@ -1,9 +1,105 @@
 //! The settings of the film, as edits and exports store them, and the stocks to choose from.
 
 use crate::iron::{HUMIDITY, Process};
+use crate::mill::Make;
 use crate::paper::{Image, PAPERS};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
+
+/// How a sheet was made, relative to an ordinary one of its kind, which has 1 of each. Each kind uses
+/// only some of these.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Making {
+    /// Size of the threads of cloth.
+    pub threads: f64,
+    /// How much the thickness and the dye of the yarn vary.
+    pub uneven: f64,
+    /// Thick places in the yarn.
+    pub slubs: f64,
+    /// Small knots in cotton.
+    pub neps: f64,
+    /// Shade between the threads.
+    pub gaps: f64,
+    /// Flecks of straw in linen.
+    pub straw: f64,
+    /// How far cloth is out of shape.
+    pub stretch: f64,
+    /// How far ink runs along the threads.
+    pub bleed: f64,
+    /// How much brushed fibre covers the weave of wool.
+    pub fluff: f64,
+    /// Length of its fibres.
+    pub length: f64,
+    /// How wavy they are.
+    pub curl: f64,
+    /// How far they stray from the way they were brushed.
+    pub tangle: f64,
+    /// How much their colours differ.
+    pub colours: f64,
+    /// Balls of tangled fibre.
+    pub pills: f64,
+    /// Size of the pores and creases of leather.
+    pub pebble: f64,
+    /// Depth of its pores.
+    pub pores: f64,
+    /// Depth of the fine creases around its pebbles.
+    pub creases: f64,
+    /// Depth of its long folds.
+    pub wrinkles: f64,
+    /// How many healed scratches it has.
+    pub scars: f64,
+    /// How cloudy its tan is.
+    pub patina: f64,
+    /// Size of the pattern that a roller leaves in the plastic of a paper.
+    pub pattern: f64,
+    /// Height of the ripples in gelatin that dried in the air.
+    pub ripples: f64,
+    /// Distance between them.
+    pub ripple: f64,
+    /// Height of the finer grain of the surface under the ripples.
+    pub tooth: f64,
+    /// Height of the marks that felt leaves in rag paper.
+    pub marks: f64,
+    /// Distance between them.
+    pub felt: f64,
+    /// Height of its fibres, and how much of a coating they take up.
+    pub fibres: f64,
+}
+
+impl Default for Making {
+    fn default() -> Self {
+        Self {
+            threads: 1.0,
+            uneven: 1.0,
+            slubs: 1.0,
+            neps: 1.0,
+            gaps: 1.0,
+            straw: 1.0,
+            stretch: 1.0,
+            bleed: 1.0,
+            fluff: 1.0,
+            length: 1.0,
+            curl: 1.0,
+            tangle: 1.0,
+            colours: 1.0,
+            pills: 1.0,
+            pebble: 1.0,
+            pores: 1.0,
+            creases: 1.0,
+            wrinkles: 1.0,
+            scars: 1.0,
+            patina: 1.0,
+            pattern: 1.0,
+            ripples: 1.0,
+            ripple: 1.0,
+            tooth: 1.0,
+            marks: 1.0,
+            felt: 1.0,
+            fibres: 1.0,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -71,6 +167,8 @@ pub struct Settings {
     pub paper_press: f64,
     /// Patches and strokes of the brush in a coating by hand; 1 is a careful one.
     pub paper_coating: f64,
+    /// Only for cloth and leather.
+    pub making: Making,
     /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
     pub filter: u32,
 }
@@ -202,6 +300,7 @@ impl Default for Settings {
             paper_silver: 0.0,
             paper_press: 0.0,
             paper_coating: 1.0,
+            making: Making::default(),
             filter: 0,
         }
     }
@@ -247,7 +346,9 @@ impl Settings {
     /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.
     pub fn on_rag(&self) -> bool {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
-        self.milled() && self.darkroom() && paper.is_some_and(|paper| !paper.coated)
+        self.milled()
+            && self.darkroom()
+            && paper.is_some_and(|paper| matches!(paper.make, Make::Rag { .. }))
     }
 
     /// Whether the scan is printed on paper, or changed by the controls of the print.
@@ -278,7 +379,9 @@ impl Settings {
     /// Whether the print is on a colour paper that can keep its silver.
     pub fn keeps_silver(&self) -> bool {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
-        self.measured() && self.darkroom() && paper.is_some_and(|paper| paper.image == Image::Dyes)
+        self.measured()
+            && self.darkroom()
+            && paper.is_some_and(|paper| paper.image == Image::Dyes && paper.coated)
     }
 
     /// These settings with the default print, for what does not depend on it.
@@ -301,6 +404,7 @@ impl Settings {
             paper_silver: scan.paper_silver,
             paper_press: scan.paper_press,
             paper_coating: scan.paper_coating,
+            making: scan.making,
             ..self
         }
     }

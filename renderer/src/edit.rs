@@ -13,6 +13,28 @@ pub struct Edit {
 }
 
 impl Edit {
+    /// Only what changes the sheet of the print, at the size of an ordinary print.
+    pub(crate) fn swatch(&self) -> Self {
+        let film = &self.film;
+        Self {
+            film: Settings {
+                film_model: film.film_model,
+                grain: 1e-4,
+                paper: film.paper,
+                paper_tone: film.paper_tone,
+                paper_texture: SWATCH_RELIEF * film.paper_texture,
+                paper_gloss: film.paper_gloss,
+                paper_grain: film.paper_grain,
+                paper_palladium: film.paper_palladium,
+                paper_press: film.paper_press,
+                paper_coating: film.paper_coating,
+                making: film.making,
+                ..Settings::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub fn padding(&self, size: [u32; 2]) -> Result<u32, String> {
         let edge = size[0].max(size[1]);
         let film = crate::emulsion::padding(edge, &self.film)?;
@@ -44,6 +66,8 @@ impl Edit {
     }
 }
 
+/// How much stronger the relief of a sheet is in its swatch, which is too small to show it as it is.
+const SWATCH_RELIEF: f64 = 2.0;
 /// Share of the light that scatters, per unit of the Haze control.
 const VEIL: f32 = 0.6;
 /// Blur in the middle of the frame wide open, relative to the corners. It clears faster than the

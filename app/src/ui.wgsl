@@ -24,6 +24,7 @@ const LINE = 5u;
 const THUMBNAIL = 6u;
 const PICTURE = 7u;
 const PAGE = 8u;
+const SWATCH = 9u;
 
 struct Quad {
     @builtin(position) pixel: vec4<f32>,
@@ -110,6 +111,13 @@ fn shade(quad: Quad) -> @location(0) vec4<f32> {
     }
     if quad.kind == THUMBNAIL {
         let uv = (pixel - quad.rect.xy) / quad.rect.zw * quad.data.xy;
+        color = vec4(textureSampleLevel(thumbnails, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
+    }
+    if quad.kind == SWATCH {
+        // A quarter of a layer. Its outermost pixels would mix with its neighbours.
+        let side = 0.5 * f32(textureDimensions(thumbnails).x);
+        let at = clamp((pixel - quad.rect.xy) / quad.rect.zw * side, vec2(0.5), vec2(side - 0.5));
+        let uv = 0.5 * (quad.data.xy + at / side);
         color = vec4(textureSampleLevel(thumbnails, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
     }
     if quad.kind == PICTURE {

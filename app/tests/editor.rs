@@ -2,8 +2,7 @@
 #![cfg(target_os = "macos")]
 
 use grainlegit_app::edit::{Edit, Tool};
-use grainlegit_app::engine::THUMBNAILS;
-use grainlegit_app::engine::{Engine, Grain};
+use grainlegit_app::engine::{Engine, Grain, SWATCHES, THUMBNAILS};
 use grainlegit_app::export::Job;
 use grainlegit_app::gallery::{Access, PICTURE_EDGE, Shot};
 use grainlegit_app::geometry::Geometry;
@@ -204,6 +203,21 @@ impl Editor {
             self.settle();
         }
         panic!("no {text:?} on the screen");
+    }
+
+    /// Scrolls the chips back to the first one.
+    fn rewind(&mut self) {
+        let row = self.panel().bottom() - 24.0 * DENSITY;
+        for _ in 0..6 {
+            self.drag([300.0, row], [900.0, row]);
+            self.settle();
+        }
+    }
+
+    /// Whether there is such a control, even if the row would have to scroll to it.
+    fn offers(&mut self, wanted: &str) -> bool {
+        let is = |paint: &Paint| matches!(paint, Paint::Text { text, .. } if text == wanted);
+        self.ui.scene().items.iter().any(|item| is(&item.paint))
     }
 
     /// The glass around the slider and the chips.
@@ -653,6 +667,317 @@ fn a_look_is_one_step_and_its_print_can_be_changed() {
 }
 
 #[test]
+fn previews_of_papers_have_a_close_up_of_the_sheet() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Print");
+    editor.settle();
+    let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+    let mut seen = Vec::new();
+    for id in ["silk", "linen", "wool", "leather"] {
+        editor.ui.state.edit.paper = paper(id);
+        editor.settle();
+        editor.press(PAPERS[paper(id) - 1].name);
+        let scene = editor.settle();
+        assert_eq!(editor.ui.state.sheet, Some(Sheet::Paper));
+        let place = scene
+            .items
+            .iter()
+            .find(|item| item.paint == Paint::Swatch(paper(id) as u32))
+            .unwrap_or_else(|| panic!("{id} has no close-up in view"))
+            .rect;
+        let screen = editor.screenshot(&format!("paper-{id}.ppm"));
+        let [x, y] = place.center().map(|v| v as usize);
+        let half = place.width as usize / 3;
+        let values: Vec<f64> = (y - half..y + half)
+            .flat_map(|y| (x - half..x + half).map(move |x| (y * SIZE[0] as usize + x) * 4 + 1))
+            .map(|at| f64::from(screen[at]))
+            .collect();
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let contrast = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+        assert!((90.0..230.0).contains(&mean), "{id}: {mean}");
+        assert!(contrast.sqrt() > 1.5, "{id}: {contrast}");
+        assert!(!seen.contains(&values), "{id} looks like another");
+        seen.push(values);
+        editor.ui.state.sheet = None;
+    }
+}
+
+#[test]
+fn each_material_has_its_own_controls() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Print");
+    let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+    for (id, own, other) in [
+        ("silk", "Slubs", "Fluff"),
+        ("cotton", "Neps", "Straw"),
+        ("linen", "Straw", "Neps"),
+        ("wool", "Curl", "Thread size"),
+        ("leather", "Pores", "Ink bleed"),
+        ("soft", "Pattern size", "Ripples"),
+        ("gloss", "Dye grain", "Pattern size"),
+        ("fibre", "Ripples", "Pattern size"),
+        ("platinum", "Metal grain", "Reversal"),
+        ("cyanotype", "Felt marks", "Palladium"),
+    ] {
+        editor.ui.state.select_paper(paper(id));
+        editor.settle();
+        editor.screenshot(&format!("making-{id}.ppm"));
+        assert!(editor.offers(own), "{id} {own}");
+        assert!(!editor.offers(other), "{id} {other}");
+        assert!(!editor.offers("Grain") && !editor.offers("Texture"), "{id}");
+        let cloth = ["silk", "cotton", "linen", "wool", "leather"].contains(&id);
+        assert_eq!(editor.offers("Relief"), cloth, "{id}");
+    }
+}
+
+#[test]
+fn a_slider_of_the_sheet_shows_it_from_close_by() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Print");
+    let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+    for (id, tool, name) in [
+        ("silk", Tool::ClothSlubs, "Slubs"),
+        ("cotton", Tool::ClothBleed, "Ink bleed"),
+        ("linen", Tool::ClothGaps, "Gaps"),
+        ("wool", Tool::WoolCurl, "Curl"),
+        ("leather", Tool::LeatherWrinkles, "Wrinkles"),
+        ("soft", Tool::PaperTexture, "Pattern depth"),
+        ("matte", Tool::PlasticPattern, "Pattern size"),
+        ("gloss", Tool::PaperGloss, "Surface"),
+        ("fibre", Tool::BarytaRipples, "Ripples"),
+        ("warm-fibre", Tool::BarytaTooth, "Fine tooth"),
+        ("fibre", Tool::PaperGrain, "Silver grain"),
+        ("cyanotype", Tool::PaperPress, "Press"),
+        ("cyanotype", Tool::RagFelt, "Felt size"),
+        ("platinum", Tool::RagMarks, "Felt marks"),
+        ("platinum", Tool::RagFibres, "Fibres"),
+        ("cyanotype", Tool::PaperCoating, "Brushwork"),
+    ] {
+        let mut edit = Edit::default();
+        edit.paper = paper(id);
+        editor.ui.state.commit(edit);
+        editor.settle();
+        editor.rewind();
+        editor.press(name);
+        assert_eq!(editor.ui.state.tool, tool);
+        let ruler = editor.panel().y + 30.0 * DENSITY;
+        editor.touch(Touch::Down, 1, [540.0, ruler]);
+        let mut seen = Vec::new();
+        for x in [160.0, 940.0] {
+            for step in 1..=5 {
+                let from = if x < 540.0 { 540.0 } else { 160.0 };
+                let at = from + (x - from) * step as f32 / 5.0;
+                editor.touch(Touch::Move, 1, [at, ruler]);
+            }
+            editor.frame(true);
+            let scene = editor.ui.scene();
+            assert!(scene.close_up.is_some(), "{id} {name}");
+            let shown = scene.items.iter().find(|item| item.paint == Paint::CloseUp);
+            let place = shown.expect("a close-up").rect;
+            let side = if x < 540.0 { "low" } else { "high" };
+            let screen = editor.screenshot(&format!("close-{id}-{tool:?}-{side}.ppm"));
+            let [x, y] = place.center().map(|v| v as usize);
+            let half = place.width as usize / 3;
+            seen.push(
+                (y - half..y + half)
+                    .flat_map(|y| {
+                        let start = (y * SIZE[0] as usize + x - half) * 4;
+                        screen[start..start + 8 * half].to_vec()
+                    })
+                    .collect::<Vec<u8>>(),
+            );
+        }
+        assert!(seen[0] != seen[1], "{id} {name}");
+        editor.touch(Touch::Up, 1, [940.0, ruler]);
+        assert!(editor.ui.scene().close_up.is_none());
+        editor.settle();
+    }
+}
+
+/// Moves sliders, and expects each to change its chart.
+fn charts_change(panel: Panel, id: &str, tools: &[Tool]) {
+    let mut editor = Editor::new(pictured());
+    let paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+    let mut dull = Vec::new();
+    for &tool in tools {
+        let mut edit = Edit::default().with_stock(1);
+        edit.paper = paper;
+        if tool == Tool::CoarseFraction {
+            edit.stock_grain_mix = false;
+        }
+        editor.ui.state.commit(edit);
+        editor.ui.state.panel = panel;
+        editor.ui.state.tool = tool;
+        editor.settle();
+        let ruler = editor.panel().y
+            + if tool == Tool::CoarseFraction {
+                68.0
+            } else {
+                30.0
+            } * DENSITY;
+        editor.touch(Touch::Down, 1, [540.0, ruler]);
+        let mut seen = Vec::new();
+        for (side, to) in [("low", 130.0), ("high", 950.0)] {
+            for x in [500.0, 600.0, to] {
+                editor.touch(Touch::Move, 1, [x, ruler]);
+            }
+            editor.frame(true);
+            let scene = editor.ui.scene();
+            let explained = scene.close_up.expect("a chart");
+            assert!(explained.before.is_some(), "{tool:?}");
+            let shown = scene.items.iter().find(|item| item.paint == Paint::CloseUp);
+            let place = shown.expect("a chart").rect;
+            let screen = editor.screenshot(&format!("chart-{tool:?}-{side}.ppm"));
+            // The lower half, without the value on it.
+            let [left, top] = [place.x + 20.0, place.y + 0.52 * place.height].map(|v| v as usize);
+            let [width, height] = [place.width - 40.0, 0.28 * place.height].map(|v| v as usize);
+            let pixels = (top..top + height).flat_map(|y| {
+                let start = (y * SIZE[0] as usize + left) * 4;
+                screen[start..start + 4 * width].to_vec()
+            });
+            seen.push(pixels.collect::<Vec<u8>>());
+        }
+        let apart: Vec<u8> = (seen[0].iter().zip(&seen[1]))
+            .map(|(a, b)| a.abs_diff(*b))
+            .collect();
+        let mean = apart.iter().map(|&v| f64::from(v)).sum::<f64>() / apart.len() as f64;
+        // Ghosts are small, but clear.
+        let clear = apart.iter().filter(|&&apart| apart > 12).count();
+        if mean < 0.7 && 200 * clear < apart.len() {
+            dull.push((tool, mean, clear));
+        }
+        editor.touch(Touch::Up, 1, [950.0, ruler]);
+        assert!(editor.ui.scene().close_up.is_none());
+    }
+    assert!(
+        dull.is_empty(),
+        "these hardly change their charts: {dull:?}"
+    );
+}
+
+#[test]
+fn the_strength_of_a_look_has_a_chart_that_other_edits_leave_alone() {
+    let mut editor = Editor::new(pictured());
+    let golden = LOOKS.iter().position(|look| look.name == "Golden").unwrap();
+    editor.ui.state.commit(Edit::default().with_look(golden));
+    let mut charts = Vec::new();
+    for exposure in [0.0, 2.0] {
+        let edit = editor.ui.state.edit.clone().with(Tool::Exposure, exposure);
+        editor.ui.state.commit(edit);
+        editor.ui.state.panel = Panel::Looks;
+        editor.settle();
+        let ruler = editor.panel().y + 23.0 * DENSITY;
+        editor.touch(Touch::Down, 1, [500.0, ruler]);
+        for x in [400.0, 300.0, 150.0] {
+            editor.touch(Touch::Move, 1, [x, ruler]);
+        }
+        editor.frame(true);
+        let chart = editor.ui.scene().close_up.expect("a chart");
+        assert_ne!(chart.before.as_ref(), Some(&chart.now));
+        charts.push(chart);
+        editor.touch(Touch::Up, 1, [150.0, ruler]);
+    }
+    assert_eq!(charts[0], charts[1]);
+}
+
+#[test]
+fn sliders_of_the_film_have_charts() {
+    use Tool::*;
+    charts_change(
+        Panel::Film,
+        "soft",
+        &[
+            StockStrength,
+            CameraExposure,
+            Grain,
+            GrainSize,
+            GrainStrength,
+            GrainTone,
+            GrainColour,
+        ],
+    );
+}
+
+#[test]
+fn sliders_of_the_grain_have_charts() {
+    use Tool::*;
+    charts_change(
+        Panel::Film,
+        "soft",
+        &[
+            GrainLoad,
+            CoarseFraction,
+            RedCloudSize,
+            GreenCloudSize,
+            BlueCloudSize,
+            Development,
+        ],
+    );
+}
+
+#[test]
+fn sliders_of_the_lens_have_charts() {
+    use Tool::*;
+    charts_change(
+        Panel::Lens,
+        "soft",
+        &[
+            LensAperture,
+            LensVignette,
+            LensGlow,
+            LensHaze,
+            LensSoftness,
+            LensWarmth,
+            LensSaturation,
+            LensGhosts,
+        ],
+    );
+}
+
+#[test]
+fn sliders_of_the_print_have_charts() {
+    use Tool::*;
+    charts_change(
+        Panel::Print,
+        "soft",
+        &[
+            PaperStrength,
+            PaperSilver,
+            PaperContrast,
+            PaperBrightness,
+            PaperBlack,
+            PaperTone,
+            PaperSize,
+        ],
+    );
+    charts_change(Panel::Print, "platinum", &[PaperPalladium, PaperHumidity]);
+    charts_change(Panel::Print, "cyanotype", &[PaperReversal]);
+}
+
+#[test]
+fn sliders_of_the_adjustments_have_charts() {
+    use Tool::*;
+    charts_change(
+        Panel::Adjust,
+        "soft",
+        &[
+            Exposure,
+            Brightness,
+            Highlights,
+            Shadows,
+            Contrast,
+            Whites,
+            Blacks,
+            Vibrance,
+            Temperature,
+            Tint,
+            Saturation,
+            Sharpen,
+        ],
+    );
+}
+
+#[test]
 fn papers_of_iron_have_the_controls_of_their_chemistry() {
     let mut editor = Editor::new(pictured());
     editor.press("Print");
@@ -660,6 +985,8 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     for (id, metal, blue, colour) in [
         ("soft", false, false, true),
         ("fibre", false, false, false),
+        ("silk", false, false, false),
+        ("leather", false, false, false),
         ("platinum", true, false, false),
         ("cyanotype", false, true, false),
     ] {
@@ -673,7 +1000,7 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
             ("Bleach bypass", colour),
             ("Press", metal || blue),
         ] {
-            assert_eq!(editor.find(control).is_some(), offered, "{id} {control}");
+            assert_eq!(editor.offers(control), offered, "{id} {control}");
         }
     }
     // The last is a cyanotype, which is brushed by hand.
@@ -685,10 +1012,11 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     old.film_model = 3;
     editor.ui.state.commit(old);
     editor.settle();
-    assert!(editor.find("Reversal").is_none());
+    assert!(!editor.offers("Reversal"));
+    editor.rewind();
     editor.press("Older paper");
     editor.settle();
-    assert!(editor.find("Reversal").is_some() && editor.find("Older paper").is_none());
+    assert!(editor.offers("Reversal") && !editor.offers("Older paper"));
 }
 
 #[test]
@@ -725,6 +1053,9 @@ fn photos_open_with_their_look_in_view() {
 #[test]
 fn every_look_has_a_preview() {
     assert!(LOOKS.len().max(negative_stocks().len() + 1) <= THUMBNAILS as usize);
+    // Swatches of the papers share the thumbnails' layers, after the previews of the papers.
+    assert!(PAPERS.len() <= SWATCHES as usize);
+    assert!(PAPERS.len() + 1 + SWATCHES as usize / 4 <= THUMBNAILS as usize);
 }
 
 #[test]

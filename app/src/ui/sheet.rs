@@ -7,13 +7,16 @@ use crate::geometry::RATIOS;
 use crate::icons::Icon;
 use crate::painter::THUMBNAIL_EDGE;
 use crate::photo::fit;
-use crate::scene::{Paint, Rect};
+use crate::scene::{Color, Paint, Rect};
 use crate::state::{Mode, Sheet};
 use grainlegit_renderer::{FILTERS, PAPERS, negative_stocks};
 
 /// Width of a preview in the row of looks, and the space between previews, in dp.
 pub(super) const LOOK_WIDTH: f32 = 72.0;
 pub(super) const PICTURE_GAP: f32 = 8.0;
+/// Side of the close-up of a paper, as a share of the preview's width.
+const SWATCH: f32 = 0.34;
+pub(super) const SWATCH_RING: Color = [1.0, 1.0, 1.0, 0.55];
 
 /// A row of previews. Each shows the thumbnail of its place in the row.
 pub(super) struct Pictures {
@@ -257,6 +260,22 @@ impl Ui {
             };
             let paint = Paint::Thumbnail(index as u32, used);
             canvas.paint(picture, round, ACCENT, paint);
+            if let Action::Paper(paper) = action
+                && paper > 0
+            {
+                let side = width * SWATCH;
+                let edge = self.dp(8.0);
+                let place = Rect::new(
+                    card.right() - edge - side,
+                    card.bottom() - edge - side,
+                    side,
+                    side,
+                );
+                // As round as the card's own corner, that far inside it.
+                let round = (radius - edge).max(self.dp(6.0));
+                canvas.paint(place, round, ACCENT, Paint::Swatch(paper as u32));
+                canvas.paint(place, round, SWATCH_RING, Paint::Ring(self.dp(1.0)));
+            }
             if selected {
                 canvas.paint(card, radius, ACCENT, Paint::Ring(self.dp(2.0)));
             }

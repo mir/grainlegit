@@ -1,6 +1,6 @@
 //! A photo on the GPU: its preview, its thumbnails and its export.
 
-use crate::edit::Edit;
+use crate::edit::{Adjust, Edit, Lens};
 use crate::gain::{Gain, StoredGain};
 use crate::gpu::INTERRUPTED;
 use crate::lens::LensLight;
@@ -8,6 +8,161 @@ use crate::memo::Memo;
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
 use std::path::Path;
+
+/// The even tone that a close-up prints: pale enough for the sheet to show, and dark enough for the
+/// dye on it. And that of its darker part, if it has one.
+const PALE: u8 = 178;
+const DARK: u8 = 40;
+
+/// A sheet, and the place in its middle that close-ups show, in millimetres. It has slubs, pills and
+/// scars nearby, which most places don't.
+const CLOSE_UP_SEED: u64 = 457;
+const CLOSE_UP: [f64; 2] = [68.0, 121.0];
+
+/// What a close-up shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Subject {
+    /// A piece of the sheet with an even tone, or with a dark part that shows what happens to
+    /// outlines. A pixel has `pitch` millimetres of the sheet.
+    Sheet { pitch: f64, outline: bool },
+    /// The same piece of a picture on prints of any size.
+    Print,
+    /// Grey steps from black to white.
+    Greys,
+    /// The same over ordinary colours.
+    Colours,
+    /// Three greys, enlarged until their grain shows.
+    Grain,
+    /// Lines and an outline.
+    Lines,
+    /// A whole frame with an evenly lit wall of tiles.
+    Wall,
+    /// A whole frame with lamps in the dark.
+    Lamps,
+    /// A whole frame with a bright window in a dark room.
+    Window,
+}
+
+/// A small picture that explains what a control does to an edit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloseUp {
+    pub edit: Edit,
+    pub subject: Subject,
+}
+
+/// Skin, leaves, sky, brick, sand and a violet.
+const COLOURS: [[u8; 3]; 6] = [
+    [214, 164, 138],
+    [96, 128, 62],
+    [104, 152, 200],
+    [178, 66, 48],
+    [222, 188, 96],
+    [122, 84, 146],
+];
+/// Pixels on the longer side of the frames that charts are pieces of. Grain needs a large one.
+const CHART_FRAME: u32 = 1600;
+const PRINT_FRAME: u32 = 4000;
+const GRAIN_FRAME: u32 = 14000;
+
+impl Subject {
+    /// Whether it is a frame, and not a piece of one.
+    fn whole(self) -> bool {
+        matches!(self, Self::Wall | Self::Lamps | Self::Window)
+    }
+
+    fn colour(self, [x, y]: [u32; 2], [width, height]: [u32; 2]) -> [u8; 3] {
+        let step = |count: u32| x * count / width;
+        let grey = |tone: u32| [tone as u8; 3];
+        match self {
+            Self::Sheet { outline, .. } => {
+                let dark = outline && 3 * x + y < 2 * width;
+                [if dark { DARK } else { PALE }; 3]
+            }
+            Self::Print => {
+                [if 3 * x + 2 * y < 2 * width {
+                    DARK
+                } else {
+                    PALE
+                }; 3]
+            }
+            Self::Colours if 2 * y >= height => COLOURS[step(6) as usize],
+            Self::Greys | Self::Colours => grey(8 + step(7) * 40),
+            Self::Grain => grey(60 + step(3) * 65),
+            Self::Lines => {
+                // Finer from left to right, and a slanted outline under them.
+                let line = 8 - step(4) * 2;
+                let dark = if 2 * y < height {
+                    x / line.max(1) % 2 == 0
+                } else {
+                    (x + y) / 40 % 2 == 0
+                };
+                grey(if dark { 70 } else { 185 })
+            }
+            Self::Wall => {
+                let tile = height / 6;
+                if x % tile < 2 || y % tile < 2 {
+                    return grey(70);
+                }
+                match (x / tile * 5 + y / tile * 3) % 7 {
+                    2 => [196, 150, 126],
+                    5 => [132, 158, 178],
+                    _ => grey(176),
+                }
+            }
+            Self::Window => {
+                let [across, down] = [100 * x / width, 100 * y / height];
+                let bar = (34..36).contains(&across) || (48..52).contains(&down);
+                if (6..64).contains(&across) && (12..88).contains(&down) && !bar {
+                    [252, 252, 250]
+                } else {
+                    grey(if across / 6 % 2 == 0 { 10 } else { 50 })
+                }
+            }
+            Self::Lamps => {
+                // On one side, since ghosts mirror them on the other.
+                let near = |[a, b]: [f32; 2], radius: f32| {
+                    let [dx, dy] = [x as f32 - a * width as f32, y as f32 - b * height as f32];
+                    dx.hypot(dy) < radius * height as f32
+                };
+                if near([0.1, 0.62], 0.08) || near([0.2, 0.8], 0.08) {
+                    [255, 252, 244]
+                } else if 6 * y > 5 * height {
+                    [84, 72, 64]
+                } else {
+                    [36, 42, 54]
+                }
+            }
+        }
+    }
+
+    /// The edit without what would hide the point.
+    fn edit(self, edit: &Edit) -> Edit {
+        let mut own = *edit;
+        let film = &mut own.film;
+        let quiet = film.grain.min(1e-4);
+        match self {
+            Self::Sheet { .. } => return edit.swatch(),
+            Self::Grain => own.adjust = Adjust::default(),
+            Self::Print => film.grain = quiet,
+            _ => {
+                film.grain = quiet;
+                film.paper_texture = 0.0;
+                film.paper_grain = 0.0;
+            }
+        }
+        if !self.whole() {
+            own.lens = Lens::default();
+        }
+        if self == Self::Window {
+            // Haze is easiest to see where nothing else darkens the room.
+            own.lens.vignette = 0.0;
+        }
+        if self == Self::Grain {
+            own.film.paper_texture = 0.0;
+        }
+        own
+    }
+}
 
 /// RGBA pixels of a photo.
 #[derive(Clone, Copy)]
@@ -239,6 +394,60 @@ impl Film {
             extent,
             matrix,
         )
+    }
+
+    /// Renders a close-up with `extent` pixels.
+    pub fn close_up(
+        &self,
+        target: wgpu::TexelCopyTextureInfo,
+        close_up: &CloseUp,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        let subject = close_up.subject;
+        let edit = subject.edit(&close_up.edit);
+        let whole = subject.whole();
+        let (frame, origin) = match subject {
+            Subject::Sheet { pitch, .. } => {
+                let frame = (edit.film.paper_size / pitch).round() as u32;
+                let frame = frame.max(extent[0]).max(extent[1]);
+                let place = |axis: usize| {
+                    let middle = (CLOSE_UP[axis] / pitch).round() as u32;
+                    let first = middle.saturating_sub(extent[axis] / 2);
+                    first.min(frame - extent[axis])
+                };
+                ([frame; 2], [place(0), place(1)])
+            }
+            _ if whole => (extent, [0, 0]),
+            _ => {
+                let frame = match subject {
+                    Subject::Grain => GRAIN_FRAME,
+                    Subject::Print => PRINT_FRAME,
+                    _ => CHART_FRAME,
+                };
+                ([frame; 2], extent.map(|side| (frame - side) / 2))
+            }
+        };
+        let [width, height] = extent;
+        let rgba: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let [r, g, b] = subject.colour([i % width, i / width], extent);
+                [r, g, b, 255]
+            })
+            .collect();
+        let texture = self.upload(&Pixels {
+            extent,
+            rgba: &rgba,
+            region: [0, 0, width, height],
+        })?;
+        let mut image = self.pipeline.image(texture, origin);
+        let light = if whole {
+            self.light(&image, &edit)
+        } else {
+            None
+        };
+        let light = light.as_ref();
+        self.pipeline
+            .render_to(target, &mut image, &edit, frame, CLOSE_UP_SEED, light)
     }
 
     /// Renders a photo that is not open like [Self::frame] and [Self::develop] would.

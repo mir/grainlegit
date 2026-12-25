@@ -3,11 +3,12 @@ use crate::gain::GainMap;
 use crate::gpu::{LINEAR, wait_for};
 use crate::memo::Memo;
 use crate::mill;
+use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
 use crate::printer::Printer;
-use crate::settings::{FILM_MODEL, Settings, negative_stocks};
+use crate::settings::{FILM_MODEL, Making, Settings, negative_stocks};
 
 const SEED: u64 = 457;
 
@@ -1016,12 +1017,26 @@ fn prints_match_across_tiles() {
         let edge = if (x / 50 + y / 40) % 2 == 0 { 30 } else { 220 };
         [edge, (x * 255 / 599) as u8, (y * 255 / 399) as u8]
     };
-    for (paper, length) in [(1, 254.0), (4, 25.0), (9, 25.0), (10, 25.0)] {
+    for (paper, length) in [
+        (1, 254.0),
+        (4, 25.0),
+        (9, 25.0),
+        (10, 25.0),
+        (11, 25.0),
+        (13, 25.0),
+        (13, 254.0),
+        (14, 25.0),
+        (15, 25.0),
+    ] {
         let mut edit = current("portra-400");
         edit.film.paper = paper;
         edit.film.paper_size = length;
         edit.film.paper_texture = 2.0;
         edit.film.paper_grain = 2.0;
+        // Ink that runs far, and long fibres.
+        edit.film.making.bleed = 3.0;
+        edit.film.making.length = 2.0;
+        edit.film.making.stretch = 3.0;
         let mut full = film.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
         let whole = [0, 0, 600, 400];
         let expected = film
@@ -1111,8 +1126,11 @@ fn a_print_shows_its_paper() {
 /// Sheets as the print has them, against sheets on which every fibre can be seen: made with pixels
 /// of 4 µm, which are then averaged. So this holds the shortcuts of mill.rs, which gives each fibre
 /// and bump the mean over a pixel before the press, and works out what the pixels can't show.
-#[test]
-fn sheets_look_the_same_from_afar_as_every_fibre_does() {
+fn looks_the_same_from_afar(id: &str) {
+    looks_the_same_when_made(id, Making::default());
+}
+
+fn looks_the_same_when_made(id: &str, making: Making) {
     const FINE: f64 = 0.004;
     const SIDE: u32 = 1536;
     let film = metal();
@@ -1120,15 +1138,18 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
     let make = |paper: &Paper, pitch: f64, side: u32| {
         let settings = Settings {
             paper_coating: 3.0,
+            making,
             ..Settings::default()
         };
         let sheet = mill::sheet(paper.make, pitch, paper.scatter, !paper.coated, &settings);
         let gpu = &film.gpu;
-        let extent = gpu.image_extent([side; 2]).unwrap();
+        // Rows of a copy are a multiple of 256 bytes.
+        let wide = side.next_multiple_of(32);
+        let extent = gpu.image_extent([wide, side]).unwrap();
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
         let texture = gpu.texture(extent, LINEAR, "sheet", usage);
         let view = texture.create_view(&Default::default());
-        let size = u64::from(side * side) * 8;
+        let size = u64::from(wide * side) * 8;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
@@ -1136,14 +1157,14 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        printer.make_sheet(gpu, &mut encoder, extent, &sheet.params, &view);
+        printer.make_sheet(gpu, &mut encoder, extent, &sheet.recipe, &view);
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(side * 8),
+                    bytes_per_row: Some(wide * 8),
                     rows_per_image: None,
                 },
             },
@@ -1157,7 +1178,8 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
         let bytes = buffer.slice(..).get_mapped_range().unwrap();
         let halves: &[u16] = bytemuck::cast_slice(&bytes);
         let pixels: Vec<[f64; 4]> = halves
-            .chunks_exact(4)
+            .chunks_exact(4 * wide as usize)
+            .flat_map(|row| row.chunks_exact(4).take(side as usize))
             .map(|texel| std::array::from_fn(|c| from_half(texel[c])))
             .collect();
         (sheet, pixels)
@@ -1165,11 +1187,16 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
     let square = |pixels: &[[f64; 4]], c: usize, mean: f64| {
         pixels.iter().map(|p| (p[c] - mean).powi(2)).sum::<f64>() / pixels.len() as f64
     };
-    // One of each make, and the finest pattern.
-    let ids = ["soft", "matte", "fibre", "platinum"];
-    for paper in PAPERS.iter().filter(|paper| ids.contains(&paper.id)) {
+    let paper = PAPERS.iter().find(|paper| paper.id == id).unwrap();
+    {
         let (fine, all) = make(paper, FINE, SIDE);
+        // Threads rise more steeply to their sides than along them.
+        let square = |pixels: &[[f64; 4]], c: usize, mean: f64| match c {
+            0 => 0.5 * (square(pixels, 0, mean) + square(pixels, 1, mean)),
+            _ => square(pixels, c, mean),
+        };
         let whole = square(&all, 0, 0.0).sqrt();
+        let dyed = square(&all, 3, 1.0).sqrt();
         for step in [4, 8, 16, 24, 48] {
             let side = SIDE / step;
             let averaged: Vec<[f64; 4]> = (0..side * side)
@@ -1189,16 +1216,24 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
                 let mean = f64::from(u8::from(c == 3));
                 let [ours, theirs] = [&live, &averaged].map(|p| square(p, c, mean).sqrt());
                 // A coating without a pattern, or pixels wider than a bump, which show little.
-                if theirs < 1e-6 || c == 0 && theirs < 0.4 * whole {
+                if theirs < 1e-6 || theirs < [0.4 * whole, 0.0, 0.0, 0.7 * dyed][c] {
                     continue;
                 }
                 let both = live.iter().zip(&averaged);
-                let product: f64 = both.map(|(a, b)| (a[c] - mean) * (b[c] - mean)).sum();
+                let product: f64 = both
+                    .map(|(a, b)| match c {
+                        0 => 0.5 * (a[0] * b[0] + a[1] * b[1]),
+                        _ => (a[c] - mean) * (b[c] - mean),
+                    })
+                    .sum();
                 let alike = product / live.len() as f64 / ours / theirs;
                 let told = if c == 0 {
                     sheet.shown.sqrt()
-                } else {
+                } else if sheet.uneven > 0.0 {
                     sheet.uneven * std::f64::consts::LN_10
+                } else {
+                    // Only prints of iron need to know.
+                    ours
                 };
                 eprintln!(
                     "{} {step} {c}: {ours:.4}, not {theirs:.4}, told {told:.4}, alike {alike:.3}",
@@ -1212,6 +1247,44 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
                 assert!(alike > 0.9, "{} {step} {c}: {alike}", paper.id);
             }
         }
+        // Moire is a wave that is wider than the pixels, and that the sheet itself does not have.
+        let threads = matches!(paper.make, Make::Cloth(_));
+        for step in [36, 44, 50, 52, 54, 60, 72] {
+            if !threads {
+                break;
+            }
+            const BLOCK: u32 = 4;
+            let side = SIDE / step / BLOCK * BLOCK;
+            let live = make(paper, FINE * f64::from(step), side).1;
+            let coarse = |pixels: &[[f64; 4]], width: u32, block: u32| -> Vec<[f64; 4]> {
+                let blocks = side / BLOCK;
+                (0..blocks * blocks)
+                    .map(|i| {
+                        let [x, y] = [i % blocks * block, i / blocks * block];
+                        let mut sum = [0.0; 4];
+                        for at in 0..block * block {
+                            let place = (y + at / block) * width + x + at % block;
+                            sum = std::array::from_fn(|c| sum[c] + pixels[place as usize][c]);
+                        }
+                        sum.map(|sum| sum / f64::from(block * block))
+                    })
+                    .collect()
+            };
+            let ours = coarse(&live, side, BLOCK);
+            let theirs = coarse(&all, SIDE, BLOCK * step);
+            let apart: Vec<[f64; 4]> = ours
+                .iter()
+                .zip(&theirs)
+                .map(|(a, b)| std::array::from_fn(|c| a[c] - b[c]))
+                .collect();
+            let moire = square(&apart, 0, 0.0).sqrt();
+            eprintln!(
+                "{} {step}: moire {:.3} of the relief",
+                paper.id,
+                moire / whole
+            );
+            assert!(moire < 0.08 * whole, "{} {step}: {moire} {whole}", paper.id);
+        }
         // All of the slope counts, whether it shows or not.
         assert!(
             (whole / fine.slope.sqrt() - 1.0).abs() < 0.25,
@@ -1219,6 +1292,74 @@ fn sheets_look_the_same_from_afar_as_every_fibre_does() {
             paper.id,
             fine.slope.sqrt()
         );
+    }
+}
+
+#[test]
+fn plastic_paper_from_afar() {
+    for id in ["soft", "matte"] {
+        looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn fibre_paper_from_afar() {
+    for id in ["fibre", "platinum"] {
+        looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn paper_made_otherwise_from_afar() {
+    let making = Making {
+        pattern: 2.0,
+        ..Making::default()
+    };
+    looks_the_same_when_made("soft", making);
+    let making = Making {
+        ripples: 2.0,
+        ripple: 0.7,
+        tooth: 0.0,
+        marks: 0.5,
+        fibres: 2.0,
+        ..Making::default()
+    };
+    looks_the_same_when_made("fibre", making);
+    looks_the_same_when_made("platinum", making);
+}
+
+#[test]
+fn silk_from_afar() {
+    for id in ["silk"] {
+        looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn cotton_from_afar() {
+    for id in ["cotton"] {
+        looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn linen_from_afar() {
+    for id in ["linen"] {
+        looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn wool_from_afar() {
+    for id in ["wool"] {
+        looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn leather_from_afar() {
+    for id in ["leather"] {
+        looks_the_same_from_afar(id);
     }
 }
 
@@ -1238,7 +1379,7 @@ fn time_sheets() {
             .map(|_| {
                 let start = std::time::Instant::now();
                 let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-                printer.make_sheet(&film.gpu, &mut encoder, extent, &sheet.params, &view);
+                printer.make_sheet(&film.gpu, &mut encoder, extent, &sheet.recipe, &view);
                 film.gpu.finish(encoder).unwrap();
                 let wait = wgpu::PollType::wait_indefinitely();
                 film.gpu.device.poll(wait).unwrap();
@@ -1247,6 +1388,27 @@ fn time_sheets() {
             .collect();
         times.sort_by(f64::total_cmp);
         println!("{}: {:.1} ms for 12 MP", paper.id, times[6]);
+    }
+    // Whole prints of the same sheet, as while a slider moves.
+    let size = [4000, 3000];
+    let photo = flat(size, |x, y| [(x / 16) as u8, (y / 12) as u8, 90]);
+    let mut image = film.upload(size, [0, 0], 16000, &photo).unwrap();
+    for paper in [12, 13] {
+        let mut edit = current("generic");
+        edit.film.paper = paper;
+        let mut times: Vec<f64> = (0..8)
+            .map(|step| {
+                edit.film.paper_strength = 0.9 + 0.01 * f64::from(step);
+                let start = std::time::Instant::now();
+                let whole = [0, 0, size[0], size[1]];
+                film.read_rgb(&mut image, &edit, size, SEED, whole, None)
+                    .unwrap();
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        let id = PAPERS[paper as usize - 1].id;
+        println!("whole print on {id}: {:.1} ms", times[3]);
     }
     let start = std::time::Instant::now();
     let rows = crate::darkroom::iron_dyes(crate::Process::Cyanotype, &PAPERS[9], false, 5).len();
