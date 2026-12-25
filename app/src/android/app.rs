@@ -565,8 +565,8 @@ impl App {
         self.decoded.remove(&id);
         self.neighbours.retain(|page| page.id != id);
         self.seeds.remove(&id);
-        // Its grain is in the pixels already.
-        let edit = Edit::default().with(Tool::Grain, 0.0);
+        // Its grain and print are in the pixels already.
+        let edit = Edit::plain().with(Tool::Grain, 0.0);
         let seed = new_seed();
         if let Err(error) = self.saved.store(&uri, "Photo", seed, &edit) {
             log(&error);

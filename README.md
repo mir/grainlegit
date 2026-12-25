@@ -134,6 +134,25 @@ Open **Lens** and drag **Aperture** from f/5.6 toward f/1.4 to bring the effects
 - **Save** exports at full resolution, with your film settings stored in the file. **Save a copy** adds a JPEG to `Pictures/Grainlegit` and leaves your original alone. **Replace original** overwrites the photo with a JPEG and keeps its date, place and camera settings. Android asks you first, and it can't be undone.
 - **Delete** removes the open photo from your phone, after Android asks you to confirm.
 
+## Looks and prints
+
+**Looks** has 20 ready-made combinations of film, lens and print, each previewed on your photo. A look leaves your crop and adjustments alone, and you can change everything it sets. The slider sets its strength, up to 150%. It moves the real settings that the look changes, each in proportion to how much the look changes it: a look with bright paper gets much brighter, and one without lens effects never gets any. You can see them change in the other tabs. Settings you changed yourself stay as you set them. At 0% a colour look leaves the photo as it was, and a black-and-white one only takes its colour.
+
+New photos start with **Natural**: Portra 400 on soft paper. **Clean** is the plain scan without a print. Photos you edited before keep the look they had.
+
+A scan runs from pure black to pure white. Paper doesn't: its black still reflects some light, its white is softer, and both have a tint. **Print** puts the picture on one of ten papers:
+
+| Control | What it does |
+| --- | --- |
+| **Paper** | Soft, Warm, Gloss, Matte, Cinema and Silver keep colour. Fibre, Warm fibre, Platinum and Cyanotype don't. Strength runs from the bare scan at 0% through the paper at 100% to 150%. |
+| **Contrast**, **Brightness** | Change the tones between the black and the white of the paper. |
+| **Blacks** | From deep to faded. |
+| **Tone** | From cool to warm. |
+
+The papers were tuned by eye. They are not measurements of real ones.
+
+**Black-and-white film:** Tri-X 400, T-Max 400 and T-Max P3200 are in the stock picker. With one of them selected, **Filter** puts a yellow, orange, red or green filter in front of the film, for example to darken a blue sky.
+
 ## Film controls
 
 | Control | What it does |

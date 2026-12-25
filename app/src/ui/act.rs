@@ -1,11 +1,12 @@
 //! What the controls do.
 
-use super::{Action, Request, STOCK_ROW, Ui};
+use super::sheet::{LOOK_WIDTH, PICTURE_GAP};
+use super::{Action, PICTURE_ROW, Request, Ui};
 use crate::edit::Tool;
 use crate::gallery::Tab;
 use crate::geometry::Geometry;
 use crate::motion::Scroll;
-use crate::state::{Mode, Sheet};
+use crate::state::{Mode, Panel, Sheet};
 use grainlegit_renderer::{FILM_MODEL, Sample};
 
 impl Ui {
@@ -31,6 +32,13 @@ impl Ui {
                     state.select_panel(panel);
                 }
                 self.tab.target = panel as usize as f32;
+                if panel == Panel::Looks
+                    && let Some(look) = self.state.edit.look()
+                {
+                    // Leave a part of the look before it, which shows that the row scrolls.
+                    let step = self.dp(LOOK_WIDTH + PICTURE_GAP);
+                    self.rows[panel as usize].offset = step * (look as f32 - 0.5).max(0.0);
+                }
             }
             Action::Tool(tool) => state.select_tool(tool),
             Action::Crop => {
@@ -58,12 +66,23 @@ impl Ui {
                 self.sheet.jump(600.0 * self.density);
                 self.sheet.target = 0.0;
                 self.list = Scroll::default();
-                if sheet == Sheet::Stock {
-                    let step = self.thumbnail_width() + self.dp(8.0);
-                    self.rows[STOCK_ROW].offset = step * self.state.edit.stock as f32;
-                }
+                let selected = match sheet {
+                    Sheet::Stock => self.state.edit.stock,
+                    Sheet::Paper => self.state.edit.paper,
+                    _ => 0,
+                };
+                let step = self.thumbnail_width() + self.dp(PICTURE_GAP);
+                self.rows[PICTURE_ROW].offset = step * selected as f32;
             }
             Action::CloseSheet => state.sheet = None,
+            Action::Look(look) => state.commit(state.edit.with_look(look)),
+            Action::Paper(paper) => state.select_paper(paper),
+            Action::Filter(filter) => {
+                let mut edit = state.edit.clone();
+                edit.filter = filter;
+                state.commit(edit);
+                state.sheet = None;
+            }
             Action::Stock(stock) => state.select_stock(stock),
             Action::Format(format) => {
                 let mut edit = state.edit.clone();

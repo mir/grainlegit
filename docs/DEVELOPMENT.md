@@ -19,7 +19,7 @@ One Cargo workspace with two crates:
 
 1. `app/src/android/mod.rs` has the main thread. It passes touches to `Ui` (`app/src/ui/`), which changes its `State` and lays out a `Scene`, once for each refresh of the display (`frames.rs`). A scene is plain data.
 2. `app/src/android/gpu.rs` has the GPU thread. It takes the latest scene and has `Engine` (`app/src/engine.rs`) develop the photo, if the edit or view changed, and paint the controls.
-3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (geometry), the adjustments, `lens`, `develop` (the density of the film), `plate` (the grain), and the scan.
+3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (geometry), the adjustments, `lens`, `develop` (the density of the film), `plate` (the grain), the scan, and `paper` (the tones of the print).
 
 While a slider moves, `Pipeline::encode_live` develops the last exact grain again. A new scene interrupts an exact render, so touches never wait for one.
 
@@ -61,6 +61,16 @@ The app saves recent edits and their seeds locally and leaves the original intac
 Use `scripts/android logs` for the adapter and frame intervals. The film times end at GPU completion. For the GPU time of each stage, run `adb shell setprop debug.grainlegit.stages 1` and start the app again. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `cargo test --locked --package grainlegit-renderer`.
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
+
+### Looks and papers
+
+`app/src/looks.rs` lists the looks, and `renderer/src/paper.rs` the papers. Saved edits hold every setting, so changing a look does not change them. They hold its name only for its slider.
+
+The slider of a look changes the settings themselves, from `weakest` at 0% to the look at 100%, and as far again up to 150%. Settings that were changed by hand since the look was chosen stay. The renderer's settings hold places in the lists of papers and filters, so only append to those. An edit without a `paper` has none, so older edits don't change.
+
+A paper is a tone curve per channel, applied in both `read_scan` and the live shader. `print_medium` is an older print that simulates the grain of a second emulsion. It can't follow a slider, and the app doesn't offer it.
+
+Use `Edit::plain()`, not `Edit::default()`, for a photo whose pixels already contain an edit. The default prints.
 
 ### Film model versions
 

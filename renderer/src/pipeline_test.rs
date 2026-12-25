@@ -877,6 +877,7 @@ fn live_preview_matches_exact_grain() {
             (2, "generic", 1.0),
             (2, "portra-400", 0.4),
             (2, "vision3-500t", 0.25),
+            (2, "tri-x-400", 0.0),
         ] {
             let mut start = Edit::default();
             start.film.film_model = film_model;
@@ -909,6 +910,17 @@ fn live_preview_matches_exact_grain() {
                 ),
                 ("grain colour", change(|e| e.film.grain_colour = 0.1)),
                 ("grain strength", change(|e| e.film.grain_strength = 1.5)),
+                ("paper", change(|e| e.film.paper = 5)),
+                (
+                    "print controls",
+                    change(|e| {
+                        e.film.paper = 1;
+                        e.film.paper_strength = 1.5;
+                        e.film.paper_contrast = 0.5;
+                        e.film.paper_brightness = -0.3;
+                        e.film.paper_tone = 1.0;
+                    }),
+                ),
             ] {
                 let approximate = live(&start, &edit);
                 let expected = exact(&edit);
@@ -1003,6 +1015,38 @@ fn statistics(rgb: &[u8]) -> ([f64; 3], f64) {
     let green = rgb.iter().skip(1).step_by(3);
     let variance = green.map(|&value| (f64::from(value) - mean[1]).powi(2));
     (mean, (variance.sum::<f64>() / count).sqrt())
+}
+
+#[test]
+fn black_and_white_film_is_neutral_and_filters_change_its_greys() {
+    let film = metal();
+    let size = [96, 96];
+    let render = |edit: &Edit, colour: [u8; 3]| {
+        let source = flat(size, |_, _| colour);
+        let mut image = film.upload(size, [0, 0], 384, &source).unwrap();
+        let area = [0, 0, size[0], size[1]];
+        film.read_rgb(&mut image, edit, size, SEED, area, None)
+            .unwrap()
+    };
+    let [sky, grey] = [[90, 140, 220], [128; 3]];
+    for stock in ["tri-x-400", "t-max-400", "t-max-p3200"] {
+        for strength in [0.0, 1.0] {
+            let mut edit = current(stock);
+            edit.film.grain_colour = 0.0;
+            edit.film.stock_strength = strength;
+            let plain = render(&edit, sky);
+            for pixel in plain.chunks_exact(3) {
+                let spread = pixel.iter().max().unwrap() - pixel.iter().min().unwrap();
+                assert!(spread <= 1, "{stock}: {pixel:?}");
+            }
+            let mean = |rgb: &[u8]| statistics(rgb).0[1];
+            let before = [mean(&plain), mean(&render(&edit, grey))];
+            edit.film.filter = 3;
+            let after = [sky, grey].map(|colour| mean(&render(&edit, colour)));
+            assert!(after[0] < before[0] - 20.0, "{stock}: {before:?} {after:?}");
+            assert!((after[1] - before[1]).abs() < 1.0, "greys stay as they are");
+        }
+    }
 }
 
 #[test]

@@ -6,6 +6,8 @@
 
 Reads the manufacturers' datasheets listed in profiles/grain-calibration.md from one directory.
 Every curve in them is vector artwork, so the script reads path coordinates instead of pixels.
+
+Without a directory it only fits the black-and-white films, which need no curves.
 """
 
 import argparse
@@ -71,6 +73,22 @@ CURVES = {
     "superia-xtra-400": ("superia.pdf", 6, (84.4, 303.4, -4, 1, 104.3, 276.2, 4), -1.44,
                          (slice(0, 3), slice(6, 8), slice(3, 6))),
 }
+
+
+# Black-and-white films. `rms` is Kodak's diffuse RMS granularity × 1000 at net density 1 through a
+# 48 µm aperture. Everything else is an estimate: the cloud sizes in µm, the share of coarse
+# clouds, the tone curve, and how much red, green and blue light counts.
+MONO = [
+    {"id": "tri-x-400", "name": "Kodak Tri-X 400", "rms": 17, "clouds": (2.3, 4.4, 0.24),
+     "curve": (1.55, 0.30, 0.80), "spectrum": (0.30, 0.45, 0.25)},
+    {"id": "t-max-400", "name": "Kodak T-Max 400", "rms": 10, "clouds": (1.7, 3.2, 0.16),
+     "curve": (1.55, 0.25, 0.85), "spectrum": (0.27, 0.50, 0.23)},
+    {"id": "t-max-p3200", "name": "Kodak T-Max P3200", "rms": 18, "clouds": (2.8, 5.4, 0.30),
+     "curve": (1.55, 0.36, 0.75), "spectrum": (0.33, 0.43, 0.24)},
+]
+# The three layers of the model carry the same picture and are mixed by their luma into one grain,
+# which averages out part of it.
+MONO_MIX = math.sqrt(0.2126**2 + 0.7152**2 + 0.0722**2)
 
 
 def drawings(path, page):
@@ -213,10 +231,44 @@ def fit_layer(job):
     return base, loads
 
 
+def fit_mono(film):
+    """A black-and-white film, as three layers that respond alike."""
+    small, large, coarse = film["clouds"]
+    image_range, knee, shoulder = film["curve"]
+    # The peak densities only set how the dye is shared between the clouds, until the fit scales them.
+    layer = [[small, 0.02, 1 - coarse], [large, 0.03, coarse]]
+    # The grain of silver grows with the square root of density.
+    density = np.linspace(0.02, 2.5, 200)
+    scale, loads = fit_layer((layer, 1.0, film["rms"] / MONO_MIX, density, 0.5 * np.log(density)))
+    fitted = [[size, float(f"{peak * scale:.4g}"), fraction] for size, peak, fraction in layer]
+    return {
+        "id": film["id"], "name": film["name"], "max_strength": 2.0,
+        "spectrum": list(film["spectrum"]),
+        "fog_density": 0.15, "image_density_range": image_range, "exposure_knee": knee,
+        "shoulder_range": shoulder, "development_sensitivity": [0.9, 0.9, 0.9],
+        "layers": [fitted] * 3, "fog_grain": FOG,
+        "dye_load_by_density": [np.round(loads, 3).tolist()] * 3,
+        # Developer that is used up at an edge sharpens it, as in the colour films.
+        "intralayer": INTRALAYER,
+    }
+
+
+def add_mono(profiles):
+    names = {film["id"] for film in MONO}
+    kept = [stock for stock in profiles["negative_stocks"] if stock["id"] not in names]
+    profiles["negative_stocks"] = kept + [fit_mono(film) for film in MONO]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("datasheets", type=Path)
+    parser.add_argument("datasheets", type=Path, nargs="?")
     args = parser.parse_args()
+    if not args.datasheets:
+        path = PROFILES / "emulsions.json"
+        profiles = json.loads(path.read_bytes())
+        add_mono(profiles)
+        path.write_text(dump(profiles) + "\n")
+        return
 
     # Cloud sizes, mid-tone fractions and starting loads are the ones calibrated for 0.19.
     base = json.loads((PROFILES / "negatives-0.19.json").read_bytes())
@@ -258,6 +310,7 @@ def main():
         for _, loads in fit:
             print("   load", np.round(loads, 2))
         print("   shift", new.get("layer_shift_ev"))
+    add_mono(profiles)
     path.write_text(dump(profiles) + "\n")
 
 

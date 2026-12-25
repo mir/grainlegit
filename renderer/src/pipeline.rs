@@ -9,6 +9,7 @@ use crate::gain::GainMap;
 use crate::gpu::{COLOR, Gpu, Kernel, LIGHT, Light, entry, sample, storage, uniform, write};
 use crate::lens::{LensLight, LensPipeline};
 use crate::memo::Memo;
+use crate::paper;
 use crate::plate::{PlateKey, PlatePipeline};
 use crate::settings::Settings;
 use crate::source::SourcePipeline;
@@ -34,6 +35,9 @@ struct Optics {
     grain_tone: f32,
     fog: f32,
     row_scale: f32,
+    prints: u32,
+    print_saturation: f32,
+    unused: [u32; 2],
 }
 
 impl Optics {
@@ -48,6 +52,9 @@ impl Optics {
         grain_tone: 0.0,
         fog: 0.0,
         row_scale: 0.0,
+        prints: 0,
+        print_saturation: 1.0,
+        unused: [0; 2],
     };
 }
 
@@ -68,7 +75,9 @@ struct Live {
     draft: u32,
     fog: f32,
     row_scale: f32,
-    unused: [u32; 5],
+    prints: u32,
+    print_saturation: f32,
+    unused: [u32; 3],
 }
 
 /// The plates of an exact render, which live.wgsl re-develops while a slider moves.
@@ -169,6 +178,8 @@ pub struct Pipeline {
     live: Kernel,
     legacy: Legacy,
     no_offsets: wgpu::Buffer,
+    /// Stands in for the curves of a print.
+    no_print: wgpu::Buffer,
 }
 
 impl Pipeline {
@@ -211,6 +222,7 @@ impl Pipeline {
                 (5, write(COLOR)),
                 (6, sample(false)),
                 (7, storage(true)),
+                (8, storage(true)),
             ],
         );
         let adjust_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/adjust.wgsl"));
@@ -224,16 +236,23 @@ impl Pipeline {
             (4, uniform(size_of::<Live>(), false)),
             (5, storage(true)),
             (6, write(COLOR)),
+            (7, storage(true)),
         ];
         let live = Kernel::new(&gpu, &live_shader, "redevelop_density", &live_layout);
         let legacy = Legacy::new(&gpu, &adjust_shader, &live_shader, &live_layout);
         let lens = LensPipeline::new(&gpu);
         let source = SourcePipeline::new(&gpu);
-        let no_offsets = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("no black offsets"),
-            size: 16 * emulsion::ROWS as u64,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
+        let [no_offsets, no_print] = [
+            ("no black offsets", emulsion::ROWS),
+            ("no print", paper::NODES),
+        ]
+        .map(|(label, rows)| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 16 * rows as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
         });
         if let Some(error) = pollster::block_on(errors.pop()) {
             return Err(error.to_string());
@@ -249,6 +268,7 @@ impl Pipeline {
             live,
             legacy,
             no_offsets,
+            no_print,
             gpu,
         })
     }
@@ -423,6 +443,7 @@ impl Pipeline {
         } else {
             scan
         };
+        let (prints, print_saturation, curves) = self.print(film);
         let uniform = self.gpu.params(&Optics {
             axis: 0,
             quantized: u32::from(quantized),
@@ -432,6 +453,8 @@ impl Pipeline {
             grain_colour: 0.0,
             fog: if printing { 0.0 } else { emulsion::fog(film) },
             row_scale: black.as_ref().map_or(0.0, |black| black.row_scale),
+            prints,
+            print_saturation,
             ..Optics::NEUTRAL
         });
         let (density, offsets) = black.as_ref().map_or((&scan, &self.no_offsets), |black| {
@@ -447,11 +470,23 @@ impl Pipeline {
                 entry(5, Resource::TextureView(&image.output_view)),
                 entry(6, Resource::TextureView(density)),
                 entry(7, offsets.as_entire_binding()),
+                entry(8, curves.as_entire_binding()),
             ],
         );
         self.gpu.mark(encoder, "scan");
         image.rendered = Some(render_key);
         Ok(())
+    }
+
+    /// Whether the scan is printed, the saturation of the print, and its curves.
+    fn print(&self, film: &Settings) -> (u32, f32, wgpu::Buffer) {
+        paper::print(film).map_or_else(
+            || (0, 1.0, self.no_print.clone()),
+            |print| {
+                let curves = self.gpu.table("print", &print.curves);
+                (1, print.saturation, curves)
+            },
+        )
     }
 
     /// Renders an edit that leaves the film out, but perhaps not the adjustments and the lens.
@@ -558,6 +593,10 @@ impl Pipeline {
             .grain
             .as_ref()
             .filter(|cache| cache.covers(film, frame_size, seed));
+        if cache.is_none() {
+            // The GPU can begin while the tables for new clouds are made.
+            self.gpu.flush(encoder);
+        }
         let half_edge = edge.div_ceil(2);
         let half_plate = |mean| {
             self.plates
@@ -580,6 +619,7 @@ impl Pipeline {
         };
         let offsets = emulsion::black_offsets(film, &noise, row_scale);
         let mut grain = [noise, offsets].concat();
+        let (prints, print_saturation, curves) = self.print(film);
         let mut settings = Live {
             curve: emulsion::scan_curve(),
             grain_colour: film.grain_colour as f32,
@@ -594,7 +634,9 @@ impl Pipeline {
             draft: 0,
             fog: emulsion::fog(film),
             row_scale,
-            unused: [0; 5],
+            prints,
+            print_saturation,
+            unused: [0; 3],
         };
         let (before, formed, mean) = if let Some(cache) = cache {
             let plate = self
@@ -646,13 +688,14 @@ impl Pipeline {
                 entry(4, uniform.as_entire_binding()),
                 entry(5, grain.as_entire_binding()),
                 entry(6, Resource::TextureView(&image.output_view)),
+                entry(7, curves.as_entire_binding()),
             ],
         );
         Ok(())
     }
 
     /// The density of the layers for an edit in the current model. Edits that only change the grain
-    /// reuse it.
+    /// or the print reuse it.
     fn density(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -672,7 +715,7 @@ impl Pipeline {
                 grain_colour: ungrained.grain_colour,
                 grain_strength: ungrained.grain_strength,
                 grain_tone: ungrained.grain_tone,
-                ..edit.film
+                ..edit.film.without_print()
             },
             ..*edit
         };
@@ -822,7 +865,7 @@ impl Pipeline {
             },
             grain_tone: if print { 0.0 } else { film.grain_tone as f32 },
             fog: if print { 0.0 } else { emulsion::fog(film) },
-            row_scale: 0.0,
+            ..Optics::NEUTRAL
         });
         self.balance.run(
             &self.gpu,

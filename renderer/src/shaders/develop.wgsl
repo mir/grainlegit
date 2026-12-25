@@ -21,6 +21,8 @@ struct Develop {
     unused_a: u32,
     unused_b: u32,
     unused_c: u32,
+    // The shares of the colours in the light of a black-and-white film, and whether it is one.
+    spectrum: vec4<f32>,
 }
 
 @group(0) @binding(0) var input: texture_2d<f32>;
@@ -45,7 +47,9 @@ fn to_srgb(v: vec3<f32>) -> vec3<f32> {
 fn expose(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(input)) { return; }
     let point = vec2<i32>(at.xy);
-    let code = to_srgb(textureLoad(input, point, 0).rgb);
+    var light = textureLoad(input, point, 0).rgb;
+    if info.spectrum.a != 0.0 { light = vec3(dot(light, info.spectrum.rgb)); }
+    let code = to_srgb(light);
     let saturated = max(mix(vec3(dot(code, LUMA)), code, info.saturation), vec3(0.0));
     let x = to_linear(saturated) * info.gain / info.knee;
     textureStore(output, point, vec4(info.contrast * log(x + sqrt(x * x + 1.0)), 1.0));

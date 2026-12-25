@@ -1,6 +1,7 @@
 //! Owns the GPU. It develops the photo only when the edit or the view changed.
 
 use crate::geometry::{Geometry, Layout, Matrix};
+pub use crate::painter::THUMBNAILS;
 use crate::painter::{Painter, THUMBNAIL_EDGE, glass};
 use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, Read, fit};
 use crate::scene::{Rect, Scene, Thumbnails};

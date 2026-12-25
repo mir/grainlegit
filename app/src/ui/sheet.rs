@@ -1,15 +1,32 @@
 //! Lays out the sheets over the editor.
 
-use super::{Action, STOCK_ROW, Target, Ui};
+use super::{Action, PICTURE_ROW, Target, Ui};
 use crate::canvas::*;
-use crate::edit::{FORMATS, stock_name};
+use crate::edit::{FORMATS, paper_name, stock_name};
 use crate::geometry::RATIOS;
 use crate::icons::Icon;
 use crate::painter::THUMBNAIL_EDGE;
 use crate::photo::fit;
 use crate::scene::{Paint, Rect};
 use crate::state::{Mode, Sheet};
-use grainlegit_renderer::negative_stocks;
+use grainlegit_renderer::{FILTERS, PAPERS, negative_stocks};
+
+/// Width of a preview in the row of looks, and the space between previews, in dp.
+pub(super) const LOOK_WIDTH: f32 = 72.0;
+pub(super) const PICTURE_GAP: f32 = 8.0;
+
+/// A row of previews. Each shows the thumbnail of its place in the row.
+pub(super) struct Pictures {
+    pub row: usize,
+    /// Where the row can be touched, and the top of the previews.
+    pub body: Rect,
+    pub top: f32,
+    pub width: f32,
+    /// Room for the names, in dp.
+    pub label: f32,
+    pub selected: Option<usize>,
+    pub choices: Vec<(&'static str, Action)>,
+}
 
 impl Ui {
     /// One and a half thumbnails fit across, so the next one shows that the row scrolls.
@@ -27,8 +44,9 @@ impl Ui {
         canvas.target(screen, Target::Act(Action::CloseSheet));
         const CHOICE: f32 = 56.0;
         let content = match sheet {
-            Sheet::Stock => self.thumbnail_width() * 1.25 + self.dp(28.0 + 16.0),
+            Sheet::Stock | Sheet::Paper => self.thumbnail_width() * 1.25 + self.dp(28.0 + 16.0),
             Sheet::Format => self.dp(CHOICE * FORMATS.len() as f32 + 24.0),
+            Sheet::Filter => self.dp(CHOICE * FILTERS.len() as f32),
             Sheet::Ratio => self.dp(CHOICE * RATIOS.len() as f32),
             Sheet::Save => self.dp(CHOICE * if self.deletable { 2.0 } else { 1.0 }),
         };
@@ -56,6 +74,8 @@ impl Ui {
         let title = match sheet {
             Sheet::Stock => "Film stock",
             Sheet::Format => "Negative format",
+            Sheet::Filter => "Colour filter",
+            Sheet::Paper => "Paper",
             Sheet::Ratio => "Aspect ratio",
             Sheet::Save => "Save",
         };
@@ -73,7 +93,44 @@ impl Ui {
         let mut y = body.y - self.list.offset;
         let outside = canvas.clip(body.intersect(screen), 0.0);
         match sheet {
-            Sheet::Stock => self.lay_out_stocks(canvas, body, y),
+            Sheet::Stock | Sheet::Paper => {
+                let edit = &self.state.edit;
+                let (selected, choices) = if sheet == Sheet::Stock {
+                    let stocks = 0..=negative_stocks().len();
+                    let choices = stocks.map(|stock| (stock_name(stock), Action::Stock(stock)));
+                    (edit.stock, choices.collect())
+                } else {
+                    let papers = 0..=PAPERS.len();
+                    let choices = papers.map(|paper| (paper_name(paper), Action::Paper(paper)));
+                    (edit.paper, choices.collect())
+                };
+                let pictures = Pictures {
+                    row: PICTURE_ROW,
+                    body,
+                    top: y,
+                    width: self.thumbnail_width(),
+                    label: 28.0,
+                    selected: Some(selected),
+                    choices,
+                };
+                self.lay_out_pictures(canvas, pictures);
+            }
+            Sheet::Filter => {
+                for (index, filter) in FILTERS.iter().enumerate() {
+                    let row = Rect::new(panel.x, y, panel.width, self.dp(CHOICE));
+                    let selected = self.state.edit.filter == index;
+                    let action = Action::Filter(index);
+                    self.choice(
+                        canvas,
+                        row,
+                        filter.name,
+                        Some(filter.effect),
+                        selected,
+                        action,
+                    );
+                    y += row.height;
+                }
+            }
             Sheet::Format => {
                 let hint = "Smaller negatives make grain more visible.";
                 let start = [panel.x + self.dp(16.0), y + self.dp(10.0)];
@@ -160,24 +217,32 @@ impl Ui {
         canvas.target(row, Target::Act(action));
     }
 
-    fn lay_out_stocks(&mut self, canvas: &mut Canvas<Target>, body: Rect, top: f32) {
-        let width = self.thumbnail_width();
-        let gap = self.dp(8.0);
+    /// A row of small previews, each of which does something when tapped.
+    pub(super) fn lay_out_pictures(&mut self, canvas: &mut Canvas<Target>, pictures: Pictures) {
+        let Pictures {
+            row,
+            body,
+            top,
+            width,
+            label,
+            selected,
+            choices,
+        } = pictures;
+        let gap = self.dp(PICTURE_GAP);
         let margin = self.dp(16.0);
-        let count = negative_stocks().len() + 1;
-        let content = count as f32 * (width + gap) - gap + 2.0 * margin;
-        let scroll = &mut self.rows[STOCK_ROW];
+        let content = choices.len() as f32 * (width + gap) - gap + 2.0 * margin;
+        let scroll = &mut self.rows[row];
         scroll.limit = (content - body.width).max(0.0);
         scroll.offset = scroll.offset.min(scroll.limit);
         let start = body.x + margin - scroll.offset;
-        canvas.target(body, Target::Row(STOCK_ROW));
+        canvas.target(body, Target::Row(row));
         let frame = self.frame();
         let extent = fit(frame, THUMBNAIL_EDGE);
         let used = extent.map(|v| v as f32 / THUMBNAIL_EDGE as f32);
-        let radius = self.dp(14.0);
-        for stock in 0..count {
-            let selected = stock == self.state.edit.stock;
-            let x = start + stock as f32 * (width + gap);
+        let radius = self.dp(14.0).min(width * 0.14);
+        for (index, (title, action)) in choices.into_iter().enumerate() {
+            let selected = selected == Some(index);
+            let x = start + index as f32 * (width + gap);
             let card = Rect::new(x, top, width, width * 1.25);
             canvas.fill(card, radius, WELL);
             let [w, h] = frame.map(|v| v as f32);
@@ -190,19 +255,20 @@ impl Ui {
             } else {
                 0.0
             };
-            let paint = Paint::Thumbnail(stock as u32, used);
+            let paint = Paint::Thumbnail(index as u32, used);
             canvas.paint(picture, round, ACCENT, paint);
             if selected {
                 canvas.paint(card, radius, ACCENT, Paint::Ring(self.dp(2.0)));
             }
-            let name = [card.center()[0], card.bottom() + self.dp(15.0)];
+            let name = [card.center()[0], card.bottom() + self.dp(0.55 * label)];
             let color = if selected { ACCENT } else { INK };
-            canvas.centered(stock_name(stock), name, BODY, selected, color);
+            let size = if label < 28.0 { SMALL } else { BODY };
+            canvas.centered(title, name, size, selected, color);
             let whole = Rect {
-                height: card.height + self.dp(28.0),
+                height: card.height + self.dp(label),
                 ..card
             };
-            canvas.target(whole, Target::Act(Action::Stock(stock)));
+            canvas.target(whole, Target::Act(action));
         }
     }
 }

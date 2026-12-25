@@ -74,6 +74,8 @@ impl Ui {
                     }
                 }
             }
+        } else if tool == Tool::LookStrength {
+            self.state.set_look_strength(value);
         } else {
             self.state.edit.set(tool, value);
         }

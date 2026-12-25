@@ -1,15 +1,17 @@
 //! Lays the controls out, and remembers where they can be touched.
 
+use super::sheet::{LOOK_WIDTH, Pictures};
 use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
-use crate::edit::{FORMATS, NEUTRAL_CURVE, Tool, stock_name};
+use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, stock_name};
 use crate::gallery::Tab;
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
+use crate::looks::LOOKS;
 use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Item, Paint, Rect, Scene, Thumbnails};
 use crate::state::{Mode, Panel, Sheet};
-use grainlegit_renderer::{FILM_MODEL, negative_stocks};
+use grainlegit_renderer::{FILM_MODEL, FILTERS, PAPERS, negative_stocks};
 
 const ADJUST: [Tool; 14] = [
     Tool::Exposure,
@@ -41,6 +43,12 @@ const FILM: [Tool; 12] = [
     Tool::BlueCloudSize,
     Tool::Development,
 ];
+const PRINT: [Tool; 4] = [
+    Tool::PaperContrast,
+    Tool::PaperBrightness,
+    Tool::PaperBlack,
+    Tool::PaperTone,
+];
 const LENS: [Tool; 8] = [
     Tool::LensAperture,
     Tool::LensVignette,
@@ -59,6 +67,11 @@ const CHANNELS: [(&str, Color); 4] = [
     ("Blue", [0.64, 0.75, 0.96, 1.0]),
 ];
 
+/// Room for the name of a look, in dp.
+const LOOK_LABEL: f32 = 22.0;
+/// Height of the slider over the looks, in dp.
+const LOOK_RULER: f32 = 46.0;
+
 impl Ui {
     pub(super) fn dock_height(&self) -> f32 {
         let height = match self.state.mode {
@@ -72,6 +85,10 @@ impl Ui {
     }
 
     fn panel_height(&self) -> f32 {
+        if self.state.panel == Panel::Looks {
+            let ruler = self.state.edit.look().map_or(0.0, |_| LOOK_RULER);
+            return ruler + 10.0 + LOOK_WIDTH * 1.25 + LOOK_LABEL + 4.0;
+        }
         let coarse = self.state.tool == Tool::CoarseFraction;
         let ruler = !(coarse && self.state.edit.stock_grain_mix);
         16.0 + 48.0 + if coarse { 38.0 } else { 0.0 } + if ruler { 42.0 } else { 0.0 }
@@ -108,22 +125,7 @@ impl Ui {
         let beside = self.lay_out_pages();
         let cropping = matches!(self.state.mode, Some(Mode::Crop { .. }));
         let preview = self.state.preview();
-        let thumbnails = (self.state.sheet == Some(Sheet::Stock)).then(|| {
-            let count = negative_stocks().len() + 1;
-            let first = self.state.edit.stock;
-            let edits = (0..count).map(|step| {
-                let stock = (first + step) % count;
-                // At full strength the stocks are easy to tell apart.
-                let mut edit = preview.clone().with_stock(stock);
-                if stock > 0 {
-                    edit.set(Tool::StockStrength, edit.top(Tool::StockStrength));
-                }
-                (stock as u32, edit.native())
-            });
-            Thumbnails {
-                edits: edits.collect(),
-            }
-        });
+        let thumbnails = self.thumbnails(&preview);
         self.targets = canvas.targets;
         Scene {
             edit: preview.native(),
@@ -138,6 +140,42 @@ impl Ui {
             beside,
             items: canvas.items,
             thumbnails,
+        }
+    }
+
+    /// The previews of the open sheet, or of the looks.
+    fn thumbnails(&self, preview: &Edit) -> Option<Thumbnails> {
+        /// The selected one is on the screen already, so begin with it.
+        fn from(first: usize, count: usize, edit: impl Fn(usize) -> Edit) -> Thumbnails {
+            let places = (0..count).map(|step| (first + step) % count);
+            Thumbnails {
+                edits: places
+                    .map(|place| (place as u32, edit(place).native()))
+                    .collect(),
+            }
+        }
+        match self.state.sheet {
+            Some(Sheet::Stock) => Some(from(preview.stock, negative_stocks().len() + 1, |stock| {
+                // At full strength the stocks are easy to tell apart.
+                let mut edit = preview.clone().with_stock(stock);
+                if stock > 0 {
+                    edit.set(Tool::StockStrength, edit.top(Tool::StockStrength));
+                }
+                edit
+            })),
+            Some(Sheet::Paper) => Some(from(preview.paper, PAPERS.len() + 1, |paper| {
+                let mut edit = preview.clone();
+                edit.paper = paper;
+                edit
+            })),
+            // Always in the same order, so that choosing a look does not render them again.
+            _ if self.state.panel == Panel::Looks
+                && self.state.mode.is_none()
+                && !self.browsing() =>
+            {
+                Some(from(0, LOOKS.len(), |look| preview.with_look(look)))
+            }
+            _ => None,
         }
     }
 
@@ -513,6 +551,50 @@ impl Ui {
         };
         let radius = self.dp(26.0);
         self.glass(canvas, panel, radius, TINT);
+        let tabs = Rect {
+            y: dock.bottom() - self.dp(64.0),
+            height: self.dp(64.0),
+            ..dock
+        };
+        self.lay_out_tabs(canvas, tabs);
+        if self.state.panel == Panel::Looks {
+            let selected = edit.look();
+            let mut top = panel.y;
+            if selected.is_some() {
+                let strength = Tool::LookStrength;
+                let [value, initial] = [edit.get(strength), edit.initial(strength)];
+                let row = Rect::new(panel.x, top, panel.width, self.dp(LOOK_RULER));
+                let ruler = Rect {
+                    x: row.x + self.dp(14.0),
+                    width: row.width - self.dp(14.0 + 60.0),
+                    ..row
+                };
+                self.lay_out_ruler(canvas, ruler, strength, value, initial, edit.top(strength));
+                let label = [row.right() - self.dp(32.0), row.center()[1]];
+                canvas.centered(&strength.display(value), label, SMALL, true, INK);
+                top = row.bottom();
+            }
+            let looks = LOOKS.iter().enumerate();
+            let pictures = Pictures {
+                row: Panel::Looks as usize,
+                body: Rect {
+                    y: top,
+                    height: panel.bottom() - top,
+                    ..panel
+                },
+                top: top + self.dp(10.0),
+                width: self.dp(LOOK_WIDTH),
+                label: LOOK_LABEL,
+                selected,
+                choices: looks
+                    .map(|(index, look)| (look.name, Action::Look(index)))
+                    .collect(),
+            };
+            let outside = canvas.clip(panel, radius);
+            self.lay_out_pictures(canvas, pictures);
+            canvas.unclip(outside);
+            return;
+        }
         let mut y = panel.y + self.dp(8.0);
         let coarse = tool == Tool::CoarseFraction;
         if coarse {
@@ -547,10 +629,25 @@ impl Ui {
 
         let mut chips = Vec::new();
         let old = edit.film_model < FILM_MODEL;
-        if old && self.state.panel != Panel::Adjust {
+        if old && matches!(self.state.panel, Panel::Lens | Panel::Film) {
             chips.push(Chip::new("Made in 0.19", Action::UpdateModel).value("Update look"));
         }
+        let mono = edit.is_mono();
         let tools: &[Tool] = match self.state.panel {
+            Panel::Looks => &[],
+            Panel::Print => {
+                let strength = Tool::PaperStrength;
+                let label = match edit.paper {
+                    0 => "Paper".into(),
+                    _ => format!("Paper · {}", strength.display(edit.get(strength))),
+                };
+                chips.push(Chip {
+                    selected: tool == strength,
+                    chevron: true,
+                    ..Chip::new(&label, Action::Show(Sheet::Paper)).value(paper_name(edit.paper))
+                });
+                &PRINT
+            }
             Panel::Lens => &LENS,
             Panel::Film => {
                 chips.push(Chip {
@@ -572,6 +669,13 @@ impl Ui {
                     chevron: true,
                     ..Chip::new("Format", Action::Show(Sheet::Format)).value(FORMATS[edit.format].0)
                 });
+                if mono {
+                    chips.push(Chip {
+                        chevron: true,
+                        ..Chip::new("Filter", Action::Show(Sheet::Filter))
+                            .value(FILTERS[edit.filter].name)
+                    });
+                }
                 &FILM
             }
             Panel::Adjust => {
@@ -579,7 +683,16 @@ impl Ui {
                 &ADJUST
             }
         };
-        chips.extend(tools.iter().map(|&entry| {
+        let coloured = [
+            Tool::GrainColour,
+            Tool::RedCloudSize,
+            Tool::GreenCloudSize,
+            Tool::BlueCloudSize,
+        ];
+        let tools = tools
+            .iter()
+            .filter(|tool| !(mono && coloured.contains(tool)));
+        chips.extend(tools.map(|&entry| {
             let chip = Chip {
                 selected: entry == tool,
                 ..Chip::new(chip_title(entry), Action::Tool(entry))
@@ -598,15 +711,14 @@ impl Ui {
             self.state.panel as usize,
             &chips,
         );
-        let height = self.dp(64.0);
-        let tabs = Rect::new(dock.x, dock.bottom() - height, dock.width, height);
-        self.lay_out_tabs(canvas, tabs);
     }
 
     fn lay_out_tabs(&self, canvas: &mut Canvas<Target>, bar: Rect) {
-        const TABS: [(&str, Icon); 3] = [
+        const TABS: [(&str, Icon); Panel::ALL.len()] = [
+            ("Looks", Icon::Looks),
             ("Lens", Icon::Lens),
             ("Film", Icon::Film),
+            ("Print", Icon::Print),
             ("Adjust", Icon::Adjust),
         ];
         self.glass(canvas, bar, bar.height, TINT);
@@ -918,6 +1030,10 @@ fn chip_title(tool: Tool) -> &'static str {
         Tool::RedCloudSize => "Red size",
         Tool::GreenCloudSize => "Green size",
         Tool::BlueCloudSize => "Blue size",
+        Tool::PaperContrast => "Contrast",
+        Tool::PaperBrightness => "Brightness",
+        Tool::PaperBlack => "Blacks",
+        Tool::PaperTone => "Tone",
         tool => tool.spec().title,
     }
 }

@@ -183,6 +183,7 @@ impl Pipeline {
             wgpu::BufferUsages::STORAGE,
             bytemuck::cast_slice(&densities),
         );
+        let (prints, print_saturation, curves) = self.print(film);
         let mut settings = Live {
             curve: emulsion::scan_curve(),
             grain_colour: film.grain_colour as f32,
@@ -197,7 +198,9 @@ impl Pipeline {
             draft: 0,
             fog: 0.0,
             row_scale: 0.0,
-            unused: [0; 5],
+            prints,
+            print_saturation,
+            unused: [0; 3],
         };
         let (exposed_before, formed, mean) = if let Some(cache) = cache {
             // Development scales the dye in each cloud by 2^(development / 3).
@@ -251,6 +254,7 @@ impl Pipeline {
                 entry(4, uniform.as_entire_binding()),
                 entry(5, densities.as_entire_binding()),
                 entry(6, Resource::TextureView(&image.output_view)),
+                entry(7, curves.as_entire_binding()),
             ],
         );
         Ok(())

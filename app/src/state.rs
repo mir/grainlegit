@@ -8,19 +8,29 @@ const HISTORY: usize = 60;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Panel {
+    Looks,
     Lens,
     Film,
+    Print,
     Adjust,
 }
 
 impl Panel {
-    pub const ALL: [Self; 3] = [Self::Lens, Self::Film, Self::Adjust];
+    pub const ALL: [Self; 5] = [
+        Self::Looks,
+        Self::Lens,
+        Self::Film,
+        Self::Print,
+        Self::Adjust,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Sheet {
     Stock,
     Format,
+    Filter,
+    Paper,
     Ratio,
     Save,
 }
@@ -74,6 +84,9 @@ impl State {
             Panel::Lens => Tool::LensAperture,
             Panel::Film if self.edit.stock > 0 => Tool::StockStrength,
             Panel::Film => Tool::CameraExposure,
+            Panel::Print if self.edit.paper > 0 => Tool::PaperStrength,
+            Panel::Print => Tool::PaperContrast,
+            Panel::Looks => Tool::LookStrength,
             Panel::Adjust => Tool::Exposure,
         };
     }
@@ -106,6 +119,14 @@ impl State {
         self.sheet = None;
     }
 
+    pub fn select_paper(&mut self, paper: usize) {
+        let mut edit = self.edit.clone();
+        edit.paper = paper;
+        self.commit(edit);
+        self.select_panel(Panel::Print);
+        self.sheet = None;
+    }
+
     pub fn crop(&mut self) {
         self.mode = Some(Mode::Crop {
             geometry: self.edit.geometry,
@@ -135,6 +156,12 @@ impl State {
 
     pub fn begin(&mut self) {
         self.before = Some(self.edit.clone());
+    }
+
+    pub fn set_look_strength(&mut self, strength: f32) {
+        // From where the drag began, so that passing through zero does not lose any changes.
+        let start = self.before.as_ref().unwrap_or(&self.edit);
+        self.edit = start.with_look_strength(strength);
     }
 
     /// Everything since [Self::begin] becomes one undo step.

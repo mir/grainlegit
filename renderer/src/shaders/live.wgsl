@@ -28,7 +28,12 @@ struct Live {
     fog: f32,
     // Rows of the grain tables per square root of density.
     row_scale: f32,
-    unused: u32,
+    // Whether the scan is printed, and how much of its colour that keeps.
+    prints: u32,
+    print_saturation: f32,
+    unused_a: u32,
+    unused_b: u32,
+    unused_c: u32,
 }
 
 @group(0) @binding(0) var exposed: texture_2d<f32>;
@@ -39,6 +44,18 @@ struct Live {
 // Density by tone: the new settings, then the settings of the cached plate.
 @group(0) @binding(5) var<storage, read> densities: array<vec4<f32>, 512>;
 @group(0) @binding(6) var rgb: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(7) var<storage, read> print_curves: array<vec4<f32>, 256>;
+
+// Matches print_tone in optics.wgsl.
+fn print_tone(scan: vec3<f32>) -> vec3<f32> {
+    if info.prints == 0u { return scan; }
+    let luma = dot(scan, vec3(0.2126, 0.7152, 0.0722));
+    let node = 255.0 * clamp(mix(vec3(luma), scan, info.print_saturation), vec3(0.0), vec3(1.0));
+    let low = vec3<u32>(min(node, vec3(254.0)));
+    let from_low = node - vec3<f32>(low);
+    return mix(vec3(print_curves[low.r].r, print_curves[low.g].g, print_curves[low.b].b),
+        vec3(print_curves[low.r + 1u].r, print_curves[low.g + 1u].g, print_curves[low.b + 1u].b), from_low);
+}
 
 const LOG_TWO_OF_TEN = 3.3219280949;
 
@@ -95,7 +112,7 @@ fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f3
     let linear = info.knee * 0.5 * (curve - 1.0 / curve);
     let srgb = select(fma(vec3(1.055), pow(linear, vec3(1.0 / 2.4)), vec3(-0.055)),
         linear * 12.92, linear <= vec3(0.0031308));
-    textureStore(rgb, point, vec4(srgb, 1.0));
+    textureStore(rgb, point, vec4(print_tone(srgb), 1.0));
 }
 
 // The current film model exposes the photo to density beforehand, and lists its grain by density:

@@ -13,6 +13,7 @@ pub mod gallery;
 pub mod geometry;
 pub mod haptics;
 mod icons;
+pub mod looks;
 mod motion;
 mod painter;
 pub mod photo;
