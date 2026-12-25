@@ -460,6 +460,135 @@ fn crop_is_a_draft_until_applied() {
     assert_eq!(editor.engine_size(), whole);
 }
 
+/// The outline of the crop on the screen.
+fn crop_outline(ui: &mut Ui) -> Rect {
+    let scene = ui.scene();
+    let ring = |paint: &Paint| matches!(paint, Paint::Ring(_));
+    let item = scene.items.iter().find(|item| ring(&item.paint));
+    item.expect("a crop").rect
+}
+
+/// The pixel of the photo at a point of the screen, while cropping.
+fn cropped_pixel(ui: &mut Ui, at: [f32; 2]) -> [f32; 2] {
+    let view = ui.scene().view;
+    let [x, y] =
+        [0, 1].map(|i| view.center[i] + (at[i] - view.viewport[i] as f32 / 2.0) / view.scale);
+    let m = view.warp.expect("a crop");
+    let w = m[6] * x + m[7] * y + m[8];
+    [
+        (m[0] * x + m[1] * y + m[2]) / w,
+        (m[3] * x + m[4] * y + m[5]) / w,
+    ]
+}
+
+fn crop_draft(ui: &Ui) -> Geometry {
+    match ui.state.mode {
+        Some(Mode::Crop { geometry, .. }) => geometry,
+        _ => panic!("crop closed"),
+    }
+}
+
+fn near(a: [f32; 2], b: [f32; 2], most: f32) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) <= most
+}
+
+#[test]
+fn two_fingers_zoom_and_rotate_the_photo_under_the_crop() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Crop");
+    editor.settle();
+    let window = crop_outline(&mut editor.ui);
+    let middle = window.center();
+    let fingers = |spread: f32, degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [-1.0, 1.0].map(|side| {
+            [
+                middle[0] + side * spread * cos,
+                middle[1] + side * spread * sin,
+            ]
+        })
+    };
+    let [a, b] = fingers(120.0, 0.0);
+    let held = cropped_pixel(&mut editor.ui, middle);
+    editor.touch(Touch::Down, 1, a);
+    editor.touch(Touch::Down, 2, b);
+    // A small turn while zooming is an accident.
+    for step in 1..=20 {
+        let [a, b] = fingers(120.0 + 6.0 * step as f32, step as f32 * 0.15);
+        editor.touch(Touch::Move, 1, a);
+        editor.touch(Touch::Move, 2, b);
+    }
+    let zoomed = crop_draft(&editor.ui);
+    assert_eq!(zoomed.straighten, 0.0);
+    assert!((zoomed.size[0] - 0.5).abs() < 0.01, "{zoomed:?}");
+    // A larger one is not.
+    for step in 1..=20 {
+        let [a, b] = fingers(240.0, 3.0 + step as f32);
+        editor.touch(Touch::Move, 1, a);
+        editor.touch(Touch::Move, 2, b);
+        let now = crop_outline(&mut editor.ui);
+        assert!(near([now.x, now.y], [window.x, window.y], 3.0), "{now:?}");
+        assert!(near(now.center(), middle, 3.0), "{now:?}");
+        let under = cropped_pixel(&mut editor.ui, middle);
+        assert!(near(under, held, 3.0), "{under:?} {held:?}");
+    }
+    assert!((crop_draft(&editor.ui).straighten - 19.0).abs() < 0.6);
+    // The finger that stays goes on from where it is.
+    let before = crop_draft(&editor.ui);
+    let [a, b] = fingers(240.0, 23.0);
+    editor.touch(Touch::Up, 2, b);
+    editor.touch(Touch::Move, 1, a);
+    let after = crop_draft(&editor.ui);
+    assert!(
+        near(before.center, after.center, 0.002),
+        "{before:?} {after:?}"
+    );
+    editor.touch(Touch::Up, 1, a);
+    editor.settle();
+    editor.screenshot("crop-pinched.ppm");
+    let draft = crop_draft(&editor.ui);
+    editor.press("Apply");
+    let scene = editor.settle();
+    editor.screenshot("crop-pinched-applied.ppm");
+    assert_eq!(scene.geometry, draft);
+}
+
+#[test]
+fn one_finger_moves_the_photo_under_the_crop() {
+    let mut editor = Editor::new(chart(SIZE));
+    editor.press("Crop");
+    editor.settle();
+    let window = crop_outline(&mut editor.ui);
+    // A corner makes the crop smaller, and then the view closes in on it.
+    let corner = [window.x, window.y];
+    let to = [corner[0] + 300.0, corner[1] + 600.0];
+    editor.touch(Touch::Down, 1, corner);
+    editor.touch(Touch::Move, 1, to);
+    let held = crop_outline(&mut editor.ui);
+    assert!(near([held.x, held.y], to, 3.0), "{held:?} {to:?}");
+    editor.touch(Touch::Up, 1, to);
+    editor.settle();
+    let closer = crop_outline(&mut editor.ui);
+    assert!(closer.width > 1.1 * held.width, "{held:?} {closer:?}");
+    let from = closer.center();
+    let to = [from[0] + 90.0, from[1] + 120.0];
+    let under = cropped_pixel(&mut editor.ui, from);
+    editor.drag(from, to);
+    let moved = cropped_pixel(&mut editor.ui, to);
+    assert!(near(under, moved, 3.0), "{under:?} {moved:?}");
+    let size = crop_draft(&editor.ui).size;
+    // It stops at the edge, and turns back from there at once.
+    editor.touch(Touch::Down, 1, from);
+    for step in 1..=40 {
+        editor.touch(Touch::Move, 1, [from[0] + 50.0 * step as f32, from[1]]);
+    }
+    let edge = crop_draft(&editor.ui);
+    editor.touch(Touch::Move, 1, [from[0] + 1950.0, from[1]]);
+    assert!(crop_draft(&editor.ui).center[0] > edge.center[0]);
+    assert!(near(size, edge.size, 0.002), "{size:?} {edge:?}");
+    editor.touch(Touch::Up, 1, [from[0] + 1950.0, from[1]]);
+}
+
 impl Editor {
     /// Size of the edited frame.
     fn engine_size(&mut self) -> [u32; 2] {

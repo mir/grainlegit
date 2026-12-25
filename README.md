@@ -137,6 +137,7 @@ Tap an object and SAM 3.1 selects it on the phone's NPU, or paint over it with t
 ## Everything else you need
 
 - **Adjust:** crop, straighten, perspective, exposure, highlights, shadows, contrast, curves, white balance picker, colour and sharpening.
+- **Crop with your fingers:** pinch to zoom, twist to straighten and drag to move the photo under the crop, or pull a corner to change its shape.
 - **Liquid glass interface:** controls float over the photo as refracting glass, so more of the photo stays visible while you edit.
 - **Hold to compare** with the original, pinch to zoom to 100%, and undo or redo any step.
 - **Auto grain** ✦ picks a grain size that is just visible at your photo's size.

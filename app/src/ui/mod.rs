@@ -13,7 +13,7 @@ use crate::haptics::{Haptic, Stops};
 use crate::motion::{Scroll, Spring};
 use crate::scene::Rect;
 use crate::state::{Brush, Panel, Sheet, State};
-use touch::CropDrag;
+use touch::{CropDrag, Hold};
 
 /// How far a finger moves before a touch is no longer a tap, in dp.
 const SLOP: f32 = 8.0;
@@ -206,7 +206,10 @@ enum Gesture {
     Photo {
         tap: bool,
     },
+    /// A corner of the crop.
     Crop(CropDrag),
+    /// One or two fingers move the photo under the crop.
+    Reframe(Hold),
     /// A finger brushes over the selection.
     Paint,
     /// A finger moves the photo aside, at this speed.
@@ -242,6 +245,9 @@ pub struct Ui {
     pub state: State,
     /// Frame pixel in the middle of the photo area, and the scale. None fits the whole photo.
     zoom: Option<([f32; 2], f32)>,
+    /// The camera while a corner of the crop moves, and how much it still counts afterwards.
+    crop_held: ([f32; 2], f32),
+    crop_hold: Spring,
     comparing: bool,
     message: Option<String>,
     requests: Vec<Request>,
@@ -306,6 +312,8 @@ impl Ui {
             tab: Spring::new(state.panel as usize as f32, 0.8, 500.0),
             state,
             zoom: None,
+            crop_held: ([0.0; 2], 1.0),
+            crop_hold: Spring::new(0.0, 1.0, 300.0),
             comparing: false,
             message: None,
             requests: Vec::new(),

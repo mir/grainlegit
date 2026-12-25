@@ -80,7 +80,10 @@ impl Ui {
                 self.requests.push(Request::Download);
             }
             Action::CancelDownload => self.requests.push(Request::CancelDownload),
-            Action::Crop => state.crop(),
+            Action::Crop => {
+                state.crop();
+                self.crop_hold.jump(0.0);
+            }
             Action::AutoGrain => {
                 let frame = self.frame();
                 let state = &mut self.state;

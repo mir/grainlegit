@@ -5,7 +5,7 @@ use super::{
 };
 use crate::edit::Tool;
 use crate::gallery::Tab;
-use crate::geometry::Geometry;
+use crate::geometry::{Geometry, Reframe};
 use crate::haptics::{Haptic, cross_lines};
 use crate::motion::Scroll;
 use crate::scene::Rect;
@@ -16,8 +16,24 @@ pub(super) struct CropDrag {
     geometry: Geometry,
     window: Rect,
     photo: Rect,
-    /// Which corner moves, or None to move the whole window.
-    corner: Option<[f32; 2]>,
+    /// Which corner moves.
+    corner: [f32; 2],
+}
+
+/// The crop and the fingers when they took hold of the photo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Hold {
+    geometry: Geometry,
+    /// Of the camera.
+    scale: f32,
+    /// Middle of the fingers.
+    middle: [f32; 2],
+    /// From the first finger to the second.
+    apart: Option<[f32; 2]>,
+    /// How far the fingers turned before the photo followed, so that zooming alone keeps it level.
+    slack: Option<f32>,
+    /// Whether the photo already moves.
+    moving: bool,
 }
 
 impl CropDrag {
@@ -28,12 +44,7 @@ impl CropDrag {
         let center = self.window.center();
         let relative =
             |center: [f32; 2]| [0, 1].map(|i| ((center[i] - origin[i]) / photo[i]).clamp(0.0, 1.0));
-        let Some(corner) = self.corner else {
-            return Geometry {
-                center: relative([0, 1].map(|i| center[i] + delta[i])),
-                ..self.geometry
-            };
-        };
+        let corner = self.corner;
         let grow = [0, 1].map(|i| delta[i] * corner[i]);
         let size = if self.geometry.ratio == 0 {
             [0, 1].map(|i| (window[i] + grow[i]).clamp(photo[i] * 0.05, photo[i]))
@@ -55,11 +66,17 @@ impl Ui {
     fn set_ruler(&mut self, tool: Tool, value: f32) {
         if let (Tool::BrushSize, Some(erase)) = (tool, &mut self.state.erase) {
             erase.radius = value;
-        } else if let Some(Mode::Crop { geometry, .. }) = &mut self.state.mode {
+        } else if let (photo, Some(Mode::Crop { geometry, .. })) =
+            (self.photo(), &mut self.state.mode)
+        {
             match tool {
                 Tool::Horizontal => geometry.horizontal = value,
                 Tool::Vertical => geometry.vertical = value,
-                _ => geometry.straighten = value,
+                _ => {
+                    if let Some(photo) = photo {
+                        *geometry = geometry.straightened(photo, value);
+                    }
+                }
             }
         } else {
             self.state.edit.set(tool, value);
@@ -118,6 +135,7 @@ impl Ui {
         self.gallery.end_sweep();
         self.gallery.end_jump();
         self.sheet.target = 0.0;
+        self.crop_hold.target = 0.0;
         if self.landing.is_none() {
             self.slide.target = 0.0;
         }
@@ -246,16 +264,113 @@ impl Ui {
         let corner =
             near(window.x, window.right(), at[0]) && near(window.y, window.bottom(), at[1]);
         let center = window.center();
-        let corner = corner.then(|| [0, 1].map(|i| if at[i] < center[i] { -1.0 } else { 1.0 }));
-        if corner.is_none() && !window.contains(at) {
-            return Gesture::None;
+        if !corner {
+            return self.hold_photo();
         }
+        let corner = [0, 1].map(|i| if at[i] < center[i] { -1.0 } else { 1.0 });
+        // The view stays while the corner moves.
+        self.crop_held = self.camera();
+        self.crop_hold.jump(1.0);
         Gesture::Crop(CropDrag {
             geometry,
             window,
             photo,
             corner,
         })
+    }
+
+    /// Starts to move the photo under the crop, with the fingers where they are.
+    fn hold_photo(&mut self) -> Gesture {
+        let (Some(Mode::Crop { geometry, .. }), Some((_, scale))) =
+            (self.state.mode, self.crop_camera())
+        else {
+            return Gesture::None;
+        };
+        self.crop_hold.target = 0.0;
+        self.stops.reset();
+        let (middle, apart) = self.pair();
+        Gesture::Reframe(Hold {
+            geometry,
+            scale,
+            middle,
+            apart,
+            slack: None,
+            moving: false,
+        })
+    }
+
+    /// Middle of the first two fingers, and the way from one to the other.
+    fn pair(&self) -> ([f32; 2], Option<[f32; 2]>) {
+        match self.fingers[..] {
+            [a, b, ..] => (
+                [0, 1].map(|i| (a.at[i] + b.at[i]) / 2.0),
+                Some([0, 1].map(|i| b.at[i] - a.at[i])),
+            ),
+            [a] => (a.at, None),
+            [] => ([0.0; 2], None),
+        }
+    }
+
+    /// Moves, zooms and rotates the photo with the fingers, under the crop.
+    fn reframe(&mut self, mut hold: Hold) {
+        /// Degrees that fingers turn by accident while they zoom.
+        const TWIST: f32 = 4.0;
+        let Some(photo) = self.photo() else {
+            return;
+        };
+        let (middle, apart) = self.pair();
+        let from = hold.geometry.straighten;
+        let (mut zoom, mut straighten) = (1.0, from);
+        if let (Some(before), Some(after)) = (hold.apart, apart) {
+            // Fingers that nearly touch have no direction.
+            let least = self.dp(24.0);
+            let [near, far] = [before, after].map(|[x, y]| x.hypot(y).max(least));
+            zoom = f64::from(far / near);
+            let angle = |[x, y]: [f32; 2]| y.atan2(x).to_degrees();
+            let turn = (angle(after) - angle(before) + 540.0).rem_euclid(360.0) - 180.0;
+            if hold.slack.is_none() && turn.abs() > TWIST {
+                hold.slack = Some(TWIST.copysign(turn));
+            }
+            if let Some(slack) = hold.slack {
+                let limits = Tool::Straighten.spec();
+                straighten = (from + turn - slack).clamp(limits.min, limits.max);
+                // Level is easy to find, like on the slider.
+                if straighten.abs() < 0.5 {
+                    straighten = 0.0;
+                }
+                let stops = Tool::Straighten.stops(limits.max) as f32;
+                let step = |value: f32| {
+                    ((value - limits.min) / (limits.max - limits.min) * stops).round() as i32
+                };
+                let click = self.stops.step(
+                    step(straighten),
+                    stops as i32,
+                    Some(step(0.0)),
+                    false,
+                    self.now,
+                );
+                self.haptics.extend(click);
+            }
+        }
+        let window = self.area().center();
+        let place = |at: [f32; 2]| [0, 1].map(|i| f64::from((at[i] - window[i]) / hold.scale));
+        let next = hold.geometry.reframed(
+            photo,
+            &Reframe {
+                straighten,
+                zoom,
+                from: place(hold.middle),
+                to: place(middle),
+            },
+        );
+        self.change_crop(|geometry| *geometry = next);
+        hold.moving = true;
+        if apart.is_none() {
+            // At an edge, turning back moves the photo at once.
+            hold.geometry = next;
+            hold.middle = middle;
+        }
+        self.gesture = Gesture::Reframe(hold);
     }
 
     /// Middle of the fingers, and their mean distance from it.
@@ -361,6 +476,9 @@ impl Ui {
             Gesture::Crop(drag) if far || self.crop_changed(&drag) => {
                 self.change_crop(|geometry| *geometry = drag.moved(total));
             }
+            Gesture::Reframe(hold) if far || hold.moving || self.fingers.len() > 1 => {
+                self.reframe(hold);
+            }
             _ => {}
         }
     }
@@ -437,6 +555,7 @@ impl Ui {
                     erase.selection.end();
                 }
             }
+            Gesture::Crop(_) => self.crop_hold.target = 0.0,
             Gesture::Compare => self.comparing = false,
             Gesture::Sweep => self.gallery.end_sweep(),
             Gesture::Bar => self.gallery.end_jump(),
@@ -499,6 +618,8 @@ impl Ui {
                 });
                 if self.fingers.len() == 1 {
                     self.down(at);
+                } else if matches!(self.gesture, Gesture::Crop(_) | Gesture::Reframe(_)) {
+                    self.gesture = self.hold_photo();
                 } else if let Gesture::Photo { tap } = &mut self.gesture {
                     *tap = false;
                 } else if let (Gesture::Paint, Some(erase)) = (self.gesture, &mut self.state.erase)
@@ -524,7 +645,8 @@ impl Ui {
                 let finger = Finger { at, time, ..before };
                 self.fingers[index] = finger;
                 // Only the photo follows more than one finger.
-                if index == 0 || matches!(self.gesture, Gesture::Photo { .. }) {
+                if index == 0 || matches!(self.gesture, Gesture::Photo { .. } | Gesture::Reframe(_))
+                {
                     self.moved(before, finger, pinch);
                 }
             }
@@ -533,7 +655,10 @@ impl Ui {
                     return;
                 };
                 let finger = self.fingers.remove(index);
-                let photo = matches!(self.gesture, Gesture::Photo { .. });
+                let photo = matches!(self.gesture, Gesture::Photo { .. } | Gesture::Reframe(_));
+                if matches!(self.gesture, Gesture::Reframe(_)) && !self.fingers.is_empty() {
+                    self.gesture = self.hold_photo();
+                }
                 if index == 0 && !photo || self.fingers.is_empty() {
                     self.lifted(Finger { at, ..finger });
                 }
@@ -572,6 +697,7 @@ impl Ui {
         self.tab.step(seconds, 0.001);
         self.sheet.step(seconds, pixel);
         self.slide.step(seconds, 1.0);
+        self.crop_hold.step(seconds, 0.001);
         if self.landing.is_some() && !self.slide.moving() {
             self.land();
         }
@@ -600,9 +726,15 @@ impl Ui {
     /// Whether [Self::tick] has something left to do.
     pub fn animating(&self) -> bool {
         self.rows.iter().chain([&self.list]).any(Scroll::moving)
-            || [&self.thumb, &self.tab, &self.sheet, &self.slide]
-                .iter()
-                .any(|spring| spring.moving())
+            || [
+                &self.thumb,
+                &self.tab,
+                &self.sheet,
+                &self.slide,
+                &self.crop_hold,
+            ]
+            .iter()
+            .any(|spring| spring.moving())
             || self.tapped.is_some()
             || self.working.is_some()
             || self.browsing() && self.gallery.animating()
