@@ -4,23 +4,24 @@
 
 # Grainlegit
 
-**A film darkroom for Android, simulated down to the dye clouds.**
+**A film darkroom for Android, simulated from the dye clouds of the negative to the sheen of the paper.**
 
 [![Latest release](https://img.shields.io/github/v/release/mir/grainlegit?label=release&color=5a6b2f)](https://github.com/mir/grainlegit/releases/latest)
 ![Android 16+](https://img.shields.io/badge/Android-16%2B-5a6b2f)
 ![Rust and WGSL](https://img.shields.io/badge/Rust_+_WGSL-100%25_native-5a6b2f)
 [![MIT license](https://img.shields.io/badge/license-MIT-5a6b2f)](LICENSE)
 
-[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [How grain works](#where-grain-comes-from) · [The lens](#a-lens-with-flaws) · [Build it](#for-developers)
+[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [How grain works](#where-grain-comes-from) · [The lens](#a-lens-with-flaws) · [The print](#a-print-on-real-paper) · [Build it](#for-developers)
 
 </div>
 
 ![One picture of a village market cut into six strips, each with a different look: Natural, Golden, Vivid, Cinema, Classic and Blueprint](docs/readme/hero.webp)
 
-Most film apps tint your photo and lay a noise texture over it. Grainlegit puts it through the steps of a real film photo: a lens, a negative, a scan and a sheet of paper. The grain isn't added to the picture. **The picture is made of it.**
+Most film apps tint your photo and lay a noise texture over it. Grainlegit puts it through the steps of a real film photo: a lens, a negative, an enlarger and a sheet of paper. The grain isn't added to the picture. **The picture is made of it.**
 
 - **Grain that behaves like grain.** It gets coarser on a smaller negative, changes with exposure, and differs in each colour layer.
 - **Eleven films.** Eight colour and three black-and-white, fitted to scans and datasheets where they exist.
+- **Paper that behaves like paper.** The negative is printed by the light of an enlarger. The sheet has its own dyes, grain, texture and gloss.
 - **Live.** Everything runs on the phone's GPU and follows your finger.
 - **Private.** The app has no internet permission, so it can't upload your photos.
 - **Small.** The download is about 8 MB, with no account and no ads.
@@ -29,7 +30,7 @@ Most film apps tint your photo and lay a noise texture over it. Grainlegit puts 
   <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected">
   <img src="docs/readme/screen-stocks.webp" width="24%" alt="The film stock picker with large previews of Kodak Gold 200 and Ektar 100">
   <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
-  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab on Warm paper with contrast, brightness and blacks">
+  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab on Warm paper with tone, texture, surface, grain and print size">
   <br>
   <sub>Looks, film stocks, lens and print. The controls are panes of glass that bend and blur the photo behind them.</sub>
 </p>
@@ -37,10 +38,12 @@ Most film apps tint your photo and lay a noise texture over it. Grainlegit puts 
 ## The path of a photo
 
 <p align="center">
-  <b>Photo</b> → Adjust → Lens → Negative → Grain → Scan → Paper → <b>JPEG</b>
+  <b>Photo</b> → Adjust → Lens → Negative → Grain → Enlarger → Paper → <b>JPEG</b>
 </p>
 
-The order matters, and it is the order of a real camera and darkroom. The lens blurs the light *before* it reaches the film, so grain stays crisp in a soft corner. The paper comes *after* the grain, so a faded print has faded grain too.
+The order matters, and it is the order of a real camera and darkroom. The lens blurs the light *before* it reaches the film, so grain stays crisp in a soft corner. The paper comes *after* the grain, so the grain is printed with the picture and fades with it.
+
+You can also skip the darkroom. Without a paper, the negative is scanned, for a clean picture from pure black to pure white.
 
 The preview and the full-size export use the same renderer and the same clouds. What you see is what you save.
 
@@ -52,7 +55,7 @@ A look is a film, a lens and a print in one tap. It leaves your crop and adjustm
 
 One slider sets its strength, from 0 to 150%. It doesn't fade between two pictures. It moves the settings behind the look, each in proportion to how much the look changes it. Settings that you changed yourself stay where you put them.
 
-New photos open with **Natural**, which is Portra 400 on soft paper. **Clean** is a plain scan with no print.
+New photos open with **Natural**, which is Portra 400 on soft paper. **Clean** is a plain scan of a neutral film, with no print.
 
 ## Film
 
@@ -145,7 +148,7 @@ That one idea explains most of what photographers know about grain:
 1. **Expose.** The film's tone curves turn the light of each pixel into a dye density for each layer. If your photo has an HDR gain map, a lower exposure brings back the highlights it holds.
 2. **Develop.** A layer that forms a lot of dye holds back its neighbours, as in real film. Colours get purer and edges a little crisper.
 3. **Scatter.** The app works out how many clouds that density needs and draws a random count at every point. The mix shifts from large clouds to small ones as exposure rises. A mid-grey pixel of a 24-megapixel photo on 35 mm Portra 400 holds dozens of overlapping clouds in each layer.
-4. **Scan.** It adds up the clouds, works out how much light gets through, and inverts the negative.
+4. **Shine light through it.** It adds up the clouds and works out how much light gets through. A scan inverts that. A [print](#a-print-on-real-paper) lets it expose the paper.
 
 Clouds are measured in thousandths of a millimetre on the film, not in pixels. That is why **Format** changes the grain as it would in a camera.
 
@@ -170,14 +173,37 @@ A perfect lens sends all the light from one point of the scene to one point on t
 
 At f/5.6 the default lens is completely clean.
 
-## Print
+## A print on real paper
 
-A scan runs from pure black to pure white. Paper can't. Its black still reflects some light, its white is softer, and both have a tint. That small loss is much of what makes a print feel like an object.
+![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Soft has a faint relief. Matte has a fine, even texture and a grey black. Platinum is soft, warm and has a coarse relief](docs/readme/papers.webp)
 
-- **In colour:** Soft, Warm, Gloss, Matte, Cinema and Silver.
-- **In one tone:** Fibre, Warm fibre, Platinum and Cyanotype.
+<p align="center"><sub>A piece of a 25 cm print about 13 mm wide. The blacks are different because the surfaces are.</sub></p>
 
-Paper strength goes up to 150%. **Contrast**, **Brightness**, **Blacks** (deep to faded) and **Tone** (cool to warm) tune the rest.
+A screen makes black by switching off. Paper can't. Its deepest black still mirrors some of the light in the room, its white is only as bright as the sheet, and light wanders around inside it. Those small losses are much of what makes a print feel like an object, so the app follows the light through all of them:
+
+1. **The enlarger** shines a halogen lamp through the negative, grain and all. Each layer of the paper sees the colours that it is sensitive to.
+2. **The paper develops.** Every layer turns its light into dye, or silver, along the curve of a real paper: gentle in the highlights, steep in the middle, and level in the blacks. It has a grain of its own, far finer than the film's.
+3. **Light falls on the print.** It passes the dyes, scatters in the white base, and passes them again on its way out. Some of it bounces inside the gelatin and makes another round. That makes colours deeper than on film, and fine detail a little softer.
+4. **The surface mirrors the lamp.** A polished sheet sends the reflection away from you, so its black is deep. A rough one sends some of it everywhere, so its black is grey. The relief of the paper shows as faint glints, most of all in the shadows.
+
+| Papers | |
+| --- | --- |
+| **Soft**, **Warm**, **Gloss**, **Matte**, **Cinema** | Colour papers with different tints, contrast and surfaces |
+| **Silver** | A colour paper that keeps its silver: harder and paler |
+| **Fibre**, **Warm fibre** | Black-and-white silver paper with a slight sheen |
+| **Platinum**, **Cyanotype** | The image lies in the fibres of a rag paper: matte, soft and textured |
+
+| Control | What it does |
+| --- | --- |
+| **Paper** | The sheet. Its strength goes from the bare scan to 150%. |
+| **Contrast** | The grade of the paper. Middle grey stays where it is. |
+| **Brightness** | How long the enlarger's lamp is on. Less light makes a brighter print. |
+| **Blacks** | From deep to faded. |
+| **Tone** | From cool to warm, like the colour filters of an enlarger. |
+| **Texture** | How strong the relief of the sheet is. |
+| **Surface** | From matte to polished. |
+| **Grain** | The paper's own grain. At normal print sizes you will hardly see it, as in real life. |
+| **Print size** | From 10 cm to 1 m. On a small print, the paper's texture and blur are larger next to the picture. On a large one, the picture is sharper. |
 
 ## The rest of the editor
 
@@ -189,20 +215,21 @@ Paper strength goes up to 150%. **Contrast**, **Brightness**, **Blacks** (deep t
 - **Save a copy** at full size to `Pictures/Grainlegit`, or **Replace original**, which keeps the date, place and camera details. Android asks first, and replacing can't be undone. Files saved with grain also store their film settings in the metadata.
 
 <details>
-<summary><b>Edits from version 0.19 or earlier</b></summary>
+<summary><b>Edits from older versions</b></summary>
 <br>
 
-They keep the look they were saved with. Tap **Update look** in the Film or Lens tab to switch one to the current film and lens. Undo takes you back.
+They keep the look they were saved with. Tap **Update look** in the Print tab to print one on the simulated papers. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
 
 </details>
 
 ## How fast it is
 
-Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23 and 0.24:
+Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24 and 0.26:
 
 | What | Result |
 | --- | --- |
 | Most sliders | 120 frames per second |
+| The simulated print, on Soft paper | 0.8 ms of GPU time per frame |
 | Strength of a look, which forms new grain at each step | about 97 frames per second |
 | Exact grain after you tap a look | 21–32 ms |
 | Final grain after you let go of a slider | about 0.14 s |
@@ -217,7 +244,9 @@ Grainlegit takes the physics seriously, but it is a model. Here is where it stop
 - **It starts at the dye clouds.** It doesn't simulate the crystals or the chemistry that lead to them.
 - **Grain strength has the best evidence.** Cloud sizes, and most tones and colours, are estimates. How grain changes with exposure follows Kodak's curves for Vision3 500T, and the other films borrow their shape.
 - **Deep shadows have less grain than Kodak measured.** The full amount would look like noise in a scan this open.
-- **Papers and filters were tuned by eye.** They are not measurements of real ones.
+- **The papers share one set of measurements.** Their curve, dyes and colour sensitivity were read off Kodak's charts for Portra Endura. The contrast, tint, surface and scatter of each paper were tuned by eye, and so were the filters.
+- **Platinum and cyanotype are colours and surfaces, not chemistry.** The app doesn't simulate how they are made.
+- **Yellow-greens turn golden in the highlights.** Red and green both reach the flat end of the paper's curve there. Clean avoids it.
 
 ## Install
 
@@ -232,7 +261,7 @@ The app is all Rust, with no Java, Kotlin, Gradle or UI framework. The interface
 
 | Path | What is there |
 | --- | --- |
-| [`renderer/`](renderer) | Film, lens, grain and paper. Knows nothing of the app. |
+| [`renderer/`](renderer) | Film, lens, grain, enlarger and paper. Knows nothing of the app. |
 | [`app/`](app) | Interface, gallery, export and Android packaging. |
 | [`profiles/`](profiles) | The films' parameters and how they were calibrated. |
 | [`scripts/`](scripts) | Build, release, and tools that fit and measure the films. |

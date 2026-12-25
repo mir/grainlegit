@@ -4,6 +4,7 @@
 //! which has a module of its own and knows only `gpu`, not the others.
 
 mod compiled;
+mod darkroom;
 mod develop;
 mod edit;
 mod emulsion;
@@ -17,6 +18,7 @@ mod paper;
 mod pipeline;
 mod plate;
 mod present;
+mod printer;
 mod settings;
 mod source;
 mod timer;

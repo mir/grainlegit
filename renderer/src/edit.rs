@@ -21,7 +21,8 @@ impl Edit {
         } else {
             0
         };
-        Ok(film + lens + u32::from(self.adjust.tones[3] > 0.0))
+        let print = crate::darkroom::padding(edge, &self.film);
+        Ok(film + print + lens + u32::from(self.adjust.tones[3] > 0.0))
     }
 
     /// Whether the lens needs [crate::lens::LensLight] of the whole frame.

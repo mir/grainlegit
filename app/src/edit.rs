@@ -103,6 +103,10 @@ tools! {
     PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false;
     PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false;
     PaperTone "Print tone" -1.0 1.0 0.0 40 "" false;
+    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false;
+    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false;
+    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false;
+    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false;
     LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
@@ -147,6 +151,10 @@ impl Tool {
             Tool::PaperTone => "Neutral".into(),
             Tool::PaperBlack if value < -0.005 => format!("Deep {}%", round(-value * 100.0)),
             Tool::PaperBlack if value > 0.005 => format!("Faded {}%", round(value * 100.0)),
+            Tool::PaperGloss if value < -0.005 => format!("Matte {}%", round(-value * 100.0)),
+            Tool::PaperGloss if value > 0.005 => format!("Gloss {}%", round(value * 100.0)),
+            Tool::PaperGloss => "As made".into(),
+            Tool::PaperSize => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
             _ => format!("{}%", round(value * 100.0) + 0.0),
         }
@@ -345,7 +353,7 @@ impl Edit {
             self.stock = stock;
             self.values.remove(&Tool::StockStrength);
             // The film model of 0.19 has no black-and-white films.
-            if self.is_mono() {
+            if self.is_mono() && self.film_model < 2 {
                 self.film_model = FILM_MODEL;
             }
         }
@@ -413,6 +421,10 @@ impl Edit {
             paper_brightness: wide(Tool::PaperBrightness),
             paper_black: wide(Tool::PaperBlack),
             paper_tone: wide(Tool::PaperTone),
+            paper_size: 10.0 * wide(Tool::PaperSize),
+            paper_texture: wide(Tool::PaperTexture),
+            paper_gloss: wide(Tool::PaperGloss),
+            paper_grain: wide(Tool::PaperGrain),
             filter: self.filter as u32,
         };
         let [r, g, b] = self.balance;
@@ -566,6 +578,20 @@ mod tests {
         let mut saved = Edit::default().save();
         saved.as_object_mut().unwrap().remove("filmModel");
         assert_eq!(Edit::restore(&saved).unwrap().film_model, 1);
+    }
+
+    #[test]
+    fn edits_keep_the_paper_they_were_printed_on() {
+        let mut saved = Edit::default().save();
+        saved["filmModel"] = json!(2);
+        let old = Edit::restore(&saved).unwrap();
+        assert!(old.native().film.prints() && !old.native().film.darkroom());
+        assert!(Edit::default().native().film.darkroom());
+        let mono = old.with_stock(9);
+        assert_eq!(
+            mono.film_model, 2,
+            "another film is no reason for another paper"
+        );
     }
 
     #[test]

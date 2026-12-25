@@ -878,6 +878,9 @@ fn live_preview_matches_exact_grain() {
             (2, "portra-400", 0.4),
             (2, "vision3-500t", 0.25),
             (2, "tri-x-400", 0.0),
+            (3, "generic", 1.0),
+            (3, "portra-400", 0.4),
+            (3, "tri-x-400", 0.0),
         ] {
             let mut start = Edit::default();
             start.film.film_model = film_model;
@@ -911,6 +914,15 @@ fn live_preview_matches_exact_grain() {
                 ("grain colour", change(|e| e.film.grain_colour = 0.1)),
                 ("grain strength", change(|e| e.film.grain_strength = 1.5)),
                 ("paper", change(|e| e.film.paper = 5)),
+                (
+                    "small print",
+                    change(|e| {
+                        e.film.paper = 9;
+                        // Pixels as fine as those of a large photo, so that light spreads.
+                        e.film.paper_size = 20.0;
+                        e.film.paper_gloss = -0.5;
+                    }),
+                ),
                 (
                     "print controls",
                     change(|e| {
@@ -971,6 +983,106 @@ fn live_preview_matches_exact_grain() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn prints_match_across_tiles() {
+    let film = metal();
+    let size = [600, 400];
+    let photo = |x: u32, y: u32| {
+        let edge = if (x / 50 + y / 40) % 2 == 0 { 30 } else { 220 };
+        [edge, (x * 255 / 599) as u8, (y * 255 / 399) as u8]
+    };
+    for (paper, length) in [(1, 254.0), (4, 25.0), (9, 25.0)] {
+        let mut edit = current("portra-400");
+        edit.film.paper = paper;
+        edit.film.paper_size = length;
+        edit.film.paper_texture = 2.0;
+        edit.film.paper_grain = 2.0;
+        let mut full = film.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
+        let whole = [0, 0, 600, 400];
+        let expected = film
+            .read_rgb(&mut full, &edit, size, SEED, whole, None)
+            .unwrap();
+        let padding = edit.padding(size).unwrap();
+        let [x, y, width, height] = [200, 120, 230, 160];
+        let [left, top] = [x - padding, y - padding];
+        let outer = [width + 2 * padding, height + 2 * padding];
+        let source = flat(outer, |x, y| photo(left + x, top + y));
+        let mut tile = film
+            .upload(outer, [left, top], outer[0] * 4, &source)
+            .unwrap();
+        let region = [padding, padding, width, height];
+        let actual = film
+            .read_rgb(&mut tile, &edit, size, SEED, region, None)
+            .unwrap();
+        let worst = (0..height)
+            .flat_map(|row| {
+                let start = (((y + row) * size[0] + x) * 3) as usize;
+                let expected = &expected[start..start + width as usize * 3];
+                let actual = &actual[(row * width * 3) as usize..];
+                expected.iter().zip(actual).map(|(a, b)| a.abs_diff(*b))
+            })
+            .max();
+        assert!(worst.unwrap() <= 1, "paper {paper} differs by {worst:?}");
+    }
+}
+
+#[test]
+fn a_print_shows_its_paper() {
+    let film = metal();
+    let size = [256, 256];
+    let render = |tone: u8, change: &dyn Fn(&mut Settings)| {
+        let mut edit = current("generic");
+        edit.film.grain = 0.0001;
+        edit.film.paper = 1;
+        change(&mut edit.film);
+        let mut image = film
+            .upload(size, [0, 0], 1024, &flat(size, |_, _| [tone; 3]))
+            .unwrap();
+        let rgb = film
+            .read_rgb(&mut image, &edit, size, SEED, [0, 0, 256, 256], None)
+            .unwrap();
+        statistics(&rgb)
+    };
+    let smooth = |film: &mut Settings| {
+        film.paper_texture = 0.0;
+        film.paper_grain = 0.0;
+    };
+    let (_, clean) = render(118, &smooth);
+    assert!(clean < 0.6, "{clean}");
+    // Of a small part of the print, as large as in an export.
+    let (_, grain) = render(118, &|film| {
+        smooth(film);
+        film.paper_grain = 4.0;
+        film.paper_size = 10.0;
+    });
+    assert!(grain > 1.0, "{grain}");
+    let (_, relief) = render(0, &|film| {
+        smooth(film);
+        film.paper_texture = 2.0;
+        film.paper_size = 20.0;
+    });
+    assert!(relief > 1.0, "{relief}");
+    let [gloss, matte] = [1.0, -1.0].map(|gloss| {
+        render(0, &|film| {
+            smooth(film);
+            film.paper_gloss = gloss;
+        })
+        .0[1]
+    });
+    assert!(gloss + 10.0 < matte, "{gloss} {matte}");
+    // At no strength, the print is the scan.
+    let [scan, faint] = [0.0, 0.001].map(|strength| {
+        render(118, &|film| {
+            smooth(film);
+            film.paper_strength = strength;
+        })
+        .0
+    });
+    for c in 0..3 {
+        assert!((scan[c] - faint[c]).abs() < 1.0, "{scan:?} {faint:?}");
     }
 }
 

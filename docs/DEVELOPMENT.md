@@ -19,7 +19,7 @@ One Cargo workspace with two crates:
 
 1. `app/src/android/mod.rs` has the main thread. It passes touches to `Ui` (`app/src/ui/`), which changes its `State` and lays out a `Scene`, once for each refresh of the display (`frames.rs`). A scene is plain data.
 2. `app/src/android/gpu.rs` has the GPU thread. It takes the latest scene and has `Engine` (`app/src/engine.rs`) develop the photo, if the edit or view changed, and paint the controls.
-3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (geometry), the adjustments, `lens`, `develop` (the density of the film), `plate` (the grain), the scan, and `paper` (the tones of the print).
+3. `Engine` asks `Film` (`renderer/src/film.rs`), the entry to the renderer. `Pipeline` takes an image through the stages: `source` (geometry), the adjustments, `lens`, `develop` (the density of the film), `plate` (the grain), and then either the scan or the print (`printer`, with the physics in `darkroom`).
 
 While a slider moves, `Pipeline::encode_live` develops the last exact grain again. A new scene interrupts an exact render, so touches never wait for one.
 
@@ -68,13 +68,25 @@ To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts
 
 The slider of a look changes the settings themselves, from `weakest` at 0% to the look at 100%, and as far again up to 150%. Settings that were changed by hand since the look was chosen stay. The renderer's settings hold places in the lists of papers and filters, so only append to those. An edit without a `paper` has none, so older edits don't change.
 
-A paper is a tone curve per channel, applied in both `read_scan` and the live shader. `print_medium` is an older print that simulates the grain of a second emulsion. It can't follow a slider, and the app doesn't offer it.
+`renderer/src/darkroom.rs` has the physics of a print, as tables for `shaders/print.wgsl`, and `printer.rs` runs it. Exact and live renders both end in the density of the negative, and share the print from there:
+
+1. The enlarger's light passes the negative. A matrix has what each layer of the paper sees, from the spectra of the lamp, the film's dyes and the paper, after the orange mask.
+2. The light blurs in the enlarger's lens and the emulsion.
+3. Each layer follows the paper's curve. Exposure is set like a test strip: middle grey lands on `grey`, and clear film gives `black`.
+4. The paper's grain follows Selwyn's law, so it depends on the size of a pixel on the print.
+5. Viewing light scatters in the base between its two ways through the dyes.
+6. A 3D table has the colour of every mix of dyes, from their spectra and the reflections inside the gelatin (Williams and Clapper, 1953).
+7. The surface shades the picture and mirrors a lamp at 45°. Texture that falls between the pixels counts as roughness.
+
+Steps 2 and 5 are skipped where they are too small to show, which leaves one pass. They count towards `Edit::padding`.
+
+Film models 1 and 2 print with a tone curve per channel instead, applied in both `read_scan` and the live shader. The print controls still use it for a scan without paper. `print_medium` is an older print that simulates the grain of a second emulsion. It can't follow a slider, and the app doesn't offer it.
 
 Use `Edit::plain()`, not `Edit::default()`, for a photo whose pixels already contain an edit. The default prints.
 
 ### Film model versions
 
-`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 2 and reads `profiles/emulsions.json`. Version 1 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 2 after a release needs a new version.
+`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 3. Versions 2 and 3 read `profiles/emulsions.json` and have the same film and lens, but version 2 (up to 0.25) has papers that are only tone curves. Versions 1 and 2 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 3 after a release needs a new version.
 
 `scripts/fit-film-model.py` writes the negatives of version 2 from the datasheets. See the [calibration notes](../profiles/grain-calibration.md).
 

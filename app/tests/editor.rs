@@ -395,6 +395,8 @@ fn full_size_shows_every_pixel_of_the_photo() {
     let mut editor = Editor::new(Memory { size, rgba });
     let mut edit = Edit::default();
     edit.set(Tool::Grain, 0.0);
+    // On a smaller print, such fine lines blur in the paper.
+    edit.set(Tool::PaperSize, 100.0);
     editor.ui.state.commit(edit);
     editor.touch(Touch::Down, 1, [530.0, 800.0]);
     editor.touch(Touch::Down, 2, [550.0, 800.0]);

@@ -1,128 +1,252 @@
 //! What a finished picture is printed on: how paper turns the scan's tones into its own.
 //!
-//! A scan runs from pure black to pure white. Paper does not: its deepest black still reflects some
-//! light, its white is not a lamp, and both have a tint. This is a tone curve for each channel, so it
-//! costs next to nothing and follows a slider. The simulated print of `print_medium` instead
-//! grows the grain of a second emulsion.
+//! `darkroom` simulates the papers. The tone curves here are how film model 2 and earlier printed,
+//! and how the controls of the print still change a scan without paper: a curve for each channel
+//! from the black of the paper to its white.
 
 use crate::settings::Settings;
 
 /// Nodes of the table that turns an sRGB code value of the scan into one of the print.
 pub const NODES: usize = 256;
 
+/// What the picture on a paper is made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Image {
+    Dyes,
+    /// Silver, or platinum. Warmer the more its density rises towards blue light.
+    Silver {
+        warmth: f64,
+    },
+    PrussianBlue,
+}
+
 pub struct Paper {
     pub id: &'static str,
     pub name: &'static str,
     /// The deepest black and the bare paper, as sRGB code values.
-    black: [f64; 3],
-    white: [f64; 3],
+    black_code: [f64; 3],
+    pub(crate) white: [f64; 3],
     /// Steepness of the S-curve between them. Zero is a straight line.
     contrast: f64,
     /// Zero for black-and-white papers.
     saturation: f64,
-}
 
-const fn paper(
-    id: &'static str,
-    name: &'static str,
-    black: [f64; 3],
-    white: [f64; 3],
-    contrast: f64,
-    saturation: f64,
-) -> Paper {
-    Paper {
-        id,
-        name,
-        black,
-        white,
-        contrast,
-        saturation,
-    }
+    // From here on for `darkroom`.
+    pub(crate) image: Image,
+    /// Whether gelatin holds the image above the paper, or it lies in the fibres.
+    pub(crate) coated: bool,
+    /// Density of the deepest black above the base, without the light from the surface.
+    pub(crate) black: f64,
+    /// Contrast of the film and the paper's grade together, relative to the paper's own curve.
+    pub(crate) grade: f64,
+    /// Light from a middle grey.
+    pub(crate) grey: f64,
+    /// Distance of the layers from their mean. Couplers raise it, silver left in the paper lowers it.
+    pub(crate) purity: f64,
+    /// RMS slope of the surface with its texture.
+    pub(crate) roughness: f64,
+    /// Bumps of the texture per millimetre, and their RMS slope.
+    pub(crate) cells: f64,
+    pub(crate) slope: f64,
+    /// How far light spreads in the base, in micrometres.
+    pub(crate) scatter: f64,
+    /// RMS density of a black of density 1 through a 48 µm hole.
+    pub(crate) granularity: f64,
 }
 
 /// The papers to choose from. Settings hold the place in this list plus one, so only append.
-/// The numbers were chosen by eye and are not measurements of real papers.
+/// The tones, tints and surfaces were chosen by eye and are not measurements of real papers.
 pub static PAPERS: [Paper; 10] = [
-    paper(
-        "soft",
-        "Soft",
-        [26., 26., 27.],
-        [239., 238., 235.],
-        2.0,
-        0.96,
-    ),
-    paper(
-        "warm",
-        "Warm",
-        [33., 27., 23.],
-        [246., 236., 217.],
-        2.0,
-        0.94,
-    ),
-    paper(
-        "gloss",
-        "Gloss",
-        [12., 12., 14.],
-        [250., 250., 249.],
-        3.6,
-        1.06,
-    ),
-    paper(
-        "matte",
-        "Matte",
-        [48., 46., 47.],
-        [228., 225., 219.],
-        1.2,
-        0.84,
-    ),
-    paper(
-        "cinema",
-        "Cinema",
-        [17., 24., 28.],
-        [246., 237., 220.],
-        3.2,
-        0.92,
-    ),
-    paper(
-        "silver",
-        "Silver",
-        [17., 18., 20.],
-        [240., 240., 236.],
-        4.6,
-        0.42,
-    ),
-    paper(
-        "fibre",
-        "Fibre",
-        [22., 22., 23.],
-        [242., 241., 237.],
-        2.6,
-        0.0,
-    ),
-    paper(
-        "warm-fibre",
-        "Warm fibre",
-        [32., 27., 22.],
-        [243., 234., 217.],
-        2.4,
-        0.0,
-    ),
-    paper(
-        "platinum",
-        "Platinum",
-        [55., 48., 43.],
-        [231., 223., 208.],
-        1.6,
-        0.0,
-    ),
-    paper(
-        "cyanotype",
-        "Cyanotype",
-        [13., 42., 80.],
-        [237., 238., 228.],
-        2.6,
-        0.0,
-    ),
+    Paper {
+        id: "soft",
+        name: "Soft",
+        black_code: [26.0, 26.0, 27.0],
+        white: [239.0, 238.0, 235.0],
+        contrast: 2.0,
+        saturation: 0.96,
+        image: Image::Dyes,
+        coated: true,
+        black: 2.31,
+        grade: 0.6,
+        grey: 0.235,
+        purity: 0.93,
+        roughness: 0.19,
+        cells: 2.5,
+        slope: 0.03,
+        scatter: 14.0,
+        granularity: 0.008,
+    },
+    Paper {
+        id: "warm",
+        name: "Warm",
+        black_code: [33.0, 27.0, 23.0],
+        white: [246.0, 236.0, 217.0],
+        contrast: 2.0,
+        saturation: 0.94,
+        image: Image::Dyes,
+        coated: true,
+        black: 2.26,
+        grade: 0.6,
+        grey: 0.24,
+        purity: 0.93,
+        roughness: 0.2,
+        cells: 2.0,
+        slope: 0.035,
+        scatter: 14.0,
+        granularity: 0.008,
+    },
+    Paper {
+        id: "gloss",
+        name: "Gloss",
+        black_code: [12.0, 12.0, 14.0],
+        white: [250.0, 250.0, 249.0],
+        contrast: 3.6,
+        saturation: 1.06,
+        image: Image::Dyes,
+        coated: true,
+        black: 2.7,
+        grade: 0.77,
+        grey: 0.245,
+        purity: 0.98,
+        roughness: 0.05,
+        cells: 0.3,
+        slope: 0.006,
+        scatter: 14.0,
+        granularity: 0.008,
+    },
+    Paper {
+        id: "matte",
+        name: "Matte",
+        black_code: [48.0, 46.0, 47.0],
+        white: [228.0, 225.0, 219.0],
+        contrast: 1.2,
+        saturation: 0.84,
+        image: Image::Dyes,
+        coated: true,
+        black: 1.83,
+        grade: 0.56,
+        grey: 0.25,
+        purity: 0.86,
+        roughness: 0.24,
+        cells: 6.0,
+        slope: 0.06,
+        scatter: 25.0,
+        granularity: 0.01,
+    },
+    Paper {
+        id: "cinema",
+        name: "Cinema",
+        black_code: [17.0, 24.0, 28.0],
+        white: [246.0, 237.0, 220.0],
+        contrast: 3.2,
+        saturation: 0.92,
+        image: Image::Dyes,
+        coated: true,
+        black: 2.4,
+        grade: 0.73,
+        grey: 0.225,
+        purity: 0.88,
+        roughness: 0.185,
+        cells: 2.5,
+        slope: 0.025,
+        scatter: 14.0,
+        granularity: 0.008,
+    },
+    Paper {
+        id: "silver",
+        name: "Silver",
+        black_code: [17.0, 18.0, 20.0],
+        white: [240.0, 240.0, 236.0],
+        contrast: 4.6,
+        saturation: 0.42,
+        image: Image::Dyes,
+        coated: true,
+        black: 2.5,
+        grade: 0.88,
+        grey: 0.25,
+        purity: 0.43,
+        roughness: 0.17,
+        cells: 2.5,
+        slope: 0.025,
+        scatter: 14.0,
+        granularity: 0.012,
+    },
+    Paper {
+        id: "fibre",
+        name: "Fibre",
+        black_code: [22.0, 22.0, 23.0],
+        white: [242.0, 241.0, 237.0],
+        contrast: 2.6,
+        saturation: 0.0,
+        image: Image::Silver { warmth: 0.05 },
+        coated: true,
+        black: 2.44,
+        grade: 0.65,
+        grey: 0.24,
+        purity: 1.0,
+        roughness: 0.185,
+        cells: 0.9,
+        slope: 0.025,
+        scatter: 18.0,
+        granularity: 0.015,
+    },
+    Paper {
+        id: "warm-fibre",
+        name: "Warm fibre",
+        black_code: [32.0, 27.0, 22.0],
+        white: [243.0, 234.0, 217.0],
+        contrast: 2.4,
+        saturation: 0.0,
+        image: Image::Silver { warmth: 0.25 },
+        coated: true,
+        black: 2.26,
+        grade: 0.58,
+        grey: 0.23,
+        purity: 1.0,
+        roughness: 0.2,
+        cells: 0.9,
+        slope: 0.03,
+        scatter: 18.0,
+        granularity: 0.015,
+    },
+    Paper {
+        id: "platinum",
+        name: "Platinum",
+        black_code: [55.0, 48.0, 43.0],
+        white: [231.0, 223.0, 208.0],
+        contrast: 1.6,
+        saturation: 0.0,
+        image: Image::Silver { warmth: 0.3 },
+        coated: false,
+        black: 1.78,
+        grade: 0.56,
+        grey: 0.235,
+        purity: 1.0,
+        roughness: 0.24,
+        cells: 1.3,
+        slope: 0.035,
+        scatter: 60.0,
+        granularity: 0.03,
+    },
+    Paper {
+        id: "cyanotype",
+        name: "Cyanotype",
+        black_code: [13.0, 42.0, 80.0],
+        white: [237.0, 238.0, 228.0],
+        contrast: 2.6,
+        saturation: 0.0,
+        image: Image::PrussianBlue,
+        coated: false,
+        black: 1.8,
+        grade: 0.65,
+        grey: 0.25,
+        purity: 1.0,
+        roughness: 0.24,
+        cells: 1.1,
+        slope: 0.035,
+        scatter: 60.0,
+        granularity: 0.03,
+    },
 ];
 
 /// Where the S-curve is steepest: a little below middle grey, which is 0.46.
@@ -156,7 +280,7 @@ pub fn print(settings: &Settings) -> Option<Print> {
     let saturation = part(|paper| paper.saturation, 1.0).max(0.0);
     let tone = settings.paper_tone.clamp(-1.0, 1.0);
     let ends: [[f64; 2]; 3] = std::array::from_fn(|channel| {
-        let black = paper.map_or(0.0, |paper| toward(0.0, paper.black[channel] / 255.0));
+        let black = paper.map_or(0.0, |paper| toward(0.0, paper.black_code[channel] / 255.0));
         let white = paper.map_or(1.0, |paper| toward(1.0, paper.white[channel] / 255.0));
         let fade = settings.paper_black.clamp(-1.0, 1.0);
         let black = if fade < 0.0 {
@@ -254,7 +378,7 @@ mod tests {
             for channel in 0..3 {
                 let ends = [curves[0], curves[NODES - 1]].map(|c| 255.0 * f64::from(c[channel]));
                 assert!(
-                    (ends[0] - paper.black[channel]).abs() < 0.01,
+                    (ends[0] - paper.black_code[channel]).abs() < 0.01,
                     "{}",
                     paper.id
                 );
