@@ -36,10 +36,9 @@ Most film apps tint your photo and lay a noise texture over it. Grainlegit puts 
 
 ## The path of a photo
 
-```mermaid
-flowchart LR
-    A([Photo]) --> B[Adjust] --> C[Lens] --> D[Negative] --> E[Grain] --> F[Scan] --> G[Paper] --> H([JPEG])
-```
+<p align="center">
+  <b>Photo</b> → Adjust → Lens → Negative → Grain → Scan → Paper → <b>JPEG</b>
+</p>
 
 The order matters, and it is the order of a real camera and darkroom. The lens blurs the light *before* it reaches the film, so grain stays crisp in a soft corner. The paper comes *after* the grain, so a faded print has faded grain too.
 
