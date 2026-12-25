@@ -12,15 +12,13 @@ use crate::geometry::Geometry;
 use crate::haptics::{Haptic, Stops};
 use crate::motion::{Scroll, Spring};
 use crate::scene::Rect;
-use crate::state::{Brush, Panel, Sheet, State};
-use touch::CropDrag;
+use crate::state::{Panel, Sheet, State};
+use touch::{CropDrag, Hold};
 
 /// How far a finger moves before a touch is no longer a tap, in dp.
 const SLOP: f32 = 8.0;
 const DOUBLE_TAP: f64 = 0.3;
 const LONG_PRESS: f64 = 0.4;
-/// Shorter work shows nothing, as it would only flicker.
-const WORK_SHOWS: f64 = 0.14;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Touch {
@@ -38,15 +36,6 @@ pub enum Action {
     Apply,
     Panel(Panel),
     Tool(Tool),
-    Erase,
-    Brush(Brush),
-    /// Shows or hides the detail or grain of the last removal, to compare.
-    RemovalDetail,
-    RemovalGrain,
-    ClearSelection,
-    Remove,
-    Download,
-    CancelDownload,
     Crop,
     AutoGrain,
     StockMix,
@@ -89,13 +78,6 @@ pub enum Action {
 pub enum Request {
     /// Measure this pixel of the frame for white balance.
     Sample(Geometry, [u32; 2]),
-    /// Find the object at this place of the edited frame, from 0 to 1.
-    Find([f32; 2]),
-    /// Remove what is selected.
-    Remove,
-    /// Download OSOR.
-    Download,
-    CancelDownload,
     Allow,
     Open(i64),
     Save,
@@ -108,18 +90,6 @@ pub enum Request {
     Delete(Vec<i64>),
     /// Delete the open photo.
     DeleteOpen,
-}
-
-/// The state of the model for the finest removals.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub enum Osor {
-    /// Installed, or not for this phone.
-    #[default]
-    Settled,
-    /// Not downloaded, perhaps for this reason.
-    Missing(Option<String>),
-    /// The share that arrived.
-    Loading(f32),
 }
 
 /// How an export goes.
@@ -206,9 +176,10 @@ enum Gesture {
     Photo {
         tap: bool,
     },
+    /// A corner of the crop.
     Crop(CropDrag),
-    /// A finger brushes over the selection.
-    Paint,
+    /// One or two fingers move the photo under the crop.
+    Reframe(Hold),
     /// A finger moves the photo aside, at this speed.
     Swipe {
         velocity: f32,
@@ -242,6 +213,9 @@ pub struct Ui {
     pub state: State,
     /// Frame pixel in the middle of the photo area, and the scale. None fits the whole photo.
     zoom: Option<([f32; 2], f32)>,
+    /// The camera while a corner of the crop moves, and how much it still counts afterwards.
+    crop_held: ([f32; 2], f32),
+    crop_hold: Spring,
     comparing: bool,
     message: Option<String>,
     requests: Vec<Request>,
@@ -254,15 +228,6 @@ pub struct Ui {
     /// How far the photo is from its place, and the one that a finished swipe glides to.
     slide: Spring,
     landing: Option<i32>,
-    /// Whether a tap can select objects.
-    pub can_find: bool,
-    /// Whether the photo is being prepared for that.
-    pub preparing: bool,
-    pub osor: Osor,
-    /// What to agree to before downloading it.
-    pub license: &'static str,
-    /// Since when there is work to wait for.
-    working: Option<f64>,
     haptics: Vec<Haptic>,
     stops: Stops,
 
@@ -306,6 +271,8 @@ impl Ui {
             tab: Spring::new(state.panel as usize as f32, 0.8, 500.0),
             state,
             zoom: None,
+            crop_held: ([0.0; 2], 1.0),
+            crop_hold: Spring::new(0.0, 1.0, 300.0),
             comparing: false,
             message: None,
             requests: Vec::new(),
@@ -315,11 +282,6 @@ impl Ui {
             beside: [None; 2],
             slide: Spring::new(0.0, 1.0, 900.0),
             landing: None,
-            can_find: false,
-            preparing: false,
-            osor: Osor::Settled,
-            license: "",
-            working: None,
             haptics: Vec::new(),
             stops: Stops::default(),
             targets: Vec::new(),

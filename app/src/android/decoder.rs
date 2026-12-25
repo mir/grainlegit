@@ -3,9 +3,7 @@
 use super::log;
 use super::media::Android;
 use crate::colour::Profile;
-use crate::export::baked_grain;
 use crate::photo::{Photo, Source};
-use crate::removal::Baked;
 use grainlegit_renderer::Gain;
 use std::ffi::{c_int, c_void};
 use std::fs::File;
@@ -42,11 +40,6 @@ pub fn identity(path: &Path) -> String {
 #[link(name = "jnigraphics")]
 unsafe extern "C" {
     fn AImageDecoder_createFromFd(fd: c_int, decoder: *mut *mut c_void) -> c_int;
-    fn AImageDecoder_createFromBuffer(
-        bytes: *const c_void,
-        length: usize,
-        decoder: *mut *mut c_void,
-    ) -> c_int;
     fn AImageDecoder_delete(decoder: *mut c_void);
     fn AImageDecoder_getHeaderInfo(decoder: *const c_void) -> *const c_void;
     fn AImageDecoderHeaderInfo_getWidth(info: *const c_void) -> i32;
@@ -114,31 +107,6 @@ impl Decoder {
         }
         .map(|v| v.max(1) as u32)
     }
-}
-
-/// Decodes a whole picture from memory, with colours multiplied by its alpha.
-pub fn decode(bytes: &[u8]) -> Result<([u32; 2], Vec<u8>), String> {
-    let mut raw = std::ptr::null_mut();
-    check("open", unsafe {
-        AImageDecoder_createFromBuffer(bytes.as_ptr().cast(), bytes.len(), &mut raw)
-    })?;
-    let decoder = Decoder { decoder: raw };
-    let extent = decoder.size();
-    let stride = extent[0] as usize * 4;
-    let mut rgba = vec![0; stride * extent[1] as usize];
-    unsafe {
-        check(
-            "convert",
-            AImageDecoder_setAndroidBitmapFormat(raw, RGBA_8888),
-        )?;
-        check("convert", AImageDecoder_setDataSpace(raw, SRGB))?;
-        let pixels = rgba.as_mut_ptr().cast();
-        check(
-            "decode",
-            AImageDecoder_decodeImage(raw, pixels, stride, rgba.len()),
-        )?;
-    }
-    Ok((extent, rgba))
 }
 
 /// A photo in a file, of any kind that Android decodes.
@@ -226,16 +194,6 @@ impl Source for PhotoFile {
             profile.convert(&mut rgba);
         }
         Ok(rgba)
-    }
-
-    fn baked(&self) -> Option<Baked> {
-        // The description comes before the pixels.
-        const HEAD: u64 = 1024 * 1024;
-        let mut file = self.file.lock().ok()?;
-        file.seek(SeekFrom::Start(0)).ok()?;
-        let mut head = Vec::new();
-        (&*file).take(HEAD).read_to_end(&mut head).ok()?;
-        baked_grain(&head)
     }
 
     fn gain(&self) -> Option<Gain> {

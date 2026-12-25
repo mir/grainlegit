@@ -439,7 +439,7 @@ impl Gpu {
         }
     }
 
-    /// Holds the GPU's top clock while a slider moves, where the GPU supports it.
+    /// Holds the GPU's top clock until it is lowered again, where the GPU supports it.
     pub fn raise_clock(&self, _raised: bool) {
         #[cfg(target_os = "android")]
         if let Some(clock) = &self.clock {

@@ -2,9 +2,8 @@
 
 use crate::geometry::{Geometry, Layout};
 use crate::photo::{Detail, DetailKey, Source, load_detail};
-use crate::removal::Baked;
 use grainlegit_renderer::Edit;
-use grainlegit_renderer::jpeg::{self, CANCELLED, XMP};
+use grainlegit_renderer::jpeg::{self, CANCELLED};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -64,47 +63,6 @@ impl Source for Buffered {
         }
         Ok(rgba)
     }
-}
-
-/// The grain that an export says it has. Nothing for any other photo.
-pub fn baked_grain(jpeg: &[u8]) -> Option<Baked> {
-    const NAMESPACE: &[u8] = b"https://grainlegit.dev/ns/xmp/1.0/";
-    // The segments before the pixels.
-    let mut rest = jpeg.strip_prefix(&[0xff, 0xd8])?;
-    let xmp = loop {
-        let [0xff, kind, high, low, ..] = *rest else {
-            return None;
-        };
-        let length = usize::from(u16::from_be_bytes([high, low]));
-        let segment = rest.get(4..length + 2)?;
-        let found = segment
-            .windows(NAMESPACE.len())
-            .any(|part| part == NAMESPACE);
-        if kind == 0xe1 && found {
-            break std::str::from_utf8(segment.strip_prefix(XMP)?).ok()?;
-        }
-        if kind == 0xda {
-            return None;
-        }
-        rest = &rest[length + 2..];
-    };
-    let attribute = |name: &str| {
-        let start = format!("grainlegit:{name}=\"");
-        let (_, value) = xmp.split_once(&start)?;
-        value.split('"').next()
-    };
-    let film = attribute("Film")?
-        .replace("&quot;", "\"")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&");
-    // The other settings changed the pixels before the grain did.
-    let film = Edit {
-        film: serde_json::from_str(&film).ok()?,
-        ..Default::default()
-    };
-    let seed = attribute("Seed")?.parse::<i64>().ok()? as u64;
-    Some(Baked { film, seed })
 }
 
 /// The exported photo, and who follows the work on it.
@@ -181,8 +139,7 @@ impl Job<'_> {
         Ok(size)
     }
 
-    /// The grain as XMP, in the Kotlin app's format. With it, erasing something from an opened
-    /// export draws the same grain over the gap.
+    /// The film settings and seed as XMP, in the Kotlin app's format.
     fn grain_metadata(&self, edge: u32) -> Option<String> {
         let film = &self.edit.film;
         if film.grain <= 1e-6 {

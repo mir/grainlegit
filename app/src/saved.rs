@@ -1,7 +1,6 @@
 //! The edits of recent photos, in the format of the Kotlin app's recent edits.
 
 use crate::edit::Edit;
-use crate::retouch::Retouch;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -68,15 +67,6 @@ impl Saved {
         self.entries
             .iter()
             .filter_map(|entry| entry["uri"].as_str())
-    }
-
-    /// Everything removed from these photos, unless an edit cannot be read.
-    pub fn retouches(&self) -> Option<Vec<Retouch>> {
-        let mut retouches = Vec::new();
-        for uri in self.uris() {
-            retouches.extend(self.find(uri)?.1.retouches);
-        }
-        Some(retouches)
     }
 
     fn write(&self) -> Result<(), String> {

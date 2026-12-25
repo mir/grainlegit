@@ -1,7 +1,6 @@
 //! The settings of an edit, saved in the format of the Kotlin app before 0.22.
 
 use crate::geometry::Geometry;
-use crate::retouch::Retouch;
 use grainlegit_renderer::{
     Adjust, Edit as Native, FILM_MODEL, Lens, Settings, auto_grain_size, negative_stocks,
 };
@@ -100,7 +99,6 @@ tools! {
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
     Vertical "Vertical" -30.0 30.0 0.0 120 "°" false;
-    BrushSize "Brush size" 6.0 80.0 26.0 74 " dp" false;
     Stock "Stock" -1.0 1.0 0.0 40 "" false;
     Format "Format" -1.0 1.0 0.0 40 "" false;
     Medium "Medium" -1.0 1.0 0.0 40 "" false;
@@ -210,8 +208,6 @@ pub struct Edit {
     pub curves: [[f32; 5]; 4],
     pub geometry: Geometry,
     pub stock_grain_mix: bool,
-    /// What was removed, the oldest first.
-    pub retouches: Vec<Retouch>,
     pub film_model: u32,
 }
 
@@ -228,7 +224,6 @@ impl Default for Edit {
             curves: [NEUTRAL_CURVE; 4],
             geometry: Geometry::default(),
             stock_grain_mix: true,
-            retouches: Vec::new(),
             film_model: FILM_MODEL,
         }
     }
@@ -403,7 +398,6 @@ impl Edit {
             "curves": self.curves.map(|curve| curve.map(f64::from)),
             "geometry": self.geometry.save(),
             "useCoarseProfile": self.stock_grain_mix,
-            "retouches": self.retouches.iter().map(Retouch::save).collect::<Value>(),
             "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
             "filmModel": self.film_model,
         })
@@ -436,13 +430,6 @@ impl Edit {
                 .ok()?,
             geometry: Geometry::restore(&saved["geometry"])?,
             stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
-            retouches: match saved["retouches"].as_array() {
-                Some(retouches) => retouches
-                    .iter()
-                    .map(Retouch::restore)
-                    .collect::<Option<_>>()?,
-                None => Vec::new(),
-            },
             // Edits from 0.19 and earlier keep the look they were saved with.
             film_model: saved["filmModel"].as_u64().unwrap_or(1) as u32,
         };
@@ -464,6 +451,7 @@ mod tests {
 
     #[test]
     fn edits_saved_by_the_kotlin_app_open_unchanged() {
+        // With an object erased, which the app no longer does. The rest still counts.
         // As Kotlin's Edit.savedSettings writes it, numbers without a fraction as integers.
         let saved = json!({
             "values": {"Exposure": 0.30000001192092896, "LensAperture": 2, "Grain": 1.5},
@@ -486,7 +474,7 @@ mod tests {
         assert_eq!(native.film.negative_width, 56.0);
         assert_eq!(native.film.negative_stock, edit.stock as u32);
         assert_eq!(native.lens.aperture, 2.0);
-        assert_eq!(edit.save()["retouches"], saved["retouches"]);
+        assert!(edit.save().get("retouches").is_none());
         assert_eq!(Edit::restore(&edit.save()), Some(edit));
     }
 

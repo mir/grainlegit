@@ -14,8 +14,6 @@ use crate::settings::Settings;
 use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
 use legacy::Legacy;
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
@@ -171,7 +169,6 @@ pub struct Pipeline {
     live: Kernel,
     legacy: Legacy,
     no_offsets: wgpu::Buffer,
-    retouch_layers: RefCell<VecDeque<(String, wgpu::Texture)>>,
 }
 
 impl Pipeline {
@@ -252,38 +249,8 @@ impl Pipeline {
             live,
             legacy,
             no_offsets,
-            retouch_layers: RefCell::default(),
             gpu,
         })
-    }
-
-    pub fn retouch_layer(
-        &self,
-        name: String,
-        upload: impl FnOnce() -> Result<wgpu::Texture, String>,
-    ) -> Result<wgpu::Texture, String> {
-        const LIMIT: u64 = 64 * 1024 * 1024;
-        let bytes =
-            |texture: &wgpu::Texture| u64::from(texture.width()) * u64::from(texture.height()) * 4;
-        let mut layers = self.retouch_layers.borrow_mut();
-        if let Some(index) = layers.iter().position(|(key, _)| *key == name) {
-            let entry = layers.remove(index).expect("cached retouch layer");
-            let texture = entry.1.clone();
-            layers.push_front(entry);
-            return Ok(texture);
-        }
-        let texture = upload()?;
-        let item = bytes(&texture);
-        if item <= LIMIT {
-            let mut total = layers.iter().map(|(_, layer)| bytes(layer)).sum::<u64>() + item;
-            while total > LIMIT {
-                if let Some((_, layer)) = layers.pop_back() {
-                    total -= bytes(&layer);
-                }
-            }
-            layers.push_front((name, texture.clone()));
-        }
-        Ok(texture)
     }
 
     #[cfg(test)]
@@ -335,6 +302,7 @@ impl Pipeline {
         if image.rendered == Some(render_key) {
             return Ok(());
         }
+        self.gpu.raise_clock(true);
         let (extent, film) = (image.extent, &edit.film);
         let edge = frame_size[0].max(frame_size[1]);
         emulsion::padding(edge, film)?;
@@ -553,6 +521,7 @@ impl Pipeline {
         if cache.is_none() && (film.grain <= 1e-6 || emulsion::padding(edge, film).is_err()) {
             return Ok(false);
         }
+        self.gpu.raise_clock(true);
 
         let half = wgpu::Extent3d {
             width: image.extent.width.div_ceil(2),
@@ -782,37 +751,6 @@ impl Pipeline {
         self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
         encoder.copy_texture_to_texture(image.output.as_image_copy(), target, image.extent);
         self.gpu.finish(encoder)
-    }
-
-    pub fn read_grain_residual(
-        &self,
-        image: &mut Image,
-        edit: &Edit,
-        frame: [u32; 2],
-        seed: u64,
-        [left, top, width, height]: [u32; 4],
-    ) -> Result<Vec<u8>, String> {
-        if left.saturating_add(width) > image.extent.width
-            || top.saturating_add(height) > image.extent.height
-        {
-            return Err("Invalid baked grain crop".into());
-        }
-        let mut clean = self.image(image.source.clone(), image.origin);
-        clean.gain = image.gain.clone();
-        let mut without_grain = *edit;
-        without_grain.film.grain = 0.0;
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.encode(&mut encoder, image, edit, frame, seed, None)?;
-        self.encode(&mut encoder, &mut clean, &without_grain, frame, seed, None)?;
-        let residual = self.source.grain_residual(
-            &self.gpu,
-            &mut encoder,
-            &image.output_view,
-            &clean.output_view,
-            [left, top, width, height],
-        )?;
-        self.gpu
-            .read_rgb_texture(encoder, &residual, [0, 0, width, height])
     }
 
     pub fn prepare_lens_light(

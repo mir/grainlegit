@@ -1,13 +1,11 @@
-//! The GPU thread: draws scenes, and renders for exports and models in between.
+//! The GPU thread: draws scenes, and renders for exports in between.
 
 use super::app::News;
 use super::frames::now;
 use super::{Job, log, property};
 use crate::engine::{Engine, Grain};
 use crate::geometry::Geometry;
-use crate::photo::{self, Detail, DetailKey, Photo, Source};
-use crate::removal::Read;
-use crate::retouch::{Retouch, Store};
+use crate::photo::{self, Detail, DetailKey, Nearby, Photo, Read};
 use crate::scene::Scene;
 use android_activity::ndk::native_window::NativeWindow;
 use grainlegit_renderer::{Edit, Export, interrupt};
@@ -18,7 +16,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long a slider rests before the exact grain replaces the approximate one.
+/// How long the picture rests before the exact grain replaces the approximate one.
 const REFINE_DELAY: Duration = Duration::from_millis(120);
 
 pub enum Message {
@@ -32,8 +30,8 @@ pub enum Message {
     /// A layer of the gallery and its picture.
     Picture(u32, Vec<u8>),
     /// Starts an export of the open photo.
-    Export(Edit, Geometry, Vec<Retouch>, Sender<Result<(), String>>),
-    /// Resamples pixels for a model.
+    Export(Edit, Geometry, Sender<Result<(), String>>),
+    /// Resamples pixels for a measurement.
     Read(Read, Sender<Result<Vec<u8>, String>>),
     /// Renders this part of the export.
     Tile([u32; 4], Detail, Sender<Result<Vec<u8>, String>>),
@@ -49,7 +47,6 @@ pub struct PageJob {
     pub photo: Photo,
     pub edit: Edit,
     pub geometry: Geometry,
-    pub retouches: Vec<Retouch>,
 }
 
 /// Has the GPU thread resample pixels.
@@ -89,19 +86,21 @@ pub struct Renderer {
     export: Option<Export>,
     decoder: Sender<Job>,
     sender: Sender<Message>,
-    source: Option<Arc<dyn Source>>,
+    source: Option<Arc<Nearby>>,
     /// The detail that the decoder is working on.
     requested: Option<DetailKey>,
     /// The detail that last failed to load.
     unavailable: Option<DetailKey>,
-    store: Arc<Store>,
     /// The file for compiled shaders.
     compiled: PathBuf,
     screen: Option<Screen>,
     gpu: Option<Gpu>,
     photo: Option<Photo>,
     scene: Option<Scene>,
-    touched: f64,
+    /// When the picture last changed, by a slider or a finger that moves it.
+    moved: Instant,
+    /// The touch that changed it, until its frame is drawn.
+    touched: Option<f64>,
     timing: Timing,
 }
 
@@ -110,7 +109,6 @@ impl Renderer {
         decoder: Sender<Job>,
         sender: Sender<Message>,
         tell: Arc<dyn Fn(News) + Send + Sync>,
-        store: Arc<Store>,
         compiled: PathBuf,
     ) -> Self {
         Self {
@@ -123,13 +121,13 @@ impl Renderer {
             source: None,
             requested: None,
             unavailable: None,
-            store,
             compiled,
             screen: None,
             gpu: None,
             photo: None,
             scene: None,
-            touched: 0.0,
+            moved: Instant::now(),
+            touched: None,
             timing: Timing::default(),
         }
     }
@@ -140,16 +138,20 @@ impl Renderer {
         // Whether the scene may want more thumbnails.
         let mut thumbnails = false;
         loop {
+            let waits = self.gpu.is_some() && !self.fresh && !self.pages.is_empty();
+            if refine.is_none()
+                && !thumbnails
+                && !waits
+                && let Some(Gpu { engine, .. }) = &self.gpu
+            {
+                engine.lower_clock();
+            }
             let first = match refine {
                 Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
-                None if thumbnails
-                    || (self.gpu.is_some() && !self.fresh && !self.pages.is_empty()) =>
-                {
-                    receiver.recv_timeout(Duration::ZERO)
-                }
+                None if thumbnails || waits => receiver.recv_timeout(Duration::ZERO),
                 None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
-            let live = match first {
+            let changed = match first {
                 Ok(message) => {
                     interrupt(false);
                     let mut next = Some(message);
@@ -193,8 +195,9 @@ impl Renderer {
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            refine = match self.draw(live) {
-                Ok(Some(Grain::Live | Grain::Stopped)) => Some(Instant::now() + REFINE_DELAY),
+            refine = match self.draw() {
+                // At once, if something else stopped a picture that rests.
+                Ok(Some(Grain::Live | Grain::Stopped)) => Some(self.moved + REFINE_DELAY),
                 Ok(_) => None,
                 Err(error) => {
                     log(&format!("Frame failed: {error}"));
@@ -206,7 +209,7 @@ impl Renderer {
                 .scene
                 .as_ref()
                 .is_some_and(|scene| scene.thumbnails.is_some());
-            thumbnails = sheet && (live || thumbnails);
+            thumbnails = sheet && (changed || thumbnails);
         }
     }
 
@@ -227,13 +230,7 @@ impl Renderer {
             return;
         };
         let start = Instant::now();
-        match engine.page(
-            job.layer,
-            &job.photo,
-            &job.edit,
-            &job.geometry,
-            &job.retouches,
-        ) {
+        match engine.page(job.layer, &job.photo, &job.edit, &job.geometry) {
             Ok(()) => (self.tell)(News::Page(job.serial)),
             Err(error) => log(&format!("Page failed: {error}")),
         }
@@ -256,7 +253,12 @@ impl Renderer {
             self.requested = Some(key);
             let (source, sender) = (source.clone(), self.sender.clone());
             let _ = self.decoder.send(Box::new(move || {
+                let start = Instant::now();
                 let detail = photo::load_detail(source.as_ref(), key);
+                let time = start.elapsed().as_millis();
+                if time > 12 {
+                    log(&format!("Detail in {time} ms"));
+                }
                 let _ = sender.send(Message::Detail(key, detail));
             }));
         }
@@ -271,18 +273,25 @@ impl Renderer {
             Message::NoWindow(done) => {
                 self.screen = None;
                 if let Some(Gpu { engine, .. }) = &self.gpu {
-                    engine.raise_clock(false);
+                    engine.lower_clock();
+                }
+                if let Some(source) = &self.source {
+                    source.forget();
                 }
                 let _ = done.send(());
             }
             Message::Photo(photo) => {
-                self.source = Some(photo.source.clone());
+                self.source = Some(Arc::new(Nearby::new(photo.source.clone())));
                 self.photo = Some(photo);
                 self.upload();
             }
             Message::Scene(scene, touched) => {
+                let last = self.scene.as_ref();
+                if !last.is_some_and(|last| last.develops_like(&scene)) {
+                    self.moved = Instant::now();
+                    self.touched = Some(touched);
+                }
                 self.scene = Some(scene);
-                self.touched = touched;
             }
             Message::Detail(key, detail) => {
                 let Some(Gpu { engine, .. }) = &mut self.gpu else {
@@ -307,9 +316,9 @@ impl Renderer {
                 };
                 let _ = reply.send(pixels);
             }
-            Message::Export(edit, geometry, retouches, reply) => {
+            Message::Export(edit, geometry, reply) => {
                 let export = match &mut self.gpu {
-                    Some(Gpu { engine, .. }) => engine.export(edit, &geometry, &retouches),
+                    Some(Gpu { engine, .. }) => engine.export(edit, &geometry),
                     None => Err("The renderer is not ready".into()),
                 };
                 let _ = reply.send(export.map(|export| self.export = Some(export)));
@@ -332,7 +341,9 @@ impl Renderer {
 
     fn upload(&mut self) {
         if let (Some(Gpu { engine, .. }), Some(photo)) = (&mut self.gpu, &self.photo) {
-            engine.open(photo);
+            if let Err(error) = engine.open(photo) {
+                log(&format!("Photo failed: {error}"));
+            }
             self.photo = None;
             self.fresh = true;
         }
@@ -381,12 +392,7 @@ impl Renderer {
             config.format = format;
         }
         if self.gpu.is_none() {
-            let engine = Engine::new(
-                &adapter,
-                config.format,
-                self.store.clone(),
-                Some(&self.compiled),
-            )?;
+            let engine = Engine::new(&adapter, config.format, Some(&self.compiled))?;
             engine.measure(property(c"debug.grainlegit.stages").as_deref() == Some("1"));
             log(&format!(
                 "{}: {:?} {}x{}, clock control {}, ready in {} ms",
@@ -413,7 +419,7 @@ impl Renderer {
         })
     }
 
-    fn draw(&mut self, live: bool) -> Result<Option<Grain>, String> {
+    fn draw(&mut self) -> Result<Option<Grain>, String> {
         let (Some(screen), Some(Gpu { engine, .. }), Some(scene)) =
             (&mut self.screen, &mut self.gpu, &self.scene)
         else {
@@ -426,13 +432,12 @@ impl Renderer {
         }
         let start = Instant::now();
         // A photo appears with its real grain, as it did beside the last one.
-        let grain = engine.develop(scene, live && !self.fresh)?;
+        let live = !self.fresh && self.moved.elapsed() < REFINE_DELAY;
+        let grain = engine.develop(scene, live)?;
         if grain != Grain::Stopped && scene.page.is_none() {
             self.fresh = false;
         }
         let film = start.elapsed();
-        // Approximate grain means that a slider is moving; a stopped render, that it moved again.
-        engine.raise_clock(grain != Grain::Exact);
         if grain != Grain::Stopped {
             use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Suboptimal, Success};
             let texture = match screen.surface.get_current_texture() {
@@ -451,8 +456,11 @@ impl Renderer {
         }
         self.timing
             .add(grain, scene.page.is_some(), film, engine.stages());
-        if grain == Grain::Live {
-            self.timing.touch.push((now() - self.touched) * 1000.0);
+        if grain != Grain::Stopped
+            && let Some(touched) = self.touched.take()
+            && grain == Grain::Live
+        {
+            self.timing.touch.push((now() - touched) * 1000.0);
         }
         Ok(Some(grain))
     }

@@ -20,7 +20,6 @@ pub enum Icon {
     Film,
     Adjust,
     Share,
-    Erase,
 }
 
 /// Points along a cubic curve, without the first one.
@@ -49,11 +48,6 @@ impl Icon {
                 .collect::<Vec<_>>()
         };
         match self {
-            Icon::Erase => vec![
-                line(&[9., 20., 3.5, 14.5, 13., 5., 20.5, 12.5, 13., 20., 9., 20.]),
-                line(&[8., 10., 15.5, 17.5]),
-                line(&[13., 20., 21., 20.]),
-            ],
             Icon::Share => vec![
                 circle(17.5, 5.5, 2.5),
                 circle(6.5, 12., 2.5),

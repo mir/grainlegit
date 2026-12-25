@@ -50,6 +50,120 @@ impl Geometry {
         }
     }
 
+    /// Moves the photo to its turned, tilted and straightened place, which the crop then cuts.
+    fn transform(&self, photo: [u32; 2]) -> Matrix {
+        let size = photo.map(f64::from);
+        let full = [0.0, 0.0, size[0], size[1]];
+        let flip = |flip| if flip { -1.0 } else { 1.0 };
+        let turned = Matrix::rotate(f64::from(self.turns * 90))
+            .then(Matrix::scale(flip(self.flip_x), flip(self.flip_y)));
+        let [left, top, right, bottom] = turned.bounds(full);
+        let turned = turned.then(Matrix::translate(-left, -top));
+        let [w, h] = [right - left, bottom - top];
+        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        let tilted = corners.map(|[x, y]| {
+            let [x, y] = [x - w / 2.0, y - h / 2.0];
+            let tilt = x / w * f64::from(self.horizontal) + y / h * f64::from(self.vertical);
+            let scale = 1.0 + tilt / 90.0;
+            [x / scale + w / 2.0, y / scale + h / 2.0]
+        });
+        turned
+            .then(Matrix::quad(corners, tilted))
+            .then(Matrix::translate(-w / 2.0, -h / 2.0))
+            .then(Matrix::rotate(self.straighten.into()))
+            .then(Matrix::translate(w / 2.0, h / 2.0))
+    }
+
+    /// Size of the crop in pixels, before it is made to fit.
+    fn span(&self, photo: [u32; 2], extent: [f64; 2]) -> [f64; 2] {
+        let mut sides = photo.map(f64::from);
+        if self.turns % 2 == 1 {
+            sides.reverse();
+        }
+        let original = sides[0] / sides[1];
+        let ratio = [0.0, original, 1.0, 0.8, 1.5, 4.0 / 3.0, 16.0 / 9.0][self.ratio];
+        let mut span: [f64; 2] =
+            std::array::from_fn(|axis| extent[axis] * f64::from(self.size[axis]));
+        if ratio > 0.0 {
+            span[0] = span[0].min(span[1] * ratio);
+            span[1] = span[0] / ratio;
+        }
+        span
+    }
+
+    /// Crops to this size around this point, both in pixels of the turned photo.
+    fn with_crop(self, bounds: [f64; 4], center: [f64; 2], span: [f64; 2]) -> Self {
+        let extent = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+        // Both sides shrink together, so that the crop keeps its shape.
+        let most = (extent[0] / span[0]).min(extent[1] / span[1]).min(1.0);
+        Self {
+            size: std::array::from_fn(|axis| {
+                let size = span[axis] * most / extent[axis];
+                // Rounding must not cost a full crop its last pixel.
+                if size > 0.9999 { 1.0 } else { size as f32 }
+            }),
+            center: std::array::from_fn(|axis| {
+                ((center[axis] - bounds[axis]) / extent[axis]).clamp(0.0, 1.0) as f32
+            }),
+            ..self
+        }
+    }
+
+    /// Straightens around the middle of the crop, which keeps its size where the photo allows.
+    pub fn straightened(self, photo: [u32; 2], degrees: f32) -> Self {
+        let next = Self {
+            straighten: degrees,
+            ..self
+        };
+        if !self.constrain && self.size == [1.0; 2] {
+            return next;
+        }
+        let full = [0.0, 0.0, f64::from(photo[0]), f64::from(photo[1])];
+        let (from, to) = (self.transform(photo), next.transform(photo));
+        let [left, top, right, bottom] = from.bounds(full);
+        let span = self.span(photo, [right - left, bottom - top]);
+        let center = Layout::new(photo, &self).center();
+        let center = to.map(from.inverse().map(center));
+        next.with_crop(to.bounds(full), center, span)
+    }
+
+    /// Moves, zooms and rotates the photo under a crop that stays where it is.
+    pub fn reframed(self, photo: [u32; 2], change: &Reframe) -> Self {
+        let next = Self {
+            straighten: change.straighten,
+            ..self
+        };
+        let full = [0.0, 0.0, f64::from(photo[0]), f64::from(photo[1])];
+        let (from, to) = (self.transform(photo), next.transform(photo));
+        let layout = Layout::new(photo, &self);
+        let start = layout.output.map(f64::from);
+        let bounds = to.bounds(full);
+        let extent = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
+        // As small as the corners can make it, unless it is smaller already.
+        let closest = (0..2)
+            .map(|axis| start[axis] / (0.05 * extent[axis]))
+            .fold(f64::MAX, f64::min)
+            .max(1.0);
+        let zoom = change.zoom.min(closest);
+        let area = if self.constrain {
+            let [w, h] = [full[2], full[3]];
+            [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|corner| to.map(corner))
+        } else {
+            let [left, top, right, bottom] = bounds;
+            [[left, top], [right, top], [right, bottom], [left, bottom]]
+        };
+        let (span, room) = largest(&area, start.map(|v| v / zoom));
+        // The size that fits decides how far the photo really zooms.
+        let zoom = start[0] / span[0];
+        let center = layout.center();
+        let held = to.map(
+            from.inverse()
+                .map([0, 1].map(|axis| center[axis] + change.from[axis])),
+        );
+        let center = [0, 1].map(|axis| held[axis] - change.to[axis] / zoom);
+        next.with_crop(bounds, nearest(&room, center), span)
+    }
+
     pub fn save(&self) -> Value {
         json!({
             "turns": self.turns, "flipH": self.flip_x, "flipV": self.flip_y,
@@ -75,6 +189,100 @@ impl Geometry {
             center: [number("x")?, number("y")?],
         })
     }
+}
+
+/// What fingers do to the photo under the crop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reframe {
+    /// The new angle.
+    pub straighten: f32,
+    /// How many times larger the photo gets.
+    pub zoom: f64,
+    /// Where the fingers were and are, from the middle of the crop in its pixels.
+    pub from: [f64; 2],
+    pub to: [f64; 2],
+}
+
+/// The largest crop of this shape, up to this size, that fits in a convex area, and where its
+/// middle can be.
+fn largest(area: &[[f64; 2]; 4], span: [f64; 2]) -> ([f64; 2], Vec<[f64; 2]>) {
+    let room = middles(area, span);
+    if !room.is_empty() {
+        return (span, room);
+    }
+    let (mut fits, mut exceeds) = (0.0, 1.0);
+    for _ in 0..40 {
+        let trial = (fits + exceeds) / 2.0;
+        if middles(area, span.map(|v| v * trial)).is_empty() {
+            exceeds = trial;
+        } else {
+            fits = trial;
+        }
+    }
+    let span = span.map(|v| v * fits);
+    (span, middles(area, span))
+}
+
+/// Corners of the part of a convex area where a crop of this size can have its middle.
+fn middles(area: &[[f64; 2]; 4], [width, height]: [f64; 2]) -> Vec<[f64; 2]> {
+    const CLOSE: f64 = 1e-6;
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let minus = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    // A flipped photo has its corners the other way around.
+    let turn = cross(minus(area[1], area[0]), minus(area[2], area[1])).signum();
+    let mut room = area.to_vec();
+    for i in 0..4 {
+        let side = minus(area[(i + 1) % 4], area[i]);
+        let length = side[0].hypot(side[1]);
+        // Points inwards.
+        let normal = [-side[1] * turn / length, side[0] * turn / length];
+        let reach = (normal[0].abs() * width + normal[1].abs() * height) / 2.0;
+        let inside = |point: [f64; 2]| {
+            let [x, y] = minus(point, area[i]);
+            x * normal[0] + y * normal[1] - reach
+        };
+        let mut next = Vec::new();
+        for (index, &point) in room.iter().enumerate() {
+            let after = room[(index + 1) % room.len()];
+            let (a, b) = (inside(point), inside(after));
+            if a >= -CLOSE {
+                next.push(point);
+            }
+            if (a >= -CLOSE) != (b >= -CLOSE) {
+                let share = (a / (a - b)).clamp(0.0, 1.0);
+                next.push([0, 1].map(|axis| point[axis] + (after[axis] - point[axis]) * share));
+            }
+        }
+        room = next;
+    }
+    room
+}
+
+/// The point of a convex area, given by its corners, that is nearest to another.
+fn nearest(area: &[[f64; 2]], to: [f64; 2]) -> [f64; 2] {
+    let sides = || (0..area.len()).map(|i| (area[i], area[(i + 1) % area.len()]));
+    let across = |(a, b): ([f64; 2], [f64; 2])| {
+        (b[0] - a[0]) * (to[1] - a[1]) - (b[1] - a[1]) * (to[0] - a[0])
+    };
+    let size: f64 = sides().map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum();
+    if size.abs() > 1e-3 && sides().all(|side| across(side) * size >= 0.0) {
+        return to;
+    }
+    let distance = |p: &[f64; 2]| (p[0] - to[0]).hypot(p[1] - to[1]);
+    sides()
+        .map(|(a, b)| {
+            let side = [b[0] - a[0], b[1] - a[1]];
+            let length = side[0] * side[0] + side[1] * side[1];
+            let along = (to[0] - a[0]) * side[0] + (to[1] - a[1]) * side[1];
+            let share = if length > 0.0 {
+                (along / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            [a[0] + side[0] * share, a[1] + side[1] * share]
+        })
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(to)
 }
 
 /// A projective transform, by rows.
@@ -196,35 +404,11 @@ impl Layout {
     pub fn new(photo: [u32; 2], geometry: &Geometry) -> Self {
         let size = photo.map(f64::from);
         let full = [0.0, 0.0, size[0], size[1]];
-        let flip = |flip| if flip { -1.0 } else { 1.0 };
-        let turned = Matrix::rotate(f64::from(geometry.turns * 90))
-            .then(Matrix::scale(flip(geometry.flip_x), flip(geometry.flip_y)));
-        let [left, top, right, bottom] = turned.bounds(full);
-        let turned = turned.then(Matrix::translate(-left, -top));
-        let [w, h] = [right - left, bottom - top];
-        let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
-        let tilted = corners.map(|[x, y]| {
-            let [x, y] = [x - w / 2.0, y - h / 2.0];
-            let tilt =
-                x / w * f64::from(geometry.horizontal) + y / h * f64::from(geometry.vertical);
-            let scale = 1.0 + tilt / 90.0;
-            [x / scale + w / 2.0, y / scale + h / 2.0]
-        });
-        let transform = turned
-            .then(Matrix::quad(corners, tilted))
-            .then(Matrix::translate(-w / 2.0, -h / 2.0))
-            .then(Matrix::rotate(geometry.straighten.into()))
-            .then(Matrix::translate(w / 2.0, h / 2.0));
+        let transform = geometry.transform(photo);
         let inverse = transform.inverse();
         let bounds = transform.bounds(full);
         let extent = [bounds[2] - bounds[0], bounds[3] - bounds[1]];
-        let ratio = [0.0, w / h, 1.0, 0.8, 1.5, 4.0 / 3.0, 16.0 / 9.0][geometry.ratio];
-        let mut span: [f64; 2] =
-            std::array::from_fn(|axis| extent[axis] * f64::from(geometry.size[axis]));
-        if ratio > 0.0 {
-            span[0] = span[0].min(span[1] * ratio);
-            span[1] = span[0] / ratio;
-        }
+        let mut span = geometry.span(photo, extent);
         let mut center: [f64; 2] = std::array::from_fn(|axis| {
             let [low, high] = [bounds[axis], bounds[axis + 2]];
             (low + extent[axis] * f64::from(geometry.center[axis]))
@@ -272,6 +456,11 @@ impl Layout {
             origin,
             to_photo: Matrix::translate(origin[0], origin[1]).then(inverse),
         }
+    }
+
+    /// Middle of the crop in the turned photo.
+    pub fn center(&self) -> [f64; 2] {
+        [0, 1].map(|axis| self.origin[axis] + f64::from(self.output[axis]) / 2.0)
     }
 
     /// The part of the photo that a rectangle of the output shows, as left, top, right, bottom.
@@ -348,5 +537,114 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Layout::new(PHOTO, &square).output, [3000, 3000]);
+    }
+
+    /// Where a point beside the middle of the crop is in the photo, with the photo's scale.
+    fn seen(geometry: &Geometry, start: &Layout, at: [f64; 2]) -> [f64; 2] {
+        let layout = Layout::new(PHOTO, geometry);
+        let zoom = f64::from(start.output[0]) / f64::from(layout.output[0]);
+        layout
+            .to_photo
+            .map([0, 1].map(|i| f64::from(layout.output[i]) / 2.0 + at[i] / zoom))
+    }
+
+    #[test]
+    fn reframing_keeps_the_photo_under_the_fingers() {
+        for flip_x in [false, true] {
+            for (turns, vertical) in [(0, 0.0), (1, 0.0), (2, 15.0)] {
+                let geometry = Geometry {
+                    turns,
+                    flip_x,
+                    vertical,
+                    straighten: 5.0,
+                    size: [0.4, 0.3],
+                    ..Default::default()
+                };
+                let start = Layout::new(PHOTO, &geometry);
+                let change = Reframe {
+                    straighten: 17.0,
+                    zoom: 1.5,
+                    from: [100.0, -50.0],
+                    to: [160.0, 20.0],
+                };
+                let next = geometry.reframed(PHOTO, &change);
+                let before = seen(&geometry, &start, change.from);
+                let after = seen(&next, &start, change.to);
+                let off = (before[0] - after[0]).hypot(before[1] - after[1]);
+                assert!(off < 2.0, "{before:?} {after:?}");
+                let output = Layout::new(PHOTO, &next).output;
+                for axis in 0..2 {
+                    let zoom = f64::from(start.output[axis]) / f64::from(output[axis]);
+                    assert!((zoom - 1.5).abs() < 0.01, "{zoom}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reframing_stops_at_the_edges_of_the_photo() {
+        for straighten in [0.0, -20.0, 45.0] {
+            for to in [[9000.0, 0.0], [-9000.0, 9000.0], [0.0, -9000.0]] {
+                let geometry = Geometry {
+                    straighten,
+                    size: [0.3, 0.3],
+                    ..Default::default()
+                };
+                let start = Layout::new(PHOTO, &geometry).output;
+                let mut change = Reframe {
+                    straighten,
+                    zoom: 1.0,
+                    from: [0.0; 2],
+                    to,
+                };
+                // It moves to the edge without getting smaller.
+                let moved = Layout::new(PHOTO, &geometry.reframed(PHOTO, &change));
+                for (a, b) in moved.output.into_iter().zip(start) {
+                    assert!(a.abs_diff(b) <= 1, "{:?} {start:?}", moved.output);
+                }
+                // Zooming out ends at the largest crop of the same shape.
+                change.zoom = 0.01;
+                let whole = Layout::new(PHOTO, &geometry.reframed(PHOTO, &change));
+                let [w, h] = whole.output.map(f64::from);
+                let shape = f64::from(start[0]) / f64::from(start[1]);
+                assert!((w / h - shape).abs() < 0.01 && w > 1500.0);
+                let [left, top, right, bottom] = whole.to_photo.bounds([0.0, 0.0, w, h]);
+                assert!(left > -1.0 && top > -1.0 && right < 4001.0 && bottom < 3001.0);
+            }
+        }
+    }
+
+    #[test]
+    fn pinching_the_whole_photo_out_changes_nothing() {
+        let change = Reframe {
+            straighten: 0.0,
+            zoom: 0.5,
+            from: [300.0, 200.0],
+            to: [-100.0, 80.0],
+        };
+        for photo in [PHOTO, [12000, 9001]] {
+            let geometry = Geometry::default().reframed(photo, &change);
+            assert_eq!(geometry, Geometry::default());
+        }
+    }
+
+    #[test]
+    fn straightening_and_back_restores_the_crop() {
+        let crop = Geometry {
+            size: [0.4, 0.2],
+            center: [0.25, 0.7],
+            ..Default::default()
+        };
+        for geometry in [Geometry::default(), crop] {
+            let mut turned = geometry;
+            for step in (1..=60).chain((0..60).rev()) {
+                turned = turned.straightened(PHOTO, step as f32 / 2.0);
+            }
+            let [before, after] = [geometry, turned].map(|g| Layout::new(PHOTO, &g));
+            assert_eq!(before.output, after.output);
+            for axis in 0..2 {
+                assert!((before.origin[axis] - after.origin[axis]).abs() < 0.5);
+            }
+        }
     }
 }

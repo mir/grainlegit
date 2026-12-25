@@ -52,7 +52,6 @@ if [[ "$command" == release ]]; then
   password_file="${GRAINLEGIT_RELEASE_PASSWORD_FILE:-$key_dir/release.pass}"
   test -r "$key" && test -r "$password_file"
   signature=(--ks "$key" --ks-pass "file:$password_file" --v4-signing-enabled false)
-  : "${GRAINLEGIT_SAM31_MODEL_DIR:?A release contains SAM 3.1}"
 else
   id="${GRAINLEGIT_APP_ID:-dev.grainlegit.test}"
   name="${GRAINLEGIT_APP_NAME:-Grainlegit Test}"
@@ -74,47 +73,15 @@ fi
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$sdk/ndk/$ndk_version/toolchains/llvm/prebuilt/$ndk_host/bin/aarch64-linux-android35-clang"
 (cd "$repo" && cargo build --locked --release --package grainlegit-app --lib --target aarch64-linux-android)
 
-# ONNX Runtime and Qualcomm's code for the NPU, straight from Maven Central.
-libraries="$repo/local/android-libraries"
-mkdir -p "$libraries"
-fetch() { # fetch <path> <sha256>
-  local file="$libraries/${1##*/}"
-  if ! shasum -a 256 -c <<<"$2  $file" >/dev/null 2>&1; then
-    curl -fL --retry 3 -o "$file.part" "https://repo1.maven.org/maven2/$1"
-    shasum -a 256 -c <<<"$2  $file.part" >/dev/null || { printf 'Checksum mismatch for %s\n' "$1" >&2; exit 1; }
-    mv "$file.part" "$file"
-  fi
-}
-fetch com/microsoft/onnxruntime/onnxruntime-android/1.29.0/onnxruntime-android-1.29.0.aar \
-  e97540ca78fe36f6fe2013f82843414fb843b6c7681fb04644cba5e1406662dd &
-fetch com/qualcomm/qti/onnxruntime-android-qnn/2.8.0/onnxruntime-android-qnn-2.8.0.aar \
-  de3206faf3e64f72eab0282e3697ff975ef61d4144aa4d3681892ef21cd638a2 &
-fetch com/qualcomm/qti/qnn-runtime/2.52.0/qnn-runtime-2.52.0.aar \
-  02fb79bc70368e86a27c4d26f54cb030f51575f18ee1cc9bd5f2fdf195b30f6c &
-for job in $(jobs -p); do wait "$job"; done
-[[ -f "$repo/local/ai-models/app/migan.onnx" ]] || "$repo/scripts/ai-models"
-
-rm -rf "$out/lib" "$out/jni" "$out/assets"
-mkdir -p "$out/lib/arm64-v8a" "$out/assets"
+rm -rf "$out/lib"
+mkdir -p "$out/lib/arm64-v8a"
 rm -f "$out/unaligned.apk"
-unzip -qjo "$libraries/onnxruntime-android-1.29.0.aar" jni/arm64-v8a/libonnxruntime.so -d "$out/lib/arm64-v8a"
-unzip -qjo "$libraries/onnxruntime-android-qnn-2.8.0.aar" 'jni/arm64-v8a/*.so' -d "$out/lib/arm64-v8a"
-# Only what the Hexagon v81 of the Snapdragon 8 Elite Gen 5 needs.
-unzip -qjo "$libraries/qnn-runtime-2.52.0.aar" 'jni/arm64-v8a/*.so' -d "$out/lib/arm64-v8a" \
-  -x '*/libQnnDsp*' '*/libQnnGpu.so' '*/libQnnHtpV6*' '*/libQnnHtpV7*' '*/libQnnHtpV85*'
-cp "$repo/local/ai-models/app/migan.onnx" "$out/assets/"
-cp -R "$repo/app/assets/licenses" "$out/assets/"
-if [[ -n "${GRAINLEGIT_SAM31_MODEL_DIR:-}" ]]; then
-  sam="$out/assets/models/sm8850/sam31"
-  mkdir -p "$sam"
-  cp "$GRAINLEGIT_SAM31_MODEL_DIR"/{click-decoder.onnx,sm8850/encoder-sm8850.onnx,sm8850/encoder-sm8850_qnn.bin} "$sam/"
-fi
 cp "$repo/target/aarch64-linux-android/release/libgrainlegit_app.so" "$out/lib/arm64-v8a/"
 "$tools/aapt2" compile --dir "$repo/app/res" -o "$out/resources.zip"
 sed "s/Grainlegit Test/$name/" "$repo/app/AndroidManifest.xml" > "$out/AndroidManifest.xml"
-"$tools/aapt2" link --manifest "$out/AndroidManifest.xml" --rename-manifest-package "$id" "$out/resources.zip" -I "$sdk/platforms/android-36/android.jar" -A "$out/assets" -0 onnx -0 bin -o "$out/unaligned.apk"
-# The NPU reads its libraries from files, so Android unpacks all of them when it installs the app.
-(cd "$out" && zip -q -r unaligned.apk lib)
+"$tools/aapt2" link --manifest "$out/AndroidManifest.xml" --rename-manifest-package "$id" "$out/resources.zip" -I "$sdk/platforms/android-36/android.jar" -o "$out/unaligned.apk"
+# Android loads the library straight from the APK, so it is not compressed.
+(cd "$out" && zip -q -0 -r unaligned.apk lib)
 "$tools/zipalign" -P 16 -f 4 "$out/unaligned.apk" "$apk"
 "$tools/apksigner" sign "${signature[@]}" "$apk"
 "$tools/zipalign" -c -P 16 4 "$apk"

@@ -1,7 +1,7 @@
-//! Asks Adreno GPUs to hold their top clock while a slider moves.
+//! Asks Adreno GPUs to hold their top clock while they render.
 //!
-//! Drawing for a slider comes in bursts of a few milliseconds. The GPU's governor sees it mostly
-//! idle and lowers the clock, which makes each burst take up to twice as long. wgpu has no API
+//! Renders come in bursts of a few milliseconds. The GPU's governor sees it mostly idle and lowers
+//! the clock, which makes each burst take up to three times as long. wgpu has no API
 //! for VK_QCOM_queue_perf_hint, so this opens the Vulkan device with the extension added.
 
 use ash::vk;

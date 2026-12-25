@@ -1,6 +1,6 @@
 //! Lays the controls out, and remembers where they can be touched.
 
-use super::{Action, CROP_ROW, Gesture, Notice, Osor, Page, Ruler, Screen, Target, Ui};
+use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
 use crate::edit::{FORMATS, NEUTRAL_CURVE, Tool, stock_name};
 use crate::gallery::Tab;
@@ -8,7 +8,7 @@ use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
 use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Item, Paint, Rect, Scene, Thumbnails};
-use crate::state::{Brush, Mode, Panel, Sheet, Work};
+use crate::state::{Mode, Panel, Sheet};
 use grainlegit_renderer::{FILM_MODEL, negative_stocks};
 
 const ADJUST: [Tool; 14] = [
@@ -65,16 +65,6 @@ impl Ui {
             Some(Mode::Crop { .. }) => 4.0 + 42.0 + 48.0 + 1.0 + 48.0 + 4.0,
             Some(Mode::Curves { .. }) => 8.0 + 148.0 + 48.0 + 8.0,
             Some(Mode::Balance { .. }) => 64.0,
-            Some(Mode::Erase) => {
-                let erase = self.state.erase.as_ref();
-                let ruler = erase.is_some_and(|erase| erase.brush != Brush::Tap);
-                let osor = match &self.osor {
-                    Osor::Settled => 0.0,
-                    Osor::Missing(Some(_)) => 48.0 + 18.0,
-                    _ => 48.0,
-                };
-                4.0 + if ruler { 42.0 } else { 0.0 } + 48.0 + osor + 1.0 + 52.0 + 4.0
-            }
             None => self.panel_height() + 10.0 + 64.0,
         };
         // Even, so that the photo stays aligned to whole pixels.
@@ -137,12 +127,6 @@ impl Ui {
         self.targets = canvas.targets;
         Scene {
             edit: preview.native(),
-            retouches: preview.retouches,
-            mask: self
-                .state
-                .erase
-                .as_ref()
-                .map(|erase| erase.selection.mask.clone()),
             geometry: if cropping {
                 Geometry::default()
             } else {
@@ -207,18 +191,9 @@ impl Ui {
                 Mode::Crop { .. } => "Crop",
                 Mode::Curves { .. } => "Curves",
                 Mode::Balance { .. } => "White balance",
-                Mode::Erase => "Erase",
             };
-            let mut left = self.dp(64.0);
-            if let Some(erase) = &self.state.erase {
-                let center = [left + button / 2.0, middle];
-                self.glass(canvas, Rect::around(center, button, button), button, TINT);
-                let undo = erase.can_undo().then_some(Action::Undo);
-                self.icon_button(canvas, Icon::Undo, center, undo);
-                left += button + self.dp(8.0);
-            }
             let width = canvas.text_width(title, TITLE, true) + self.dp(28.0);
-            let pill = Rect::new(left, middle - self.dp(18.0), width, self.dp(36.0));
+            let pill = Rect::new(self.dp(64.0), middle - self.dp(18.0), width, self.dp(36.0));
             self.glass(canvas, pill, button, TINT);
             canvas.centered(title, pill.center(), TITLE, true, INK);
 
@@ -230,9 +205,6 @@ impl Ui {
             canvas.centered("Apply", apply.center(), BODY, true, color);
             if ready {
                 canvas.target(apply, Target::Act(Action::Apply));
-            }
-            if mode == Mode::Erase {
-                self.lay_out_compare(canvas, [apply.x - self.dp(8.0), middle]);
             }
             return;
         }
@@ -410,43 +382,19 @@ impl Ui {
     }
 
     fn lay_out_message(&self, canvas: &mut Canvas<Target>) {
-        let work = self.work();
         let message = match (&self.message, self.screen) {
-            _ if work.is_some() => work.unwrap_or_default(),
             (Some(message), _) => message,
             (None, Screen::Opening) => "Opening photo…",
             (None, Screen::Gallery | Screen::Editor(_)) => return,
         };
         let width = canvas.text_width(message, BODY, false) + self.dp(32.0);
-        let mut middle = self.area().center();
-        if work.is_some() {
-            // Out of the way of what it is about.
-            middle[1] = self.insets[0] + self.dp(56.0 + 12.0 + 18.0);
-        }
-        let pill = Rect::around(middle, width, self.dp(36.0));
+        let pill = Rect::around(self.area().center(), width, self.dp(36.0));
         canvas.paint(pill, self.dp(18.0), TINT, Paint::Glass);
         canvas.centered(message, pill.center(), BODY, false, INK);
     }
 
     /// The crop window, or the area measured for white balance.
     fn lay_out_overlay(&self, canvas: &mut Canvas<Target>) {
-        if let Some(erase) = &self.state.erase {
-            let work = self.work().and(Some(erase.work));
-            let photo = self.photo_rect();
-            let shade = |alpha: f32| [ACCENT[0], ACCENT[1], ACCENT[2], alpha / 255.0];
-            match work {
-                // The new fill shows under the waves.
-                Some(Some(Work::Refining)) => {}
-                Some(Some(Work::Removing)) => canvas.paint(photo, 0.0, shade(56.0), Paint::Mask),
-                _ => canvas.paint(photo, 0.0, shade(140.0), Paint::Mask),
-            }
-            if let Some(work) = work {
-                let phase = (self.now / 1.55).fract() as f32;
-                let masked = matches!(work, Some(Work::Removing | Work::Refining));
-                let waves = Paint::Waves { phase, masked };
-                canvas.paint(photo, 0.0, [1.0, 1.0, 1.0, 0.13], waves);
-            }
-        }
         if let Some((window, photo)) = self.crop_window() {
             const SHADE: Color = [0.063, 0.063, 0.063, 0.67];
             let [below, beside] = [window.bottom(), window.right()];
@@ -510,10 +458,6 @@ impl Ui {
                 self.glass(canvas, dock, radius, TINT);
                 self.lay_out_curves(canvas, dock, &points[channel], channel);
             }
-            Some(Mode::Erase) => {
-                self.glass(canvas, dock, radius, TINT);
-                self.lay_out_erase(canvas, dock);
-            }
             Some(Mode::Balance { sample, .. }) => {
                 self.glass(canvas, dock, radius, TINT);
                 let middle = dock.center()[1];
@@ -542,133 +486,6 @@ impl Ui {
                 }
             }
         }
-    }
-
-    fn lay_out_erase(&mut self, canvas: &mut Canvas<Target>, dock: Rect) {
-        let can_find = self.can_find;
-        let Some(erase) = &mut self.state.erase else {
-            return;
-        };
-        let (brush, radius) = (erase.brush, erase.radius);
-        let idle = erase.idle();
-        let selected = idle && erase.selection.bounds.is_some();
-        let mut chips = Vec::new();
-        let size = Tool::BrushSize.display(radius);
-        for (title, value) in [
-            ("Tap to select", Brush::Tap),
-            ("Brush", Brush::Add),
-            ("Erase brush", Brush::Subtract),
-        ] {
-            let chip = Chip {
-                selected: brush == value,
-                ..Chip::new(title, Action::Brush(value))
-            };
-            match value {
-                Brush::Tap if can_find => chips.push(chip),
-                Brush::Tap => {}
-                _ => chips.push(chip.value(&size)),
-            }
-        }
-        if let Some(last) = erase.refined() {
-            if last.detail.is_some() {
-                chips.push(Chip {
-                    selected: last.use_detail,
-                    ..Chip::new("Detail", Action::RemovalDetail)
-                });
-            }
-            if last.grain.is_some() {
-                chips.push(Chip {
-                    selected: last.use_grain,
-                    ..Chip::new("Grain", Action::RemovalGrain)
-                });
-            }
-        }
-        let mut y = dock.y + self.dp(4.0);
-        if brush != Brush::Tap {
-            let ruler = Rect::new(
-                dock.x + self.dp(14.0),
-                y,
-                dock.width - self.dp(28.0),
-                self.dp(42.0),
-            );
-            let spec = Tool::BrushSize.spec();
-            self.lay_out_ruler(
-                canvas,
-                ruler,
-                Tool::BrushSize,
-                radius,
-                spec.initial,
-                spec.max,
-            );
-            y += ruler.height;
-        }
-        let row = Rect::new(dock.x, y, dock.width, self.dp(48.0));
-        self.lay_out_chips(canvas, row, (dock, self.dp(26.0)), CROP_ROW, &chips);
-        y += row.height;
-        let ends = [dock.x + self.dp(14.0), dock.right() - self.dp(14.0)];
-        let middle = y + self.dp(24.0);
-        match &self.osor {
-            Osor::Settled => {}
-            Osor::Loading(share) => {
-                let title = format!("OSOR {}%", (share * 100.0) as u32);
-                canvas.text(&title, [ends[0] + self.dp(8.0), middle], SMALL, true, MUTED);
-                let cancel = self.text_button(
-                    canvas,
-                    "Cancel",
-                    dock.right(),
-                    middle,
-                    Action::CancelDownload,
-                );
-                let bar = [ends[0] + self.dp(84.0), cancel];
-                let done = bar[0] + (bar[1] - bar[0]) * share.clamp(0.0, 1.0);
-                let line = |canvas: &mut Canvas<Target>, end, color| {
-                    canvas.line([bar[0], middle], [end, middle], self.dp(4.0), color);
-                };
-                line(canvas, bar[1], SELECTED);
-                line(canvas, done, ACCENT);
-                y += self.dp(48.0);
-            }
-            Osor::Missing(error) => {
-                let title = match error {
-                    None => "Download OSOR · 4.3 GiB",
-                    Some(_) => "Retry OSOR download",
-                };
-                let width = canvas.text_width(title, BODY, true) + self.dp(32.0);
-                let action = Action::Show(Sheet::License);
-                self.text_button(canvas, title, dock.x + width, middle, action);
-                y += self.dp(48.0);
-                if let Some(error) = error {
-                    let width = dock.width - self.dp(32.0);
-                    let error = canvas.fitted(error, SMALL, false, width);
-                    let start = [dock.x + self.dp(16.0), y + self.dp(4.0)];
-                    canvas.text(&error, start, SMALL, false, MUTED);
-                    y += self.dp(18.0);
-                }
-            }
-        }
-        canvas.line([ends[0], y], [ends[1], y], self.dp(1.0), DIVIDER);
-        let middle = y + self.dp(27.0);
-        let button = |canvas: &mut Canvas<Target>, title, left: f32, action| {
-            let width = canvas.text_width(title, BODY, true) + self.dp(36.0);
-            let rect = Rect::new(left, middle - self.dp(20.0), width, self.dp(40.0));
-            if selected {
-                canvas.target(rect, Target::Act(action));
-            }
-            rect
-        };
-        let clear = button(canvas, "Clear", dock.x, Action::ClearSelection);
-        let color = if selected { INK } else { DISABLED };
-        canvas.centered("Clear", clear.center(), BODY, true, color);
-        let width = canvas.text_width("Remove", BODY, true) + self.dp(36.0);
-        let left = dock.right() - self.dp(12.0) - width;
-        let remove = button(canvas, "Remove", left, Action::Remove);
-        let (back, color) = if selected {
-            (ACCENT, DARK)
-        } else {
-            (WELL, DISABLED)
-        };
-        canvas.fill(remove, remove.height, back);
-        canvas.centered("Remove", remove.center(), BODY, true, color);
     }
 
     /// A button that ends at `right`. Returns where it starts.
@@ -787,8 +604,7 @@ impl Ui {
     }
 
     fn lay_out_tabs(&self, canvas: &mut Canvas<Target>, bar: Rect) {
-        const TABS: [(&str, Icon); 4] = [
-            ("Erase", Icon::Erase),
+        const TABS: [(&str, Icon); 3] = [
             ("Lens", Icon::Lens),
             ("Film", Icon::Film),
             ("Adjust", Icon::Adjust),
@@ -797,14 +613,14 @@ impl Ui {
         let inner = bar.inset(self.dp(4.0), self.dp(4.0));
         let width = inner.width / TABS.len() as f32;
         let droplet = Rect::new(
-            inner.x + (self.tab.value + 1.0) * width,
+            inner.x + self.tab.value * width,
             inner.y,
             width,
             inner.height,
         );
         canvas.fill(droplet, inner.height, [1.0, 1.0, 1.0, 0.14]);
         for (index, (title, icon)) in TABS.into_iter().enumerate() {
-            let near = 1.0 - (self.tab.value + 1.0 - index as f32).abs().min(1.0);
+            let near = 1.0 - (self.tab.value - index as f32).abs().min(1.0);
             let shade = MUTED[0] + (1.0 - MUTED[0]) * near;
             let color = [shade, shade, shade, 1.0];
             let x = inner.x + (index as f32 + 0.5) * width;

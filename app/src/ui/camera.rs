@@ -31,15 +31,6 @@ impl Ui {
     pub(super) fn fit(&self) -> f32 {
         let frame = self.frame().map(|v| v as f32);
         let area = self.area();
-        let area = if matches!(self.state.mode, Some(Mode::Crop { .. })) {
-            // Room for the fingers around the handles.
-            area.inset(
-                self.dp(36.0).min(area.width / 3.0),
-                self.dp(60.0).min(area.height / 3.0),
-            )
-        } else {
-            area
-        };
         (area.width / frame[0]).min(area.height / frame[1]).min(1.0)
     }
 
@@ -49,11 +40,38 @@ impl Ui {
     }
 
     pub(super) fn can_zoom(&self) -> bool {
-        matches!(self.state.mode, None | Some(Mode::Erase))
+        self.state.mode.is_none()
+    }
+
+    /// The camera that shows the crop as large as fits, in the middle.
+    pub(super) fn crop_camera(&self) -> Option<([f32; 2], f32)> {
+        let (whole, crop) = self.crop_layouts()?;
+        let area = self.area();
+        // Room for the fingers around the handles.
+        let area = area.inset(
+            self.dp(36.0).min(area.width / 3.0),
+            self.dp(60.0).min(area.height / 3.0),
+        );
+        let [width, height] = crop.output.map(|v| v as f32);
+        let center = [0, 1].map(|i| (crop.center()[i] - whole.origin[i]) as f32);
+        Some((center, (area.width / width).min(area.height / height)))
     }
 
     /// Frame pixel in the middle of the area, and the scale.
     pub(super) fn camera(&self) -> ([f32; 2], f32) {
+        if let Some((center, scale)) = self.crop_camera() {
+            // After a corner moved, the view glides from where it was held.
+            let (held, held_scale) = self.crop_held;
+            let share = self.crop_hold.value;
+            return if share == 0.0 {
+                (center, scale)
+            } else {
+                (
+                    [0, 1].map(|i| center[i] + (held[i] - center[i]) * share),
+                    scale * (held_scale / scale).powf(share),
+                )
+            };
+        }
         let frame = self.frame().map(|v| v as f32);
         let fit = self.fit();
         let (center, scale) = match self.zoom {
@@ -120,14 +138,19 @@ impl Ui {
         Rect::new(x, y, frame[0] * scale, frame[1] * scale)
     }
 
-    /// The crop on the screen.
-    pub(super) fn crop_window(&self) -> Option<(Rect, Rect)> {
+    /// The whole photo and the crop, while cropping.
+    fn crop_layouts(&self) -> Option<(Layout, Layout)> {
         let (Some(Mode::Crop { geometry, .. }), Some(photo)) = (self.state.mode, self.photo())
         else {
             return None;
         };
         let whole = Layout::new(photo, &geometry.without_crop());
-        let crop = Layout::new(photo, &geometry);
+        Some((whole, Layout::new(photo, &geometry)))
+    }
+
+    /// The crop on the screen, and the whole photo.
+    pub(super) fn crop_window(&self) -> Option<(Rect, Rect)> {
+        let (whole, crop) = self.crop_layouts()?;
         let bounds = self.photo_rect();
         let (_, scale) = self.camera();
         let [x, y] = [0, 1].map(|i| (crop.origin[i] - whole.origin[i]) as f32 * scale);

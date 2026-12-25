@@ -2,14 +2,10 @@
 
 use crate::geometry::{Geometry, Layout, Matrix};
 use crate::painter::{Painter, THUMBNAIL_EDGE, glass};
-use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, fit};
-use crate::removal::{Read, SIDE};
-use crate::retouch::{Retouch, Store, fill_gain};
+use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, Read, fit};
 use crate::scene::{Rect, Scene, Thumbnails};
-use grainlegit_renderer::{Developed, Edit, Export, Film, Gain, Memo, Patch, Pixels, Tile, View};
-use std::borrow::Cow;
+use grainlegit_renderer::{Developed, Edit, Export, Film, Memo, Pixels, Tile, View};
 use std::path::Path;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Grain {
@@ -26,17 +22,14 @@ type Seen = [u64; 2];
 pub struct Engine {
     film: Film,
     painter: Painter,
-    store: Arc<Store>,
     // Each stage below reads the one that its key names the version of. See [Memo].
-    photo: Memo<(), Photo>,
-    /// What was removed from the photo that the film has, and how to draw it.
-    patches: Memo<(u64, Vec<Retouch>), Arc<Vec<Patch>>>,
+    /// Size of the open photo and of its preview.
+    photo: Memo<(), ([u32; 2], [u32; 2])>,
     framed: Memo<(u64, Geometry), ()>,
     detail: Memo<(u64, DetailKey), ()>,
     developed: Memo<(Seen, Edit, View), (Grain, Option<wgpu::BindGroup>)>,
-    /// The masks that took another size, and the glass that the backdrop was blurred for.
-    backdrop: Memo<(u64, u64, Vec<Rect>), ()>,
-    resized: u64,
+    /// The glass that the backdrop was blurred for.
+    backdrop: Memo<(u64, Vec<Rect>), ()>,
     /// How many thumbnails are done.
     thumbnails: Memo<(u64, Thumbnails, Geometry), usize>,
 }
@@ -54,23 +47,11 @@ fn preview_matrix(layout: &Layout, extent: [u32; 2], base: [u32; 2]) -> Matrix {
         .then(ratio(base, layout.photo))
 }
 
-/// The gain map of a photo without what was removed from it.
-fn filled_gain<'a>(photo: &'a Photo, patches: &[Patch]) -> Option<Cow<'a, Gain>> {
-    let gain = photo.gain.as_deref()?;
-    if patches.is_empty() {
-        return Some(Cow::Borrowed(gain));
-    }
-    let mut filled = gain.clone();
-    fill_gain(&mut filled.rgba, gain.extent, photo.source.size(), patches);
-    Some(Cow::Owned(filled))
-}
-
 impl Engine {
-    /// `store` has the patches that scenes name, and `compiled` is the file for compiled shaders.
+    /// `compiled` is the file for compiled shaders.
     pub fn new(
         adapter: &wgpu::Adapter,
         format: wgpu::TextureFormat,
-        store: Arc<Store>,
         compiled: Option<&Path>,
     ) -> Result<Self, String> {
         let film = Film::new(adapter, format, compiled)?;
@@ -80,14 +61,11 @@ impl Engine {
         Ok(Self {
             painter,
             film,
-            store,
             photo: Memo::default(),
-            patches: Memo::default(),
             framed: Memo::default(),
             detail: Memo::default(),
             developed: Memo::default(),
             backdrop: Memo::default(),
-            resized: 0,
             thumbnails: Memo::default(),
         })
     }
@@ -115,40 +93,20 @@ impl Engine {
     }
 
     /// The next scene shows this photo.
-    pub fn open(&mut self, photo: &Photo) {
-        self.photo.keep((), photo.clone());
-    }
-
-    /// Size of the open photo and of its preview.
-    fn sizes(&self) -> Option<([u32; 2], [u32; 2])> {
-        let photo = self.photo.value()?;
-        Some((photo.source.size(), photo.extent))
-    }
-
-    /// Gives the film the open photo without what was removed from it.
-    fn retouch(&mut self, retouches: &[Retouch]) -> Result<(), String> {
-        let Some(photo) = self.photo.value() else {
-            return Ok(());
-        };
-        let key = (self.photo.version(), retouches.to_vec());
-        if self.patches.find(&key).is_some() {
-            return Ok(());
-        }
-        let patches = Arc::new(self.store.patches(retouches)?);
-        let gain = filled_gain(photo, &patches);
+    pub fn open(&mut self, photo: &Photo) -> Result<(), String> {
+        self.photo.forget();
         self.film
-            .open(photo.pixels(&patches), gain.as_deref(), photo.seed)?;
-        self.patches.keep(key, patches);
+            .open(photo.pixels(), photo.gain.as_deref(), photo.seed)?;
+        self.photo.keep((), (photo.source.size(), photo.extent));
         Ok(())
     }
 
     /// Crops and turns the photo as the scene needs it.
-    fn frame(&mut self, geometry: Geometry, retouches: &[Retouch]) -> Result<(), String> {
-        self.retouch(retouches)?;
-        let Some((size, base)) = self.sizes() else {
+    fn frame(&mut self, geometry: Geometry) -> Result<(), String> {
+        let Some(&(size, base)) = self.photo.value() else {
             return Ok(());
         };
-        let key = (self.patches.version(), geometry);
+        let key = (self.photo.version(), geometry);
         if self.framed.find(&key).is_some() {
             return Ok(());
         }
@@ -163,7 +121,7 @@ impl Engine {
     /// The part of the frame that a full-size view still needs.
     pub fn missing_detail(&self, scene: &Scene) -> Option<DetailKey> {
         const SPARE: u32 = 48;
-        let (size, _) = self.sizes()?;
+        let &(size, _) = self.photo.value()?;
         let view = &scene.view;
         if scene.page.is_some() || view.scale != 1.0 || view.warp.is_some() || view.compare {
             return None;
@@ -218,10 +176,6 @@ impl Engine {
             extent,
             rgba,
             region,
-            patches: match self.patches.value() {
-                Some(patches) if !detail.rgba.is_empty() => patches,
-                _ => &[],
-            },
         };
         self.film.detail(
             pixels,
@@ -239,7 +193,7 @@ impl Engine {
         if scene.page.is_some() {
             return Ok(Grain::Exact);
         }
-        self.frame(scene.geometry, &scene.retouches)?;
+        self.frame(scene.geometry)?;
         let seen = [self.framed.version(), self.detail.version()];
         let key = (seen, scene.edit, scene.view);
         if let (Some(last), Some((grain, _))) = (self.developed.key(), self.developed.value())
@@ -259,12 +213,12 @@ impl Engine {
 
     /// Renders one more thumbnail, and returns whether there was one to render.
     pub fn thumbnail(&mut self, scene: &Scene) -> Result<bool, String> {
-        let (Some(wanted), Some((size, base))) = (&scene.thumbnails, self.sizes()) else {
+        let (Some(wanted), Some(&(size, base))) = (&scene.thumbnails, self.photo.value()) else {
             self.thumbnails.forget();
             return Ok(false);
         };
         let geometry = &scene.geometry;
-        let key = (self.patches.version(), wanted.clone(), *geometry);
+        let key = (self.photo.version(), wanted.clone(), *geometry);
         if self.thumbnails.find(&key).is_none() {
             self.painter.forget_thumbnails();
             self.thumbnails.keep(key, 0);
@@ -292,14 +246,11 @@ impl Engine {
         photo: &Photo,
         edit: &Edit,
         geometry: &Geometry,
-        retouches: &[Retouch],
     ) -> Result<(), String> {
-        let patches = self.store.patches(retouches)?;
         let layout = Layout::new(photo.source.size(), geometry);
         let extent = fit(layout.output, PREVIEW_EDGE);
         let matrix = preview_matrix(&layout, extent, photo.extent).floats();
-        let gain = filled_gain(photo, &patches);
-        let (pixels, gain) = (photo.pixels(&patches), gain.as_deref());
+        let (pixels, gain) = (photo.pixels(), photo.gain.as_deref());
         let target = self.painter.page(layer);
         self.film
             .page(target, pixels, gain, photo.seed, edit, extent, matrix)
@@ -311,65 +262,22 @@ impl Engine {
     }
 
     /// Starts an export of the open photo at full size.
-    pub fn export(
-        &mut self,
-        edit: Edit,
-        geometry: &Geometry,
-        retouches: &[Retouch],
-    ) -> Result<Export, String> {
-        self.retouch(retouches)?;
-        let (size, base) = self.sizes().ok_or("No photo is open")?;
+    pub fn export(&self, edit: Edit, geometry: &Geometry) -> Result<Export, String> {
+        let &(size, base) = self.photo.value().ok_or("No photo is open")?;
         let layout = Layout::new(size, geometry);
         let extent = fit(layout.output, PREVIEW_EDGE);
         let matrix = preview_matrix(&layout, extent, base).floats();
-        let patches = self.patches.value().cloned().unwrap_or_default();
-        self.film
-            .export(edit, layout.output, extent, matrix, patches)
+        self.film.export(edit, layout.output, extent, matrix)
     }
 
-    /// Resamples pixels for a model or a measurement, as RGB.
+    /// Resamples pixels for a measurement, as RGB.
     pub fn read(&self, read: &Read) -> Result<Vec<u8>, String> {
-        match read {
-            Read::Photo {
-                extent,
-                rgba,
-                region,
-                retouches,
-                size,
-                matrix,
-            } => {
-                let pixels = Pixels {
-                    extent: *extent,
-                    rgba,
-                    region: *region,
-                    patches: &self.store.patches(retouches)?,
-                };
-                self.film.source(&pixels, *size, matrix.floats())
-            }
-            Read::Grain {
-                film,
-                seed,
-                frame,
-                rgba,
-                area,
-                outer,
-                matrix,
-            } => {
-                let side = SIDE as u32;
-                let tile = Tile {
-                    pixels: Some(Pixels {
-                        extent: [side; 2],
-                        rgba,
-                        region: [0, 0, side, side],
-                        patches: &[],
-                    }),
-                    area: *area,
-                    outer: *outer,
-                    matrix: matrix.floats(),
-                };
-                self.film.residual(film, *frame, *seed, &tile)
-            }
-        }
+        let pixels = Pixels {
+            extent: read.extent,
+            rgba: &read.rgba,
+            region: read.region,
+        };
+        self.film.source(&pixels, read.size, read.matrix.floats())
     }
 
     /// Renders the `inner` part (left, top, right, bottom) of an export from the pixels around it.
@@ -387,7 +295,6 @@ impl Engine {
                     extent: detail.extent,
                     rgba: &detail.rgba,
                     region: detail.region,
-                    patches: export.patches(),
                 }),
                 area: size(inner),
                 outer: size(detail.key.area),
@@ -396,9 +303,9 @@ impl Engine {
         )
     }
 
-    /// Holds the GPU's top clock until it is lowered again.
-    pub fn raise_clock(&self, raised: bool) {
-        self.film.raise_clock(raised);
+    /// Lets the GPU save power until the next render.
+    pub fn lower_clock(&self) {
+        self.film.lower_clock();
     }
 
     pub fn paint(&mut self, scene: &Scene, target: &wgpu::TextureView) {
@@ -406,15 +313,9 @@ impl Engine {
             .film
             .device()
             .create_command_encoder(&Default::default());
-        let film = &self.film;
-        if let Some(mask) = &scene.mask
-            && self.painter.set_mask(film.device(), film.queue(), mask)
-        {
-            self.resized += 1;
-        }
         let glass = glass(scene);
         let moves = scene.page.is_some() || !scene.beside.is_empty();
-        let key = (self.developed.version(), self.resized, glass);
+        let key = (self.developed.version(), glass);
         if moves || self.backdrop.find(&key).is_none() {
             let photo = self.developed.value().and_then(|(_, photo)| photo.as_ref());
             let film = &self.film;

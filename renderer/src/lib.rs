@@ -4,7 +4,6 @@
 //! which has a module of its own and knows only `gpu`, not the others.
 
 mod compiled;
-mod detail;
 mod develop;
 mod edit;
 mod emulsion;
@@ -14,7 +13,6 @@ mod gpu;
 pub mod jpeg;
 mod lens;
 mod memo;
-mod patch;
 mod pipeline;
 mod plate;
 mod present;
@@ -28,14 +26,12 @@ mod clock;
 #[cfg(all(test, target_os = "macos"))]
 mod pipeline_test;
 
-pub use detail::{Gap, refine};
 pub use edit::{Adjust, Edit, Lens};
 pub use emulsion::auto_grain_size;
-pub use film::{Developed, Export, Film, Tile};
+pub use film::{Developed, Export, Film, Pixels, Tile};
 pub use gain::Gain;
 pub use gpu::interrupt;
 pub use memo::Memo;
-pub use patch::{Layer, Patch, PatchGrain, Pixels};
 pub use present::View;
 pub use settings::{FILM_MODEL, Settings, Stock, negative_stocks};
 pub use white_balance::{Sample, white_balance};

@@ -1,23 +1,18 @@
-//! What the controls do, and what the models found.
+//! What the controls do.
 
-use super::{Action, Osor, Request, STOCK_ROW, Ui, WORK_SHOWS};
+use super::{Action, Request, STOCK_ROW, Ui};
 use crate::edit::Tool;
 use crate::gallery::Tab;
 use crate::geometry::Geometry;
 use crate::motion::Scroll;
-use crate::retouch::Retouch;
-use crate::selection::Segmentation;
-use crate::state::{Erase, Mode, Sheet, Work};
+use crate::state::{Mode, Sheet};
 use grainlegit_renderer::{FILM_MODEL, Sample};
 
 impl Ui {
     pub(super) fn act(&mut self, action: Action) {
         let state = &mut self.state;
         match action {
-            Action::Undo => match &mut state.erase {
-                Some(erase) => erase.undo(),
-                None => state.undo(),
-            },
+            Action::Undo => state.undo(),
             Action::Redo => state.redo(),
             Action::Cancel => {
                 state.cancel();
@@ -38,49 +33,10 @@ impl Ui {
                 self.tab.target = panel as usize as f32;
             }
             Action::Tool(tool) => state.select_tool(tool),
-            Action::Erase => {
-                self.tab.target = state.panel as usize as f32;
-                let frame = self.frame();
-                self.state.start_erasing(frame, self.can_find);
-                self.message = None;
+            Action::Crop => {
+                state.crop();
+                self.crop_hold.jump(0.0);
             }
-            Action::Brush(brush) => {
-                if let Some(erase) = &mut state.erase {
-                    erase.brush = brush;
-                }
-            }
-            Action::RemovalDetail | Action::RemovalGrain => {
-                let erase = state.erase.as_mut().filter(|erase| erase.idle());
-                if let Some(last) = erase.and_then(Erase::refined) {
-                    if action == Action::RemovalDetail {
-                        last.use_detail ^= true;
-                    } else {
-                        last.use_grain ^= true;
-                    }
-                }
-            }
-            Action::ClearSelection => {
-                if let Some(erase) = &mut state.erase {
-                    erase.selection.clear();
-                }
-            }
-            Action::Remove => {
-                if let Some(erase) = &mut state.erase
-                    && erase.idle()
-                    && erase.selection.bounds.is_some()
-                {
-                    erase.work = Some(Work::Removing);
-                    self.message = None;
-                    self.requests.push(Request::Remove);
-                }
-            }
-            Action::Download => {
-                state.sheet = None;
-                self.osor = Osor::Loading(0.0);
-                self.requests.push(Request::Download);
-            }
-            Action::CancelDownload => self.requests.push(Request::CancelDownload),
-            Action::Crop => state.crop(),
             Action::AutoGrain => {
                 let frame = self.frame();
                 let state = &mut self.state;
@@ -210,74 +166,5 @@ impl Ui {
                 Err(error) => self.message = Some(error),
             }
         }
-    }
-
-    /// The session with this number, if it still runs.
-    fn erasing(&mut self, number: u64) -> Option<&mut Erase> {
-        let erase = self.state.erase.as_mut();
-        erase.filter(|erase| erase.number == number)
-    }
-
-    /// Takes the object that a tap found.
-    pub fn found(&mut self, number: u64, found: Result<Segmentation, String>) {
-        let Some(erase) = self.erasing(number) else {
-            return;
-        };
-        erase.work = None;
-        self.message = match found {
-            Ok(found) if found.found => {
-                erase.selection.add(&found);
-                None
-            }
-            Ok(_) => Some("No object found there. Try Brush.".into()),
-            Err(_) => Some("Could not select the object. Try Brush.".into()),
-        };
-    }
-
-    /// Takes the first fill of a removal. `better` tells whether another one follows.
-    pub fn filled(&mut self, number: u64, fill: Result<Retouch, String>, better: bool) {
-        let Some(erase) = self.erasing(number) else {
-            return;
-        };
-        erase.work = None;
-        match fill {
-            Ok(retouch) => {
-                erase.draft.push(retouch);
-                if better {
-                    erase.work = Some(Work::Refining);
-                } else {
-                    erase.selection.reset();
-                }
-            }
-            Err(error) => self.message = Some(error),
-        }
-    }
-
-    /// Takes the better fill in place of the first.
-    pub fn refined(&mut self, number: u64, fill: Result<Retouch, String>) {
-        let Some(erase) = self.erasing(number) else {
-            return;
-        };
-        erase.work = None;
-        erase.selection.reset();
-        match fill {
-            Ok(retouch) => {
-                erase.draft.pop();
-                erase.draft.push(retouch);
-            }
-            Err(error) => self.message = Some(format!("Kept the quick fill: {error}")),
-        }
-    }
-
-    /// What the app works on, if that takes long enough to tell.
-    pub(super) fn work(&self) -> Option<&'static str> {
-        self.working
-            .filter(|since| self.now - since >= WORK_SHOWS)?;
-        Some(match self.state.erase.as_ref()?.work {
-            None => "Preparing selection…",
-            Some(Work::Finding) => "Finding object…",
-            Some(Work::Removing) => "Removing…",
-            Some(Work::Refining) => "Refining…",
-        })
     }
 }

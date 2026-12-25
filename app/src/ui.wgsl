@@ -13,8 +13,7 @@ struct Screen {
 @group(0) @binding(4) var thumbnails: texture_2d_array<f32>;
 @group(0) @binding(5) var pictures: texture_2d_array<f32>;
 @group(0) @binding(6) var pages: texture_2d_array<f32>;
-@group(0) @binding(7) var mask: texture_2d<f32>;
-@group(0) @binding(8) var filtering: sampler;
+@group(0) @binding(7) var filtering: sampler;
 
 const FILL = 0u;
 const GLASS = 1u;
@@ -25,8 +24,6 @@ const LINE = 5u;
 const THUMBNAIL = 6u;
 const PICTURE = 7u;
 const PAGE = 8u;
-const MASK = 9u;
-const WAVES = 10u;
 
 struct Quad {
     @builtin(position) pixel: vec4<f32>,
@@ -122,16 +119,6 @@ fn shade(quad: Quad) -> @location(0) vec4<f32> {
     if quad.kind == PAGE {
         let uv = (pixel - quad.rect.xy) / quad.rect.zw * quad.data.xy;
         color = vec4(textureSampleLevel(pages, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
-    }
-    if quad.kind == MASK || quad.kind == WAVES && quad.data.y > 0.0 {
-        let uv = (pixel - quad.rect.xy) / quad.rect.zw;
-        color.a *= textureSampleLevel(mask, filtering, uv, 0.0).r;
-    }
-    if quad.kind == WAVES {
-        let p = pixel / (116.0 * screen.density);
-        let wave = p.y + 0.25 * p.x + 0.19 * sin(2.4 * p.x);
-        let crest = 0.5 + 0.5 * cos(6.283185 * (wave - quad.data.x));
-        color.a *= crest * crest * crest;
     }
     if quad.kind == RING {
         color.a *= clamp(side.x + quad.sizes.z + 0.5, 0.0, 1.0);

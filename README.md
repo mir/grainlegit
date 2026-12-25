@@ -4,17 +4,16 @@
 
 **Real film grain and real lens character, rendered live on your phone.**
 
-Grainlegit doesn't lay a grain texture over your photo. It exposes the photo onto a simulated film negative, grows grain from dye clouds in each colour layer, and scans the result. All of this runs on the phone's GPU fast enough to follow your finger on a slider. Add an aperture-controlled lens look and AI object removal, all on the device, and your photos never leave the phone.
+Grainlegit doesn't lay a grain texture over your photo. It exposes the photo onto a simulated film negative, grows grain from dye clouds in each colour layer, and scans the result. All of this runs on the phone's GPU fast enough to follow your finger on a slider. Add an aperture-controlled lens look, all on the device, and your photos never leave the phone.
 
 **[Download the latest APK](https://github.com/mir/grainlegit/releases/latest)** · Android 16 or later · built for Snapdragon 8 Elite Gen 5 (SM8850)
 
 <p align="center">
-  <img src="docs/readme/screen-film.webp" width="24%" alt="Grainlegit's Film tab: a railway landscape on Kodak Gold 200 with floating glass controls">
-  <img src="docs/readme/screen-stocks.webp" width="24%" alt="The Film stock sheet showing live previews of Portra 400 and Gold 200 over the photo">
-  <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow and softness">
-  <img src="docs/readme/screen-erase.webp" width="24%" alt="Erase after OSOR removed the train and its shadow">
+  <img src="docs/readme/screen-film.webp" width="32%" alt="Grainlegit's Film tab: a railway landscape on Kodak Gold 200 with floating glass controls">
+  <img src="docs/readme/screen-stocks.webp" width="32%" alt="The Film stock sheet showing live previews of Portra 400 and Gold 200 over the photo">
+  <img src="docs/readme/screen-lens.webp" width="32%" alt="The Lens tab at f/1.4 with vignette, glow and softness">
   <br>
-  <sub>Film, stock picker, Lens and Erase in Grainlegit 0.15 on a Xiaomi 17 Ultra.</sub>
+  <sub>Film, stock picker and Lens in Grainlegit 0.15 on a Xiaomi 17 Ultra.</sub>
 </p>
 
 ## Why it looks real
@@ -123,20 +122,10 @@ Open **Lens** and drag **Aperture** from f/5.6 toward f/1.4 to bring the effects
   <sub>The same photo at f/5.6, f/2.8 and f/1.4.</sub>
 </p>
 
-## Erase anything with on-device AI
-
-Tap an object and SAM 3.1 selects it on the phone's NPU, or paint over it with the brush. A quick fill appears straight away, and then a more precise model refines it. Grainlegit copies full-resolution texture from the surroundings and matches the photo's grain, so the fill doesn't look smeared. For the best results, download the optional OSOR model (4.3 GiB). It also runs on the NPU.
-
-<p align="center">
-  <img src="docs/readme/erase-select.webp" width="32%" alt="The train selected with a single tap, highlighted in Erase">
-  <img src="docs/readme/screen-erase.webp" width="32%" alt="The same landscape after OSOR removed the train and its shadow">
-  <br>
-  <sub>One tap selects the train. OSOR removes it, and a brush stroke over the shadow cleans up the track.</sub>
-</p>
-
 ## Everything else you need
 
 - **Adjust:** crop, straighten, perspective, exposure, highlights, shadows, contrast, curves, white balance picker, colour and sharpening.
+- **Crop with your fingers:** pinch to zoom, twist to straighten and drag to move the photo under the crop, or pull a corner to change its shape.
 - **Liquid glass interface:** controls float over the photo as refracting glass, so more of the photo stays visible while you edit.
 - **Hold to compare** with the original, pinch to zoom to 100%, and undo or redo any step.
 - **Auto grain** ✦ picks a grain size that is just visible at your photo's size.
@@ -161,7 +150,7 @@ Tap an object and SAM 3.1 selects it on the phone's NPU, or paint over it with t
 
 ## Install
 
-Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest) and install it. It updates over any previous Grainlegit install. You need Android 16 or later with Vulkan 1.3. The release is tuned for Snapdragon 8 Elite Gen 5 (SM8850), where selection and OSOR run on the NPU.
+Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest) and install it. It updates over any previous Grainlegit install. You need Android 16 or later with Vulkan 1.3. The release is tuned for Snapdragon 8 Elite Gen 5 (SM8850).
 
 ## For developers
 

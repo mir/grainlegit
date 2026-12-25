@@ -6,19 +6,13 @@ use grainlegit_app::engine::{Engine, Grain};
 use grainlegit_app::export::Job;
 use grainlegit_app::gallery::{Access, PICTURE_EDGE, Shot};
 use grainlegit_app::geometry::Geometry;
-use grainlegit_app::geometry::Layout;
 use grainlegit_app::haptics::Haptic;
 use grainlegit_app::photo::{self, Memory, Photo, Source};
-use grainlegit_app::removal::{Baked, Remover, SIDE, overview};
-use grainlegit_app::retouch::{Retouch, Store};
 use grainlegit_app::scene::{Paint, Rect, Scene};
-use grainlegit_app::selection::Segmentation;
 use grainlegit_app::state::{Mode, Panel, Sheet};
 use grainlegit_app::ui::{Notice, Page, Request, Touch, Ui};
 use grainlegit_renderer::{Gain, jpeg::CANCELLED};
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 const SIZE: [u32; 2] = [1080, 2160];
 const DENSITY: f32 = 3.0;
@@ -68,15 +62,7 @@ struct Editor {
     time: f64,
     ui: Ui,
     engine: Engine,
-    store: Arc<Store>,
-    folder: PathBuf,
     screen: wgpu::Texture,
-}
-
-impl Drop for Editor {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-    }
 }
 
 impl Editor {
@@ -87,17 +73,13 @@ impl Editor {
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        // Every test has its own patches.
-        static LAST: AtomicU32 = AtomicU32::new(0);
-        let number = LAST.fetch_add(1, Ordering::Relaxed);
-        let folder = format!("grainlegit-patches-{}-{number}", std::process::id());
-        let folder = std::env::temp_dir().join(folder);
-        let store = Arc::new(Store::new(folder.clone()));
-        let mut engine = Engine::new(&adapter, format, store.clone(), None).unwrap();
+        let mut engine = Engine::new(&adapter, format, None).unwrap();
         let mut ui = Ui::default();
         ui.resize(SIZE, DENSITY, [90.0, 40.0]);
         let source: Arc<dyn Source> = Arc::new(photo);
-        engine.open(&Photo::load(source.clone(), 1).unwrap());
+        engine
+            .open(&Photo::load(source.clone(), 1).unwrap())
+            .unwrap();
         ui.open(source.size());
         let screen = engine.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -119,8 +101,6 @@ impl Editor {
             time: 0.0,
             ui,
             engine,
-            store,
-            folder,
             screen,
         }
     }
@@ -142,13 +122,9 @@ impl Editor {
         assert!(!self.ui.animating());
         for request in self.ui.take_requests() {
             if let Request::Sample(geometry, at) = request {
-                let sample = photo::sample(
-                    self.source.as_ref(),
-                    &geometry,
-                    &self.ui.state.edit.retouches,
-                    at,
-                    &|read| self.engine.read(&read),
-                );
+                let sample = photo::sample(self.source.as_ref(), &geometry, at, &|read| {
+                    self.engine.read(&read)
+                });
                 self.ui.set_sample(at, sample);
             }
         }
@@ -460,6 +436,135 @@ fn crop_is_a_draft_until_applied() {
     assert_eq!(editor.engine_size(), whole);
 }
 
+/// The outline of the crop on the screen.
+fn crop_outline(ui: &mut Ui) -> Rect {
+    let scene = ui.scene();
+    let ring = |paint: &Paint| matches!(paint, Paint::Ring(_));
+    let item = scene.items.iter().find(|item| ring(&item.paint));
+    item.expect("a crop").rect
+}
+
+/// The pixel of the photo at a point of the screen, while cropping.
+fn cropped_pixel(ui: &mut Ui, at: [f32; 2]) -> [f32; 2] {
+    let view = ui.scene().view;
+    let [x, y] =
+        [0, 1].map(|i| view.center[i] + (at[i] - view.viewport[i] as f32 / 2.0) / view.scale);
+    let m = view.warp.expect("a crop");
+    let w = m[6] * x + m[7] * y + m[8];
+    [
+        (m[0] * x + m[1] * y + m[2]) / w,
+        (m[3] * x + m[4] * y + m[5]) / w,
+    ]
+}
+
+fn crop_draft(ui: &Ui) -> Geometry {
+    match ui.state.mode {
+        Some(Mode::Crop { geometry, .. }) => geometry,
+        _ => panic!("crop closed"),
+    }
+}
+
+fn near(a: [f32; 2], b: [f32; 2], most: f32) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) <= most
+}
+
+#[test]
+fn two_fingers_zoom_and_rotate_the_photo_under_the_crop() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Crop");
+    editor.settle();
+    let window = crop_outline(&mut editor.ui);
+    let middle = window.center();
+    let fingers = |spread: f32, degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [-1.0, 1.0].map(|side| {
+            [
+                middle[0] + side * spread * cos,
+                middle[1] + side * spread * sin,
+            ]
+        })
+    };
+    let [a, b] = fingers(120.0, 0.0);
+    let held = cropped_pixel(&mut editor.ui, middle);
+    editor.touch(Touch::Down, 1, a);
+    editor.touch(Touch::Down, 2, b);
+    // A small turn while zooming is an accident.
+    for step in 1..=20 {
+        let [a, b] = fingers(120.0 + 6.0 * step as f32, step as f32 * 0.15);
+        editor.touch(Touch::Move, 1, a);
+        editor.touch(Touch::Move, 2, b);
+    }
+    let zoomed = crop_draft(&editor.ui);
+    assert_eq!(zoomed.straighten, 0.0);
+    assert!((zoomed.size[0] - 0.5).abs() < 0.01, "{zoomed:?}");
+    // A larger one is not.
+    for step in 1..=20 {
+        let [a, b] = fingers(240.0, 3.0 + step as f32);
+        editor.touch(Touch::Move, 1, a);
+        editor.touch(Touch::Move, 2, b);
+        let now = crop_outline(&mut editor.ui);
+        assert!(near([now.x, now.y], [window.x, window.y], 3.0), "{now:?}");
+        assert!(near(now.center(), middle, 3.0), "{now:?}");
+        let under = cropped_pixel(&mut editor.ui, middle);
+        assert!(near(under, held, 3.0), "{under:?} {held:?}");
+    }
+    assert!((crop_draft(&editor.ui).straighten - 19.0).abs() < 0.6);
+    // The finger that stays goes on from where it is.
+    let before = crop_draft(&editor.ui);
+    let [a, b] = fingers(240.0, 23.0);
+    editor.touch(Touch::Up, 2, b);
+    editor.touch(Touch::Move, 1, a);
+    let after = crop_draft(&editor.ui);
+    assert!(
+        near(before.center, after.center, 0.002),
+        "{before:?} {after:?}"
+    );
+    editor.touch(Touch::Up, 1, a);
+    editor.settle();
+    editor.screenshot("crop-pinched.ppm");
+    let draft = crop_draft(&editor.ui);
+    editor.press("Apply");
+    let scene = editor.settle();
+    editor.screenshot("crop-pinched-applied.ppm");
+    assert_eq!(scene.geometry, draft);
+}
+
+#[test]
+fn one_finger_moves_the_photo_under_the_crop() {
+    let mut editor = Editor::new(chart(SIZE));
+    editor.press("Crop");
+    editor.settle();
+    let window = crop_outline(&mut editor.ui);
+    // A corner makes the crop smaller, and then the view closes in on it.
+    let corner = [window.x, window.y];
+    let to = [corner[0] + 300.0, corner[1] + 600.0];
+    editor.touch(Touch::Down, 1, corner);
+    editor.touch(Touch::Move, 1, to);
+    let held = crop_outline(&mut editor.ui);
+    assert!(near([held.x, held.y], to, 3.0), "{held:?} {to:?}");
+    editor.touch(Touch::Up, 1, to);
+    editor.settle();
+    let closer = crop_outline(&mut editor.ui);
+    assert!(closer.width > 1.1 * held.width, "{held:?} {closer:?}");
+    let from = closer.center();
+    let to = [from[0] + 90.0, from[1] + 120.0];
+    let under = cropped_pixel(&mut editor.ui, from);
+    editor.drag(from, to);
+    let moved = cropped_pixel(&mut editor.ui, to);
+    assert!(near(under, moved, 3.0), "{under:?} {moved:?}");
+    let size = crop_draft(&editor.ui).size;
+    // It stops at the edge, and turns back from there at once.
+    editor.touch(Touch::Down, 1, from);
+    for step in 1..=40 {
+        editor.touch(Touch::Move, 1, [from[0] + 50.0 * step as f32, from[1]]);
+    }
+    let edge = crop_draft(&editor.ui);
+    editor.touch(Touch::Move, 1, [from[0] + 1950.0, from[1]]);
+    assert!(crop_draft(&editor.ui).center[0] > edge.center[0]);
+    assert!(near(size, edge.size, 0.002), "{size:?} {edge:?}");
+    editor.touch(Touch::Up, 1, [from[0] + 1950.0, from[1]]);
+}
+
 impl Editor {
     /// Size of the edited frame.
     fn engine_size(&mut self) -> [u32; 2] {
@@ -555,10 +660,7 @@ fn every_panel_lays_out() {
 fn export(editor: &mut Editor, edit: &Edit, name: &str) -> (Vec<u8>, Vec<u8>) {
     let path = std::env::temp_dir().join(format!("grainlegit-{name}-{}.jpg", std::process::id()));
     let native = edit.native();
-    let export = editor
-        .engine
-        .export(native, &edit.geometry, &edit.retouches)
-        .unwrap();
+    let export = editor.engine.export(native, &edit.geometry).unwrap();
     let mut size = [0, 0];
     let mut parts = Vec::new();
     let progress = std::cell::Cell::new(0.0);
@@ -645,14 +747,11 @@ fn crops_may_reach_past_the_photo() {
 
 #[test]
 fn a_cancelled_export_leaves_no_files() {
-    let mut editor = Editor::new(chart([1500, 2000]));
+    let editor = Editor::new(chart([1500, 2000]));
     let folder = std::env::temp_dir().join(format!("grainlegit-cancel-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let edit = Edit::default();
-    let export = editor
-        .engine
-        .export(edit.native(), &edit.geometry, &[])
-        .unwrap();
+    let export = editor.engine.export(edit.native(), &edit.geometry).unwrap();
     let tiles = std::cell::Cell::new(0);
     let job = Job {
         source: editor.source.as_ref(),
@@ -900,7 +999,7 @@ fn swipes_turn_to_the_photo_that_was_shown_beside() {
     let edit = Edit::default().with(Tool::Exposure, 0.5);
     editor
         .engine
-        .page(2, &photo, &edit.native(), &edit.geometry, &[])
+        .page(2, &photo, &edit.native(), &edit.geometry)
         .unwrap();
     editor.ui.beside[1] = Some(Page {
         layer: Some(2),
@@ -931,7 +1030,7 @@ fn swipes_turn_to_the_photo_that_was_shown_beside() {
     // Just before it landed, the page looked like the photo does once it is open.
     let glide = editor.screenshot("swipe-end.ppm");
     editor.ui.turn(edit, true);
-    editor.engine.open(&photo);
+    editor.engine.open(&photo).unwrap();
     editor.ui.open(next.size());
     editor.source = next;
     editor.settle();
@@ -1010,277 +1109,4 @@ fn hdr_highlights_look_the_same_everywhere() {
         low.abs_diff(dark) <= 2 && high.abs_diff(bright) <= 2,
         "{low} and {high}"
     );
-}
-
-/// Noisy grey with a red square from 700 to 820 across and 900 to 1020 down.
-fn lonely_square() -> Memory {
-    let size = [1500, 2000];
-    let mut random = 1_u32;
-    let mut rgba = Vec::new();
-    for y in 0..size[1] {
-        for x in 0..size[0] {
-            // The sum of several numbers is close to a normal distribution.
-            let mut noise = 0;
-            for _ in 0..4 {
-                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                noise += (random >> 28) as i32;
-            }
-            let grey = (120 + (noise - 30) / 2) as u8;
-            let red = (700..820).contains(&x) && (900..1020).contains(&y);
-            let [r, g, b] = if red { [220, 20, 20] } else { [grey; 3] };
-            rgba.extend([r, g, b, 255]);
-        }
-    }
-    Memory { size, rgba }
-}
-
-impl Editor {
-    fn layout(&self) -> Layout {
-        Layout::new(self.source.size(), &self.ui.state.edit.geometry)
-    }
-
-    /// Where a pixel of the photo is on the screen.
-    fn on_screen(&mut self, photo: [f64; 2]) -> [f32; 2] {
-        let view = self.ui.scene().view;
-        let frame = self.layout().to_photo.inverse().map(photo);
-        [0, 1].map(|i| (frame[i] as f32 - view.center[i]) * view.scale + SIZE[i] as f32 / 2.0)
-    }
-
-    /// Does what the app would for a removal, with a model that fills everything with grey.
-    fn remove(&mut self, refine: bool, baked: Option<Baked>) -> Retouch {
-        let at = self.find("Remove").unwrap();
-        self.tap(at);
-        self.ui.take_requests();
-        let erase = self.ui.state.erase.as_ref().unwrap();
-        let number = erase.number;
-        let remover = Remover {
-            source: self.source.as_ref(),
-            layout: self.layout(),
-            baked,
-            store: &self.store,
-            read: &|read| self.engine.read(&read),
-        };
-        let bounds = erase.selection.bounds.unwrap();
-        let prepared = remover
-            .prepare(&erase.selection.mask, bounds, &erase.draft)
-            .unwrap();
-        let red = |p: &[u8]| p[0] > p[1] + 60;
-        for (index, pixel) in prepared.rgb.chunks_exact(3).enumerate() {
-            assert!(!red(pixel) || prepared.hole[index], "red beside the hole");
-        }
-        let mut fill = prepared.rgb.clone();
-        for (pixel, _) in fill
-            .chunks_exact_mut(3)
-            .zip(&prepared.hole)
-            .filter(|p| *p.1)
-        {
-            pixel.fill(120);
-        }
-        assert_eq!(fill.len(), SIDE * SIDE * 3);
-        let quick = remover.keep(&prepared, &fill, "grey", false).unwrap();
-        let better = refine.then(|| remover.keep(&prepared, &fill, "grey", true).unwrap());
-        self.ui.filled(number, Ok(quick.clone()), refine);
-        if let Some(better) = &better {
-            self.ui.refined(number, Ok(better.clone()));
-        }
-        better.unwrap_or(quick)
-    }
-
-    fn paint_over_the_square(&mut self) {
-        let from = self.on_screen([710.0, 960.0]);
-        let to = self.on_screen([810.0, 960.0]);
-        self.drag(from, to);
-        self.settle();
-    }
-}
-
-/// How many pixels of the screen are red.
-fn reds(rgba: &[u8]) -> usize {
-    let red = |p: &&[u8]| p[0] > 100 && p[0] > p[1].saturating_add(60);
-    rgba.chunks_exact(4).filter(red).count()
-}
-
-#[test]
-fn a_brushed_object_disappears_from_a_turned_photo() {
-    let mut editor = Editor::new(lonely_square());
-    editor.ui.state.edit.set(Tool::Grain, 0.0);
-    editor.ui.state.edit.geometry.turns = 1;
-    editor.ui.state.edit.geometry.flip_x = true;
-    editor.ui.state.edit.geometry.size = [0.8, 0.7];
-    editor.settle();
-    let before = reds(&editor.screenshot("erase-before.ppm"));
-    assert!(before > 5000, "{before}");
-    editor.press("Erase");
-    assert_eq!(editor.ui.state.mode, Some(Mode::Erase));
-    let at = editor.slider(0.8);
-    editor.tap(at);
-    editor.settle();
-    editor.paint_over_the_square();
-    editor.screenshot("erase-selected.ppm");
-    editor.remove(false, None);
-    editor.settle();
-    assert_eq!(reds(&editor.screenshot("erase-removed.ppm")), 0);
-
-    // Undo brings it back, and a second removal can be applied.
-    let undo = |editor: &mut Editor| {
-        editor.tap([84.0 * DENSITY, 90.0 + 28.0 * DENSITY]);
-        editor.settle();
-    };
-    undo(&mut editor);
-    assert_eq!(reds(&editor.screenshot("erase-undone.ppm")), before);
-    editor.paint_over_the_square();
-    let retouch = editor.remove(false, None);
-    editor.settle();
-    editor.press("Apply");
-    assert_eq!(editor.ui.state.mode, None);
-    assert_eq!(editor.ui.state.edit.retouches, [retouch]);
-    editor.settle();
-    assert_eq!(reds(&editor.screenshot("erase-applied.ppm")), 0);
-    let edit = editor.ui.state.edit.clone();
-    assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
-    let (rgb, _) = export(&mut editor, &edit, "erased");
-    assert!(rgb.chunks_exact(3).all(|p| p[0] < 100 || p[0] < p[1] + 60));
-    editor.ui.state.undo();
-    editor.settle();
-    assert_eq!(reds(&editor.screenshot("erase-reverted.ppm")), before);
-}
-
-/// Mean and deviation of green where the square was, and beside it, in an export.
-fn erased_grain(editor: &mut Editor) -> [(f64, f64); 2] {
-    let edit = editor.ui.state.preview();
-    let (rgb, _) = export(editor, &edit, "grain");
-    [730..790, 1000..1060].map(|columns: std::ops::Range<usize>| {
-        let values: Vec<f64> = (930..990)
-            .flat_map(|y| columns.clone().map(move |x| (y * 1500 + x) * 3 + 1))
-            .map(|index| rgb[index].into())
-            .collect();
-        let mean = values.iter().sum::<f64>() / values.len() as f64;
-        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
-        (mean, (variance / values.len() as f64).sqrt())
-    })
-}
-
-#[test]
-fn a_refined_removal_has_the_grain_around_it() {
-    for baked in [false, true] {
-        let mut editor = Editor::new(lonely_square());
-        editor.ui.state.edit.set(Tool::Grain, 0.0);
-        editor.press("Erase");
-        let at = editor.slider(0.8);
-        editor.tap(at);
-        editor.settle();
-        editor.paint_over_the_square();
-        let film = Edit::default().with(Tool::Grain, 2.0).native();
-        let retouch = editor.remove(true, baked.then_some(Baked { film, seed: 7 }));
-        assert_eq!(retouch.grain.is_some(), !baked);
-        editor.settle();
-        let [(mean, inside), (around, outside)] = erased_grain(&mut editor);
-        println!("baked {baked}: {mean:.1} ± {inside:.2} in {around:.1} ± {outside:.2}");
-        assert!((mean - around).abs() < 3.0);
-        if baked {
-            assert!(inside > 1.0);
-        } else {
-            assert!((0.7..1.4).contains(&(inside / outside)));
-            editor.press("Detail");
-            editor.press("Grain");
-            let [(_, plain), _] = erased_grain(&mut editor);
-            assert!(plain < 0.3 * outside, "{plain}");
-        }
-    }
-}
-
-#[test]
-fn a_tap_selects_an_object() {
-    let mut editor = Editor::new(lonely_square());
-    editor.ui.can_find = true;
-    editor.ui.state.edit.geometry.turns = 1;
-    editor.settle();
-    editor.press("Erase");
-    let at = editor.on_screen([760.0, 960.0]);
-    editor.tap(at);
-    let requests = editor.ui.take_requests();
-    let [Request::Find([x, y])] = requests[..] else {
-        panic!("{requests:?}");
-    };
-    // The photo as the model gets it has the object where the finger was.
-    let rgb = overview(
-        editor.source.as_ref(),
-        &editor.layout(),
-        &[],
-        100,
-        &|read| editor.engine.read(&read),
-    )
-    .unwrap();
-    let index = (y * 100.0) as usize * 100 + (x * 100.0) as usize;
-    assert!(rgb[index * 3] > 150 && rgb[index * 3 + 1] < 80);
-
-    // Waves show that it works, but not at once.
-    let waves = |editor: &mut Editor| {
-        let scene = editor.ui.scene();
-        let waves = |item: &&_| {
-            matches!(
-                item,
-                &&grainlegit_app::scene::Item {
-                    paint: Paint::Waves { .. },
-                    ..
-                }
-            )
-        };
-        scene.items.iter().filter(waves).count()
-    };
-    assert_eq!(waves(&mut editor), 0);
-    for _ in 0..20 {
-        editor.time += 0.016;
-        editor.ui.tick(editor.time);
-    }
-    assert_eq!(waves(&mut editor), 1);
-    assert!(editor.find("Finding object…").is_some());
-    editor.frame(true);
-    editor.screenshot("erase-finding.ppm");
-
-    let number = editor.ui.state.erase.as_ref().unwrap().number;
-    let logits = rgb
-        .chunks_exact(3)
-        .map(|p| if p[0] > p[1] + 60 { 8.0 } else { -8.0 });
-    let found = Segmentation {
-        size: 100,
-        logits: logits.collect(),
-        found: true,
-    };
-    editor.ui.found(number, Ok(found));
-    editor.settle();
-    let bounds = editor.ui.state.erase.as_ref().unwrap().selection.bounds;
-    // Turned clockwise: across is 2000 less the row, and down is the column.
-    let expected = [980, 700, 1100, 820];
-    let close = |(a, b): (&u32, &u32)| a.abs_diff(*b) < 25;
-    assert!(
-        bounds.unwrap().iter().zip(&expected).all(close),
-        "{bounds:?}"
-    );
-    editor.screenshot("erase-found.ppm");
-    editor.press("Clear");
-    assert!(editor.find("Finding object…").is_none());
-    let none = Segmentation {
-        size: 100,
-        logits: vec![0.0; 10_000],
-        found: false,
-    };
-    editor.ui.found(number, Ok(none));
-    assert!(editor.find("No object found there. Try Brush.").is_some());
-}
-
-#[test]
-fn osor_asks_for_its_licence_first() {
-    let mut editor = Editor::new(chart(SIZE));
-    editor.ui.osor = grainlegit_app::ui::Osor::Missing(None);
-    editor.ui.license = "First line of the licence.\n\nIts second paragraph is much longer than the \
-                         width of the screen, so it has to continue on another line.";
-    editor.press("Erase");
-    editor.screenshot("osor-missing.ppm");
-    editor.press("Download OSOR · 4.3 GiB");
-    assert!(editor.find("First line of the licence.").is_some());
-    editor.screenshot("osor-licence.ppm");
-    editor.press("Agree & download");
-    assert_eq!(editor.ui.take_requests(), []);
-    assert!(editor.find("OSOR 0%").is_some());
 }

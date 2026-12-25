@@ -5,11 +5,18 @@ use crate::gain::{Gain, StoredGain};
 use crate::gpu::INTERRUPTED;
 use crate::lens::LensLight;
 use crate::memo::Memo;
-use crate::patch::{Layer, Patch, Pixels};
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
 use std::path::Path;
-use std::sync::Arc;
+
+/// RGBA pixels of a photo.
+#[derive(Clone, Copy)]
+pub struct Pixels<'a> {
+    pub extent: [u32; 2],
+    pub rgba: &'a [u8],
+    /// The part of the photo that they show: left, top, right and bottom.
+    pub region: [u32; 4],
+}
 
 /// A part of an edited frame in full size, for [Film::tile].
 pub struct Tile<'a> {
@@ -30,14 +37,6 @@ pub struct Export {
     seed: u64,
     gain: Option<StoredGain>,
     light: Option<LensLight>,
-    patches: Arc<Vec<Patch>>,
-}
-
-impl Export {
-    /// What was removed from the photo, for the pixels of each [Tile].
-    pub fn patches(&self) -> &[Patch] {
-        &self.patches
-    }
 }
 
 pub enum Developed {
@@ -122,40 +121,14 @@ impl Film {
         })
     }
 
-    /// Uploads pixels and draws their patches.
     fn upload(&self, pixels: &Pixels) -> Result<wgpu::Texture, String> {
-        let gpu = &self.pipeline.gpu;
-        let texture = gpu.upload_texture(pixels.extent, pixels.extent[0] * 4, pixels.rgba)?;
-        let scale = pixels.scale();
-        let [left, top, right, bottom] = pixels.region;
-        let grid = [left as f32, top as f32, 1.0 / scale[0], 1.0 / scale[1]];
-        let layer = |layer: &Layer| {
-            self.pipeline.retouch_layer(layer.name.clone(), || {
-                gpu.upload_texture(layer.extent, layer.extent[0] * 4, &layer.rgba)
-            })
-        };
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for patch in pixels.patches {
-            let [l, t, r, b] = patch.bounds;
-            if l >= right || t >= bottom || r <= left || b <= top {
-                continue;
-            }
-            let fill = layer(&patch.fill)?;
-            // Seen smaller than this, the detail would only flicker.
-            let shown =
-                |detail: &&Arc<Layer>| scale[0] * (r - l) as f32 >= 0.5 * detail.extent[0] as f32;
-            let detail = patch.detail.as_ref().filter(shown);
-            let detail = detail.map(|detail| layer(detail)).transpose()?;
-            let seen = patch.seen(pixels, &fill, detail.as_ref());
-            self.pipeline
-                .source
-                .composite(gpu, &mut encoder, &texture, grid, seen)?;
-        }
-        gpu.queue.submit([encoder.finish()]);
-        Ok(texture)
+        let stride = pixels.extent[0] * 4;
+        self.pipeline
+            .gpu
+            .upload_texture(pixels.extent, stride, pixels.rgba)
     }
 
-    /// Resamples pixels with their patches, as RGB.
+    /// Resamples pixels, as RGB.
     pub fn source(
         &self,
         pixels: &Pixels,
@@ -172,34 +145,8 @@ impl Film {
         let texture = self
             .pipeline
             .source
-            .warp(gpu, &mut encoder, base, extent, matrix, false)?;
+            .warp(gpu, &mut encoder, base, extent, matrix)?;
         gpu.read_rgb_texture(encoder, &texture, [0, 0, extent[0], extent[1]])
-    }
-
-    /// The offset-128 difference that the grain of `edit` makes to a tile of a frame of this
-    /// size. Pixels past the edge repeat it.
-    pub fn residual(
-        &self,
-        edit: &Edit,
-        size: [u32; 2],
-        seed: u64,
-        tile: &Tile,
-    ) -> Result<Vec<u8>, String> {
-        let base = self.upload(tile.pixels.as_ref().ok_or("No pixels")?)?;
-        let [outer_left, outer_top, width, height] = tile.outer;
-        let (gpu, matrix) = (&self.pipeline.gpu, tile.matrix);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        let extent = [width, height];
-        let texture =
-            self.pipeline
-                .source
-                .warp(gpu, &mut encoder, Some(base), extent, matrix, true)?;
-        gpu.queue.submit([encoder.finish()]);
-        let mut image = self.pipeline.image(texture, [outer_left, outer_top]);
-        let [left, top, width, height] = tile.area;
-        let area = [left - outer_left, top - outer_top, width, height];
-        self.pipeline
-            .read_grain_residual(&mut image, edit, size, seed, area)
     }
 
     fn warp(
@@ -220,7 +167,6 @@ impl Film {
             Some(base.texture.clone()),
             extent,
             matrix,
-            false,
         )?;
         self.pipeline.gpu.queue.submit([encoder.finish()]);
         let mut image = self.pipeline.image(texture, origin);
@@ -344,14 +290,13 @@ impl Film {
     }
 
     /// Starts an export of the open photo, with the arguments of [Self::frame]. Another photo may
-    /// open before it ends. `patches` are those that it opened with.
+    /// open before it ends.
     pub fn export(
         &self,
         edit: Edit,
         size: [u32; 2],
         extent: [u32; 2],
         matrix: [f32; 9],
-        patches: Arc<Vec<Patch>>,
     ) -> Result<Export, String> {
         let base = self.base.as_ref().ok_or("No photo is open")?;
         Ok(Export {
@@ -360,7 +305,6 @@ impl Film {
             seed: base.seed,
             gain: base.gain.clone(),
             light: self.light(&self.warp(base, extent, matrix, [0, 0])?, &edit),
-            patches,
         })
     }
 
@@ -383,7 +327,6 @@ impl Film {
             base,
             [outer_width, outer_height],
             tile.matrix,
-            false,
         )?;
         self.pipeline.gpu.queue.submit([encoder.finish()]);
         let mut image = self.pipeline.image(texture, [outer_left, outer_top]);
@@ -450,9 +393,9 @@ impl Film {
         self.presenter.draw(encoder, target, photo);
     }
 
-    /// Holds the GPU's top clock while a slider moves, where the GPU supports it.
-    pub fn raise_clock(&self, raised: bool) {
-        self.pipeline.gpu.raise_clock(raised);
+    /// Every render raises the GPU's clock. This lowers it again, once no other follows soon.
+    pub fn lower_clock(&self) {
+        self.pipeline.gpu.raise_clock(false);
     }
 
     /// Measures the stages of each render from now on, if the GPU can.

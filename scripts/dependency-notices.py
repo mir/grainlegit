@@ -2,19 +2,13 @@
 # requires-python = ">=3.14"
 # dependencies = []
 # ///
-"""Record resolved Android and Rust dependency licenses and notice texts."""
+"""Record resolved Rust dependency licenses and notice texts."""
 from pathlib import Path
 import json
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "local/dependency-notices.txt"
-# The libraries that scripts/android adds, with the licenses from their Maven POMs.
-ANDROID = [
-    ("com.microsoft.onnxruntime:onnxruntime-android:1.29.0", "MIT License (https://opensource.org/licenses/MIT)"),
-    ("com.qualcomm.qti:onnxruntime-android-qnn:2.8.0", "MIT License (https://opensource.org/licenses/MIT)"),
-    ("com.qualcomm.qti:qnn-runtime:2.52.0", "Qualcomm AI Hub Model License (https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf)"),
-]
 
 rust = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", "aarch64-linux-android"],
@@ -33,10 +27,7 @@ while pending:
         kind["kind"] != "dev" for kind in dep["dep_kinds"]
     ))
 
-lines = ["Android libraries", ""]
-lines += [f"{coords}  {license}" for coords, license in ANDROID]
-
-lines += ["", "Rust Android dependencies and build dependencies", ""]
+lines = ["Rust Android dependencies and build dependencies", ""]
 appendix = []
 for pkg in sorted((packages[node] for node in seen), key=lambda item: item["name"]):
     label = f"{pkg['name']} {pkg['version']}"
