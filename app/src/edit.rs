@@ -107,6 +107,9 @@ tools! {
     PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false;
     PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false;
     PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false;
+    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false;
+    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false;
+    PaperReversal "Reversal" 0.0 1.0 0.0 20 "" false;
     LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
     Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
     Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
@@ -154,7 +157,7 @@ impl Tool {
             Tool::PaperGloss if value < -0.005 => format!("Matte {}%", round(-value * 100.0)),
             Tool::PaperGloss if value > 0.005 => format!("Gloss {}%", round(value * 100.0)),
             Tool::PaperGloss => "As made".into(),
-            Tool::PaperSize => decimals(value, 0) + spec.unit,
+            Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
             _ => format!("{}%", round(value * 100.0) + 0.0),
         }
@@ -282,6 +285,14 @@ impl Edit {
             geometry: Geometry::default(),
             stock_grain_mix: true,
             film_model: FILM_MODEL,
+        }
+    }
+
+    /// The same settings in the current film model.
+    pub fn updated(&self) -> Self {
+        Self {
+            film_model: FILM_MODEL,
+            ..self.clone()
         }
     }
 
@@ -425,6 +436,9 @@ impl Edit {
             paper_texture: wide(Tool::PaperTexture),
             paper_gloss: wide(Tool::PaperGloss),
             paper_grain: wide(Tool::PaperGrain),
+            paper_palladium: wide(Tool::PaperPalladium),
+            paper_humidity: wide(Tool::PaperHumidity),
+            paper_reversal: wide(Tool::PaperReversal),
             filter: self.filter as u32,
         };
         let [r, g, b] = self.balance;
@@ -587,6 +601,11 @@ mod tests {
         let old = Edit::restore(&saved).unwrap();
         assert!(old.native().film.prints() && !old.native().film.darkroom());
         assert!(Edit::default().native().film.darkroom());
+        saved["filmModel"] = json!(3);
+        saved["paper"] = json!("cyanotype");
+        let plain = Edit::restore(&saved).unwrap();
+        assert_eq!(plain.native().film.process(), None, "no chemistry yet");
+        assert!(plain.updated().native().film.process().is_some());
         let mono = old.with_stock(9);
         assert_eq!(
             mono.film_model, 2,

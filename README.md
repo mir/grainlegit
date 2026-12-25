@@ -11,7 +11,7 @@
 ![Rust and WGSL](https://img.shields.io/badge/Rust_+_WGSL-100%25_native-5a6b2f)
 [![MIT license](https://img.shields.io/badge/license-MIT-5a6b2f)](LICENSE)
 
-[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [How grain works](#where-grain-comes-from) · [The lens](#a-lens-with-flaws) · [The print](#a-print-on-real-paper) · [Build it](#for-developers)
+[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [How grain works](#where-grain-comes-from) · [The lens](#a-lens-with-flaws) · [The print](#a-print-on-real-paper) · [Platinum and cyanotype](#prints-made-with-iron) · [Build it](#for-developers)
 
 </div>
 
@@ -22,6 +22,7 @@ Most film apps tint your photo and lay a noise texture over it. Grainlegit puts 
 - **Grain that behaves like grain.** It gets coarser on a smaller negative, changes with exposure, and differs in each colour layer.
 - **Eleven films.** Eight colour and three black-and-white, fitted to scans and datasheets where they exist.
 - **Paper that behaves like paper.** The negative is printed by the light of an enlarger. The sheet has its own dyes, grain, texture and gloss.
+- **Platinum and cyanotype from their chemistry.** Simulated sunlight turns iron into metal or Prussian blue, and matches published step tablets.
 - **Live.** Everything runs on the phone's GPU and follows your finger.
 - **Private.** The app has no internet permission, so it can't upload your photos.
 - **Small.** The download is about 8 MB, with no account and no ads.
@@ -195,7 +196,7 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
 | **Soft**, **Warm**, **Gloss**, **Matte**, **Cinema** | Colour papers with different tints, contrast and surfaces |
 | **Silver** | A colour paper that keeps its silver: harder and paler |
 | **Fibre**, **Warm fibre** | Black-and-white silver paper with a slight sheen |
-| **Platinum**, **Cyanotype** | The image lies in the fibres of a rag paper: matte, soft and textured |
+| **Platinum**, **Cyanotype** | [Made with iron and sunlight](#prints-made-with-iron) instead of silver. The image lies in the fibres of a rag paper: matte, soft and textured |
 
 | Control | What it does |
 | --- | --- |
@@ -208,6 +209,42 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
 | **Surface** | From matte to polished. |
 | **Grain** | The paper's own grain. At normal print sizes you will hardly see it, as in real life. |
 | **Print size** | From 10 cm to 1 m. On a small print, the paper's texture and blur are larger next to the picture. On a large one, the picture is sharper. |
+
+## Prints made with iron
+
+![Six prints of a village market. Top: platinum in neutral greys, palladium in soft brown, and palladium on dry paper, browner and harder. Bottom: a cyanotype in deep blue, one whose darkest parts stayed pale, and one toned brown in tannin](docs/readme/iron.webp)
+
+Platinum prints and cyanotypes are older than film. They have no crystals and no layers: just paper soaked with an iron salt, and sunlight. A curve borrowed from colour paper can't look like them, so the app simulates their chemistry instead.
+
+<p align="center">
+  <img src="docs/readme/iron-stages.webp" width="640" alt="Four sketches: ultraviolet light shines through a negative onto paper coated with an iron salt; light turns iron(III) into iron(II), which makes platinum metal or Prussian blue; in a shadow the image is dense at the top of the coating and blocks the light, in a highlight the light goes deep; the curves of platinum, palladium and cyanotype rise more slowly than that of colour paper">
+</p>
+
+1. **The paper lies under the negative, in ultraviolet light.** It needs far more light than an enlarger has, so the negative is copied to the size of the print first. The copy gets just the contrast that the paper needs.
+2. **Light changes the iron, and the iron makes the image.** Iron(III) becomes iron(II), which turns a salt of platinum or palladium into fine metal, or makes the pigment Prussian blue.
+3. **The image shades itself.** It forms while the light is still on, first at the top of the coating. Where it is dark, less light reaches the iron below, so shadows slow down while highlights catch up.
+4. **That gives a long scale.** Colour paper goes from white to black over about 17 times more light. Platinum takes about 40 times, palladium and cyanotype about 140.
+
+The coating also soaks into the fibres unevenly. A little light always comes back from between them, which keeps the blacks soft and the blues from looking like ink.
+
+| Control | What it does |
+| --- | --- |
+| **Palladium** | From pure platinum to pure palladium, which is softer and browner. |
+| **Humidity** | How damp the platinum paper is under the light. In dry paper the metal grains stay tiny and look brown, and most of them form only in the developer. In damp paper they grow large and neutral while the light is on, and shade more. |
+| **Reversal** | For cyanotypes. Strong light turns the deepest blue into Prussian white. Air turns it blue again within a day, unless you keep some of it pale here. |
+| **Tone** | Makes the metal warmer or cooler. A warm cyanotype was toned in tannin, as with strong tea, which turns the blue brown. |
+
+### How close it is
+
+<p align="center">
+  <img src="docs/readme/iron-measured.webp" width="640" alt="Two charts. Left: density by exposure for cyanotype, platinum and palladium, where measured dots lie on the simulated lines. Right: the exposure range of palladium and platinum rises with the humidity of the paper, and the lines pass close to the measured dots">
+</p>
+
+The chemist Mike Ware has printed step tablets with these processes and published how dark each step became. Six constants of the model, and the speed of each paper, were fitted to three of his curves. It stays within 0.035 of their density.
+
+The chart on the right is the better test. From his figures for how much of the image forms in the light, the model works out how humidity changes the range of the paper. It lands within 0.2 log units of what he measured.
+
+The sources are his books [*Platinomicon*](https://www.mikeware.co.uk/downloads/Platinomicon.pdf) and [*Cyanomicon*](https://www.mikeware.co.uk/downloads/Cyanomicon.pdf).
 
 ## The rest of the editor
 
@@ -222,18 +259,19 @@ A screen makes black by switching off. Paper can't. Its deepest black still mirr
 <summary><b>Edits from older versions</b></summary>
 <br>
 
-They keep the look they were saved with. Tap **Update look** in the Print tab to print one on the simulated papers. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
+They keep the look they were saved with. Tap **Update look** in the Print tab to print one on the current papers. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
 
 </details>
 
 ## How fast it is
 
-Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24 and 0.26:
+Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, during the work on 0.23, 0.24, 0.26 and 0.27:
 
 | What | Result |
 | --- | --- |
 | Most sliders | 120 frames per second |
 | The simulated print, on Soft paper | 0.8 ms of GPU time per frame |
+| The Humidity slider, on Platinum | 120 frames per second, with 1.9 ms of GPU time per frame for the print |
 | Strength of a look, which forms new grain at each step | about 97 frames per second |
 | Exact grain after you tap a look | 21–32 ms |
 | Final grain after you let go of a slider | about 0.14 s |
@@ -245,11 +283,11 @@ While a slider moves, the app develops the grain it already has. When the pictur
 
 Grainlegit takes the physics seriously, but it is a model. Here is where it stops:
 
-- **It starts at the dye clouds.** It doesn't simulate the crystals or the chemistry that lead to them.
+- **It starts at the dye clouds.** It doesn't simulate the crystals of the film or the chemistry that leads to them.
 - **Grain strength has the best evidence.** Cloud sizes, and most tones and colours, are estimates. How grain changes with exposure follows Kodak's curves for Vision3 500T, and the other films borrow their shape.
 - **Deep shadows have less grain than Kodak measured.** The full amount would look like noise in a scan this open.
 - **The papers share one set of measurements.** Their curve, dyes and colour sensitivity were read off Kodak's charts for Portra Endura. The contrast, tint, surface and scatter of each paper were tuned by eye, and so were the filters.
-- **Platinum and cyanotype are colours and surfaces, not chemistry.** The app doesn't simulate how they are made.
+- **Platinum and cyanotype follow their chemistry, but not all of it is measured.** The browns, the tannin and the strength of the reversal are estimates. Prussian blue has the colour of a measured watercolour. Substances don't move between neighbouring points of the paper.
 - **Yellow-greens turn golden in the highlights.** Red and green both reach the flat end of the paper's curve there. Clean avoids it.
 
 ## Install

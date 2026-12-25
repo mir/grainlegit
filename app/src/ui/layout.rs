@@ -11,7 +11,7 @@ use crate::looks::LOOKS;
 use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Item, Paint, Rect, Scene, Thumbnails};
 use crate::state::{Mode, Panel, Sheet};
-use grainlegit_renderer::{FILM_MODEL, FILTERS, PAPERS, negative_stocks};
+use grainlegit_renderer::{FILTERS, PAPERS, Process, negative_stocks};
 
 const ADJUST: [Tool; 14] = [
     Tool::Exposure,
@@ -43,7 +43,10 @@ const FILM: [Tool; 12] = [
     Tool::BlueCloudSize,
     Tool::Development,
 ];
-const PRINT: [Tool; 8] = [
+const PRINT: [Tool; 11] = [
+    Tool::PaperPalladium,
+    Tool::PaperHumidity,
+    Tool::PaperReversal,
     Tool::PaperContrast,
     Tool::PaperBrightness,
     Tool::PaperBlack,
@@ -54,7 +57,7 @@ const PRINT: [Tool; 8] = [
     Tool::PaperSize,
 ];
 /// The controls of [PRINT] that need a paper.
-const SHEET: &[Tool] = PRINT.split_at(4).1;
+const SHEET: &[Tool] = PRINT.split_at(7).1;
 const LENS: [Tool; 8] = [
     Tool::LensAperture,
     Tool::LensVignette,
@@ -634,10 +637,14 @@ impl Ui {
         }
 
         let mut chips = Vec::new();
-        // Model 2 has the current film and lens, but its papers were only tone curves.
+        // Model 2 has the current film and lens, but its papers were only tone curves. Model 3 has
+        // no chemistry, which only some papers have.
         let made = match (edit.film_model, self.state.panel) {
             (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
-            (2..FILM_MODEL, Panel::Print) if edit.paper > 0 => Some("Older paper"),
+            (2, Panel::Print) if edit.paper > 0 => Some("Older paper"),
+            (3, Panel::Print) if edit.updated().native().film.process().is_some() => {
+                Some("Older paper")
+            }
             _ => None,
         };
         if let Some(made) = made {
@@ -700,11 +707,17 @@ impl Ui {
             Tool::GreenCloudSize,
             Tool::BlueCloudSize,
         ];
-        let simulated = edit.native().film.darkroom();
+        let film = edit.native().film;
+        let (simulated, process) = (film.darkroom(), film.process());
         let tools = tools
             .iter()
             .filter(|tool| !(mono && coloured.contains(tool)))
-            .filter(|tool| simulated || !SHEET.contains(tool));
+            .filter(|tool| simulated || !SHEET.contains(tool))
+            .filter(|tool| match tool {
+                Tool::PaperPalladium | Tool::PaperHumidity => process == Some(Process::Metal),
+                Tool::PaperReversal => process == Some(Process::Cyanotype),
+                _ => true,
+            });
         chips.extend(tools.map(|&entry| {
             let chip = Chip {
                 selected: entry == tool,
