@@ -10,6 +10,15 @@ use crate::state::{Mode, Panel, Sheet};
 use grainlegit_renderer::{FILM_MODEL, Sample};
 
 impl Ui {
+    /// Scrolls the row of looks to the one that the photo has.
+    pub(super) fn scroll_to_look(&mut self) {
+        if let Some(look) = self.state.edit.look() {
+            // Leave a part of the look before it, which shows that the row scrolls.
+            let step = self.dp(LOOK_WIDTH + PICTURE_GAP);
+            self.rows[Panel::Looks as usize].offset = step * (look as f32 - 0.5).max(0.0);
+        }
+    }
+
     pub(super) fn act(&mut self, action: Action) {
         let state = &mut self.state;
         match action {
@@ -32,12 +41,8 @@ impl Ui {
                     state.select_panel(panel);
                 }
                 self.tab.target = panel as usize as f32;
-                if panel == Panel::Looks
-                    && let Some(look) = self.state.edit.look()
-                {
-                    // Leave a part of the look before it, which shows that the row scrolls.
-                    let step = self.dp(LOOK_WIDTH + PICTURE_GAP);
-                    self.rows[panel as usize].offset = step * (look as f32 - 0.5).max(0.0);
+                if panel == Panel::Looks {
+                    self.scroll_to_look();
                 }
             }
             Action::Tool(tool) => state.select_tool(tool),

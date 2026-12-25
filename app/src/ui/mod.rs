@@ -337,6 +337,7 @@ impl Ui {
         self.state = State::new(edit);
         self.tab.jump(self.state.panel as usize as f32);
         self.rows = Default::default();
+        self.scroll_to_look();
         self.message = None;
         self.beside = [None; 2];
         self.slide.jump(0.0);

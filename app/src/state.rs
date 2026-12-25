@@ -68,8 +68,8 @@ impl State {
     pub fn new(edit: Edit) -> Self {
         Self {
             edit,
-            panel: Panel::Adjust,
-            tool: Tool::Exposure,
+            panel: Panel::Looks,
+            tool: Tool::LookStrength,
             sheet: None,
             mode: None,
             undo: Vec::new(),

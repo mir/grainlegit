@@ -45,6 +45,24 @@ pub static LOOKS: [Look; 20] = [
         &[(Tool::StockStrength, 1.0)],
     ),
     look(
+        "Golden",
+        "gold-200",
+        "warm",
+        &[(Tool::StockStrength, 1.2), (Tool::PaperTone, 0.2)],
+    ),
+    look(
+        "Overcast",
+        "superia-xtra-400",
+        "soft",
+        &[(Tool::PaperTone, -0.35), (Tool::PaperContrast, -0.1)],
+    ),
+    look(
+        "Smooth",
+        "t-max-400",
+        "warm-fibre",
+        &[(Tool::PaperContrast, -0.1), (Tool::PaperBrightness, 0.1)],
+    ),
+    look(
         "Portrait",
         "portra-160",
         "soft",
@@ -68,12 +86,6 @@ pub static LOOKS: [Look; 20] = [
         ],
     ),
     look(
-        "Golden",
-        "gold-200",
-        "warm",
-        &[(Tool::StockStrength, 1.2), (Tool::PaperTone, 0.2)],
-    ),
-    look(
         "Vivid",
         "ektar-100",
         "gloss",
@@ -94,12 +106,6 @@ pub static LOOKS: [Look; 20] = [
         "superia-xtra-400",
         "matte",
         &[(Tool::PaperBlack, 0.3), (Tool::PaperTone, 0.15)],
-    ),
-    look(
-        "Overcast",
-        "superia-xtra-400",
-        "soft",
-        &[(Tool::PaperTone, -0.35), (Tool::PaperContrast, -0.1)],
     ),
     look("Cinema", "vision3-500t", "cinema", &[]),
     look(
@@ -126,12 +132,6 @@ pub static LOOKS: [Look; 20] = [
     ),
     look("Silver", "portra-800", "silver", &[]),
     look("Classic", "tri-x-400", "fibre", &[]),
-    look(
-        "Smooth",
-        "t-max-400",
-        "warm-fibre",
-        &[(Tool::PaperContrast, -0.1), (Tool::PaperBrightness, 0.1)],
-    ),
     filtered(
         "red",
         look(
