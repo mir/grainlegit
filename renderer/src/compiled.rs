@@ -1,12 +1,14 @@
 //! Compiled shaders, kept in a file between launches. Compiling them takes most of a launch.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct Compiled {
     cache: wgpu::PipelineCache,
     path: PathBuf,
-    /// What the file has.
-    saved: Vec<u8>,
+    /// What the file had when it was opened.
+    saved: Arc<Vec<u8>>,
 }
 
 impl Compiled {
@@ -28,7 +30,7 @@ impl Compiled {
         Some(Self {
             cache,
             path: path.into(),
-            saved,
+            saved: saved.into(),
         })
     }
 
@@ -38,7 +40,7 @@ impl Compiled {
 
     /// Writes the file, if there is anything new for it.
     pub fn save(&self) -> std::io::Result<()> {
-        let Some(data) = self.cache.get_data().filter(|data| *data != self.saved) else {
+        let Some(data) = self.cache.get_data().filter(|data| *data != *self.saved) else {
             return Ok(());
         };
         // A launch that ends in the middle leaves the old file.

@@ -190,7 +190,7 @@ pub struct Pipeline {
     /// Like `read_scan` and `live`, but for a print.
     read_density: Kernel,
     live_negative: Kernel,
-    printer: Printer,
+    pub printer: Printer,
     legacy: Legacy,
     no_offsets: wgpu::Buffer,
     /// Stands in for the curves of a print.
