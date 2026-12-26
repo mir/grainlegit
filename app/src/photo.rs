@@ -2,7 +2,7 @@
 
 use crate::geometry::{Geometry, Layout, Matrix};
 use grainlegit_renderer::trace::span_of;
-use grainlegit_renderer::{Gain, Pixels, Sample, white_balance};
+use grainlegit_renderer::{Edit, Gain, Pixels, Sample, View, white_balance};
 use std::sync::{Arc, Mutex};
 
 /// Longest side of the image that the preview develops. At 1600 pixels, an upright 3:4 photo fills a screen that is 1200 pixels
@@ -65,6 +65,19 @@ impl Photo {
             region: [0, 0, width, height],
         }
     }
+}
+
+/// From pixels of a scaled-down frame to those of the scaled-down photo.
+pub fn preview_matrix(layout: &Layout, extent: [u32; 2], base: [u32; 2]) -> Matrix {
+    let ratio = |a: [u32; 2], b: [u32; 2]| {
+        Matrix::scale(
+            f64::from(a[0]) / f64::from(b[0]),
+            f64::from(a[1]) / f64::from(b[1]),
+        )
+    };
+    ratio(layout.output, extent)
+        .then(layout.to_photo)
+        .then(ratio(base, layout.photo))
 }
 
 /// A part of the edited frame in full size.
@@ -136,6 +149,49 @@ pub fn load_detail(source: &dyn Source, key: DetailKey) -> Result<Detail, String
                 -f64::from(region[1]),
             )),
     })
+}
+
+/// The part of the frame that a full-size view needs, unless `shown` has it.
+pub fn missing_detail(
+    photo: [u32; 2],
+    edit: &Edit,
+    geometry: Geometry,
+    view: &View,
+    shown: Option<&DetailKey>,
+) -> Option<DetailKey> {
+    const SPARE: u32 = 48;
+    if view.scale != 1.0 || view.warp.is_some() || view.compare {
+        return None;
+    }
+    let frame = Layout::new(photo, &geometry).output;
+    // A photo no larger than its preview has no more detail.
+    if frame == fit(frame, PREVIEW_EDGE) {
+        return None;
+    }
+    let padding = edit.padding(frame).ok()?;
+    let inset = edit.inset(frame) as f32;
+    let area = |margin: u32| {
+        let edge = |axis: usize, side: f32| {
+            let most = frame[axis] as f32;
+            let at = view.center[axis] - inset + side * view.viewport[axis] as f32 / 2.0;
+            // A border needs at least the closest pixels of the picture.
+            let at = if side < 0.0 {
+                at.floor().clamp(0.0, most - 1.0) - margin as f32
+            } else {
+                at.ceil().clamp(1.0, most) + margin as f32
+            };
+            at.clamp(0.0, most) as u32
+        };
+        [edge(0, -1.0), edge(1, -1.0), edge(0, 1.0), edge(1, 1.0)]
+    };
+    let needed = area(padding);
+    let covered = shown.is_some_and(|shown| {
+        let area = shown.area;
+        shown.geometry == geometry
+            && (0..2).all(|i| area[i] <= needed[i] && area[i + 2] >= needed[i + 2])
+    });
+    let area = area(padding + SPARE);
+    (!covered && area[0] < area[2] && area[1] < area[3]).then_some(DetailKey { geometry, area })
 }
 
 /// Reads more of a photo than a full-size view asks for, and keeps it for when the view moves on.

@@ -1,5 +1,6 @@
 //! Prints a negative on the GPU; see [crate::darkroom] for the physics.
 
+use crate::cloth;
 use crate::darkroom::{self, DYE_NODES, Print};
 use crate::emulsion::{self, PRINT_SEED_MASK};
 use crate::enlarger;
@@ -11,7 +12,6 @@ use crate::mill::{self, Recipe};
 use crate::mount::{self, Mounting};
 use crate::paper::PAPERS;
 use crate::tune::shader;
-use crate::{cloth, hide};
 use bytemuck::{Pod, Zeroable};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -59,7 +59,7 @@ const SMALL: u32 = 512;
 
 pub struct Printer {
     current: Kernels,
-    /// For cloth and leather, once there is such a print.
+    /// For cloth, once there is such a print.
     threads: OnceCell<Kernels>,
     /// For film models before 6, once there is such an edit.
     early: OnceCell<Kernels>,
@@ -70,9 +70,8 @@ pub struct Printer {
     /// a photo, and that of a close-up beside it.
     worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
     make: Kernel,
-    /// For cloth and leather, once there is such a print.
+    /// For cloth, once there is such a print.
     weave: OnceCell<Kernel>,
-    tan: OnceCell<Kernel>,
     /// The last sheet. It stays the same while most sliders move.
     /// The last sheet of a photo, and that of a close-up or thumbnail beside it.
     sheets: [RefCell<Memo<(Recipe, wgpu::Extent3d), [Light; 2]>>; 2],
@@ -222,7 +221,6 @@ impl Printer {
             worn: Default::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
             weave: OnceCell::new(),
-            tan: OnceCell::new(),
             sheets: Default::default(),
             dyes: RefCell::default(),
             spectra: OnceCell::new(),
@@ -278,16 +276,6 @@ impl Printer {
                     )
                 };
                 (self.weave.get_or_init(weave), gpu.params(params))
-            }
-            Recipe::Hide(params) => {
-                let tan = || {
-                    kernel(
-                        shader!("random.wgsl", "hide.wgsl"),
-                        "make",
-                        size_of::<hide::Params>(),
-                    )
-                };
-                (self.tan.get_or_init(tan), gpu.params(params))
             }
         };
         let stained = !matches!(recipe, Recipe::Paper(_));
@@ -376,12 +364,13 @@ impl Printer {
         let curves = gpu.table("paper curves", &print.curves);
         let mut papers = self.dyes.borrow_mut();
         let dyes = &*papers
-            .entry((paper, print.process.is_some(), print.early, print.uneven))
+            .entry((paper, print.iron, print.early, print.uneven))
             .or_insert_with(|| {
                 let paper = &PAPERS[paper as usize - 1];
-                let table = match print.process {
-                    Some(process) => darkroom::iron_dyes(process, paper, print.early, print.uneven),
-                    None => darkroom::dyes(paper),
+                let table = if print.iron {
+                    darkroom::iron_dyes(paper, print.early, print.uneven)
+                } else {
+                    darkroom::dyes(paper)
                 };
                 colour_table(gpu, &table, DYE_NODES)
             });

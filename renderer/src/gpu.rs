@@ -49,8 +49,44 @@ pub type Target = (wgpu::Texture, wgpu::TextureView);
 
 /// Work that the GPU has, and the number that a recording knows it by.
 pub struct Submission {
-    index: wgpu::SubmissionIndex,
+    /// None in a browser, where nothing can wait for it.
+    index: Option<wgpu::SubmissionIndex>,
     number: u64,
+}
+
+/// Pixels on their way from the GPU.
+pub struct Reading {
+    buffer: wgpu::Buffer,
+    stride: u32,
+    size: [u32; 2],
+}
+
+impl Reading {
+    /// Calls back once [Self::rgb] can read them.
+    pub fn when_ready(&self, ready: impl FnOnce(Result<(), String>) + wgpu::WasmNotSend + 'static) {
+        self.buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                ready(result.map_err(|error| error.to_string()));
+            });
+    }
+
+    pub fn rgb(self) -> Result<Vec<u8>, String> {
+        let rgba = self
+            .buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|error| error.to_string())?;
+        let _span = span_of("read back pixels", rgba.len() as u64);
+        let [width, height] = self.size.map(|side| side as usize);
+        let mut pixels = Vec::with_capacity(width * height * 3);
+        for row in rgba.chunks_exact(self.stride as usize) {
+            for pixel in row[..width * 4].chunks_exact(4) {
+                pixels.extend_from_slice(&pixel[..3]);
+            }
+        }
+        Ok(pixels)
+    }
 }
 
 pub struct Kernel {
@@ -373,12 +409,32 @@ impl Gpu {
         )
     }
 
+    /// Submits the work of an encoder, and waits for a part of a texture as RGB.
     pub fn read_rgb_texture(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        area: [u32; 4],
+    ) -> Result<Vec<u8>, String> {
+        let (reading, submission) = self.start_reading(encoder, texture, area)?;
+        let (send, receive) = std::sync::mpsc::channel();
+        reading.when_ready(move |result| {
+            let _ = send.send(result);
+        });
+        self.wait(submission)?;
+        self.passes.collect_if_full();
+        receive.recv().map_err(|error| error.to_string())??;
+        reading.rgb()
+    }
+
+    /// Submits the work of an encoder, and copies a part of a texture (left, top, width and height)
+    /// to where the CPU can read it once that is done.
+    pub fn start_reading(
         &self,
         mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         [left, top, width, height]: [u32; 4],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(Reading, Submission), String> {
         if width == 0
             || height == 0
             || left.saturating_add(width) > texture.width()
@@ -420,30 +476,12 @@ impl Gpu {
             },
         );
         let submission = self.submit(encoder).ok_or(SUBMIT_FAILED)?;
-        let (send, receive) = std::sync::mpsc::channel();
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = send.send(result);
-            });
-        self.wait(submission)?;
-        self.passes.collect_if_full();
-        receive
-            .recv()
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        let rgba = readback
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|error| error.to_string())?;
-        let _span = span_of("read back pixels", bytes);
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
-        for row in rgba.chunks_exact(stride as usize) {
-            for pixel in row[..width as usize * 4].chunks_exact(4) {
-                pixels.extend_from_slice(&pixel[..3]);
-            }
-        }
-        Ok(pixels)
+        let reading = Reading {
+            buffer: readback,
+            stride,
+            size: [width, height],
+        };
+        Ok((reading, submission))
     }
 
     /// Hands everything recorded in an encoder to the GPU.
@@ -451,16 +489,21 @@ impl Gpu {
         let _span = span("submit");
         let commands = encoder.finish();
         let number = self.passes.submit();
-        let index = self.queue.submit([commands])?;
+        let index = self.queue.submit([commands]);
+        if index.is_none() && !cfg!(target_family = "wasm") {
+            return None;
+        }
         Some(Submission { index, number })
     }
 
-    /// Blocks until the GPU has finished a submission.
+    /// Blocks until the GPU has finished a submission, except in a browser.
     pub fn wait(&self, submission: Submission) -> Result<(), String> {
         let _span = span("wait for GPU");
-        self.device
-            .poll(wait_for(submission.index))
-            .map_err(|error| format!("GPU completion failed {error:?}"))?;
+        if let Some(index) = submission.index {
+            self.device
+                .poll(wait_for(index))
+                .map_err(|error| format!("GPU completion failed {error:?}"))?;
+        }
         self.passes.done(submission.number);
         Ok(())
     }

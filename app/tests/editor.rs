@@ -677,7 +677,7 @@ fn previews_of_papers_have_a_close_up_of_the_sheet() {
     editor.settle();
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     let mut seen = Vec::new();
-    for id in ["cotton", "linen", "wool", "leather"] {
+    for id in ["cotton", "linen", "wool"] {
         editor.ui.state.edit.paper = paper(id);
         editor.settle();
         editor.press(PAPERS[paper(id) - 1].name);
@@ -715,12 +715,10 @@ fn each_material_has_its_own_controls() {
         ("cotton", "Neps", "Straw"),
         ("linen", "Straw", "Neps"),
         ("wool", "Curl", "Thread size"),
-        ("leather", "Pores", "Ink bleed"),
-        ("soft", "Pattern size", "Ripples"),
+        ("cinema", "Pattern size", "Ripples"),
         ("gloss", "Dye grain", "Pattern size"),
         ("fibre", "Ripples", "Pattern size"),
-        ("platinum", "Metal grain", "Reversal"),
-        ("cyanotype", "Felt marks", "Palladium"),
+        ("platinum", "Metal grain", "Ripples"),
     ] {
         editor.ui.state.select_paper(paper(id));
         editor.settle();
@@ -728,7 +726,7 @@ fn each_material_has_its_own_controls() {
         assert!(editor.offers(own), "{id} {own}");
         assert!(!editor.offers(other), "{id} {other}");
         assert!(!editor.offers("Grain") && !editor.offers("Texture"), "{id}");
-        let cloth = ["cotton", "linen", "wool", "leather"].contains(&id);
+        let cloth = ["cotton", "linen", "wool"].contains(&id);
         assert_eq!(editor.offers("Relief"), cloth, "{id}");
     }
 }
@@ -743,32 +741,28 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
         ("cotton", Tool::ClothBleed, "Ink bleed"),
         ("linen", Tool::ClothGaps, "Gaps"),
         ("wool", Tool::WoolCurl, "Curl"),
-        ("leather", Tool::LeatherWrinkles, "Wrinkles"),
-        ("soft", Tool::PaperTexture, "Pattern depth"),
+        ("cinema", Tool::PaperTexture, "Pattern depth"),
         ("matte", Tool::PlasticPattern, "Pattern size"),
         ("gloss", Tool::PaperGloss, "Surface"),
         ("fibre", Tool::BarytaRipples, "Ripples"),
-        ("warm-fibre", Tool::BarytaTooth, "Fine tooth"),
+        ("fibre", Tool::BarytaTooth, "Fine tooth"),
         ("fibre", Tool::PaperGrain, "Silver grain"),
-        ("cyanotype", Tool::PaperPress, "Press"),
-        ("cyanotype", Tool::RagFelt, "Felt size"),
+        ("platinum", Tool::PaperPress, "Press"),
+        ("platinum", Tool::RagFelt, "Felt size"),
         ("platinum", Tool::RagMarks, "Felt marks"),
         ("platinum", Tool::RagFibres, "Fibres"),
-        ("cyanotype", Tool::PaperCoating, "Brushwork"),
-        ("soft", Tool::Border, "Border"),
+        ("platinum", Tool::PaperCoating, "Brushwork"),
+        ("cinema", Tool::Border, "Border"),
         ("platinum", Tool::Border, "Border"),
         ("linen", Tool::Border, "Border"),
         ("wool", Tool::Border, "Border"),
-        ("leather", Tool::Border, "Border"),
         ("fibre", Tool::Tears, "Big tears"),
-        ("cyanotype", Tool::Tears, "Big tears"),
+        ("platinum", Tool::Tears, "Big tears"),
         ("cotton", Tool::Tears, "Big tears"),
         ("wool", Tool::Tears, "Big tears"),
-        ("leather", Tool::Tears, "Big tears"),
         ("fibre", Tool::FoldThickness, "Fold thickness"),
-        ("soft", Tool::FoldWear, "Fold wear"),
+        ("cinema", Tool::FoldWear, "Fold wear"),
         ("linen", Tool::FoldWear, "Fold wear"),
-        ("leather", Tool::FoldThickness, "Fold thickness"),
     ] {
         let mut edit = Edit::default();
         edit.paper = paper(id);
@@ -907,7 +901,7 @@ fn sliders_of_the_film_have_charts() {
     use Tool::*;
     charts_change(
         Panel::Film,
-        "soft",
+        "cinema",
         &[
             StockStrength,
             CameraExposure,
@@ -925,7 +919,7 @@ fn sliders_of_the_grain_have_charts() {
     use Tool::*;
     charts_change(
         Panel::Film,
-        "soft",
+        "cinema",
         &[
             GrainLoad,
             CoarseFraction,
@@ -942,7 +936,7 @@ fn sliders_of_the_lens_have_charts() {
     use Tool::*;
     charts_change(
         Panel::Lens,
-        "soft",
+        "cinema",
         &[
             LensAperture,
             LensVignette,
@@ -961,7 +955,7 @@ fn sliders_of_the_print_have_charts() {
     use Tool::*;
     charts_change(
         Panel::Print,
-        "soft",
+        "cinema",
         &[
             PaperStrength,
             PaperSilver,
@@ -973,7 +967,6 @@ fn sliders_of_the_print_have_charts() {
         ],
     );
     charts_change(Panel::Print, "platinum", &[PaperPalladium, PaperHumidity]);
-    charts_change(Panel::Print, "cyanotype", &[PaperReversal]);
 }
 
 #[test]
@@ -981,7 +974,7 @@ fn sliders_of_the_adjustments_have_charts() {
     use Tool::*;
     charts_change(
         Panel::Adjust,
-        "soft",
+        "cinema",
         &[
             Exposure,
             Brightness,
@@ -1004,28 +997,25 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     let mut editor = Editor::new(pictured());
     editor.press("Print");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
-    for (id, metal, blue, colour) in [
-        ("soft", false, false, true),
-        ("fibre", false, false, false),
-        ("cotton", false, false, false),
-        ("leather", false, false, false),
-        ("platinum", true, false, false),
-        ("cyanotype", false, true, false),
+    for (id, iron, colour) in [
+        ("cinema", false, true),
+        ("fibre", false, false),
+        ("cotton", false, false),
+        ("platinum", true, false),
     ] {
         editor.ui.state.select_paper(paper(id));
         editor.settle();
         editor.screenshot(&format!("print-{id}.ppm"));
         for (control, offered) in [
-            ("Palladium", metal),
-            ("Humidity", metal),
-            ("Reversal", blue),
+            ("Palladium", iron),
+            ("Humidity", iron),
             ("Bleach bypass", colour),
-            ("Press", metal || blue),
+            ("Press", iron),
         ] {
             assert_eq!(editor.offers(control), offered, "{id} {control}");
         }
     }
-    // The last is a cyanotype, which is brushed by hand.
+    // The last is platinum, which is brushed by hand.
     editor.press("Brushwork");
     assert_eq!(editor.ui.state.edit.native().film.paper_coating, 1.0);
 
@@ -1034,11 +1024,11 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     old.film_model = 3;
     editor.ui.state.commit(old);
     editor.settle();
-    assert!(!editor.offers("Reversal"));
+    assert!(!editor.offers("Palladium"));
     editor.rewind();
     editor.press("Older paper");
     editor.settle();
-    assert!(editor.offers("Reversal") && !editor.offers("Older paper"));
+    assert!(editor.offers("Palladium") && !editor.offers("Older paper"));
 }
 
 #[test]
@@ -1062,7 +1052,7 @@ fn filters_are_offered_for_black_and_white_film() {
 fn photos_open_with_their_look_in_view() {
     let mut editor = Editor::new(chart(SIZE));
     assert_eq!(editor.ui.state.panel, Panel::Looks);
-    for name in ["Clean", "Golden", "Blueprint"] {
+    for name in ["Clean", "Golden", "Antique"] {
         let look = LOOKS.iter().position(|look| look.name == name).unwrap();
         editor.ui.edit(Edit::default().with_look(look), true);
         editor.ui.open(SIZE);

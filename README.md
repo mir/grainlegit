@@ -15,11 +15,11 @@
 
 </div>
 
-![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Blueprint have ragged edges and brushed borders, Faded is on frayed linen, and Gritty is on leather. All have small tears](docs/readme/borders.webp)
+![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Palladium have ragged edges and brushed borders, Faded is on frayed linen, and Gritty is on cotton. All have small tears](docs/readme/borders.webp)
 
 <p align="center"><sub>One photo, six looks, each with a border and a tear or two.</sub></p>
 
-Most film apps tint your photo and lay a noise texture over it. Grainlegit takes it through a lens, a negative, an enlarger and a sheet of paper, cloth or leather. The grain isn't added to the picture. **The picture is made of it.**
+Most film apps tint your photo and lay a noise texture over it. Grainlegit takes it through a lens, a negative, an enlarger and a sheet of paper or cloth. The grain isn't added to the picture. **The picture is made of it.**
 
 - **Real grain.** Smaller negatives are grainier, and so is film that got too little light.
 - **Real prints.** They have a surface, an edge and a history: borders, folds, tears and worn corners.
@@ -30,18 +30,16 @@ Most film apps tint your photo and lay a noise texture over it. Grainlegit takes
   <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. A fold crosses a corner of the picture">
   <img src="docs/readme/screen-stocks.webp" width="24%" alt="The film stock picker with large previews of Kodak Gold 200 and Ektar 100">
   <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
-  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab on Warm paper. While the Pattern depth slider moves, a square above it shows the pebbled surface from close by">
+  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab on Cinema paper. While the Pattern depth slider moves, a square above it shows the pebbled surface from close by">
   <br>
   <sub>Looks, film stocks, lens and print.</sub>
 </p>
 
 ## One-tap looks
 
-![A sheet with the same picture in all twenty-two looks, from Clean and Natural to Blueprint and Tannin. Some have a fold, and some show linen, wool or leather](docs/readme/looks.webp)
+![A sheet with the same picture in all twenty looks, from Clean and Natural to Palladium and Antique. Some have a fold, and some show linen, cotton or wool](docs/readme/looks.webp)
 
-A look sets the film, the lens and the print together. There are twenty-two, each with a strength from 0 to 150%.
-
-Some are smooth and flat. Others are printed on linen, wool or leather, or folded in half, into quarters or across a corner. Each has worn in its own way, and no two photos get the same folds.
+Twenty looks each set the film, the lens and the print in one tap, with a strength from 0 to 150%. Some prints are smooth and flat. Others are on cloth, or folded in half, into quarters or across a corner, and no two photos get the same folds.
 
 Nothing is locked: open the other tabs and change any part. New photos open with **Clean**, which leaves them as they are.
 
@@ -49,37 +47,35 @@ Nothing is locked: open the other tabs and change any part. New photos open with
 
 In the Print tab, your picture becomes an object.
 
-- **Border** shows the whole sheet, lying on a table. The picture sits a little off centre, as it does when a person places it.
-- **Fold** it, and choose how thick and how worn the fold is. A fresh crease only catches the light. Then the picture cracks along it, and at last the sheet splits.
+![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Cinema has fine pebbles. Matte has a much finer grain and a grey black. Platinum is soft and warm, and shows its cotton fibres](docs/readme/papers.webp)
+
+![The same corner of a shop on three materials, enlarged. Cotton is an even grid. Linen is a coarse, uneven weave. Wool is covered with brushed fibres](docs/readme/fabrics.webp)
+
+<p align="center"><sub>Top: Gloss, Cinema, Matte and Platinum. Bottom: cotton, linen and wool. All enlarged.</sub></p>
+
+| Eight things to print on | |
+| --- | --- |
+| **Gloss**, **Matte**, **Cinema** | Colour papers. Skip the bleach for deep blacks and pale colours. |
+| **Fibre** | Black-and-white paper, with grades from soft to hard. |
+| **Platinum** | Iron, sunlight and rag paper. Mix in palladium for a browner print. |
+| **Cotton**, **Linen**, **Wool** | Cloth, with ink that runs along the threads. |
+
+None of these textures is a photo laid over yours. Threads are woven, wool is brushed and rag paper is pressed, a little differently for every picture. Each sheet has controls of its own, such as **Neps** for cotton, **Straw** for linen and **Curl** for wool. Or choose **None**, and keep a clean scan of the negative.
+
+### Edges, folds and tears
+
+![Three corners, enlarged. Platinum paper has a rough edge and brush strokes, linen loses threads, and wool has loose hairs](docs/readme/edges.webp)
+
+- **Border** shows the whole sheet, lying on a table. Rag paper is ragged, linen frays and wool has loose hairs. Up to ten short tears and rubbed places show that the print was handled.
+- **Border style** adds the black line of a filed negative carrier to fibre paper, or brush strokes to platinum.
+- **Folds** go from a fresh crease, which only catches the light, to one where the picture cracks and the sheet splits.
 - **Big tears** rips a print with a border up to four times. Move the slider again, and it rips in other places.
-- **Border style** adds the black line of a filed negative carrier to fibre paper, or brush strokes to platinum and cyanotype.
 
-![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, wool parts straight along its threads, and leather gives way only a little](docs/readme/tears.webp)
+![Three tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, and wool parts straight along its threads](docs/readme/tears.webp)
 
-A torn sheet no longer lies flat. Each side of the tear curls by itself and catches the light differently, stiff paper most of all.
-
-![Four corners, enlarged. Platinum paper has a rough edge and brush strokes, linen loses threads, wool has loose hairs, and leather is thick with a rounded corner](docs/readme/edges.webp)
-
-Edges differ too: rag paper is ragged, linen frays, and wool has loose hairs. Up to ten short tears and rubbed places show that the print was handled, different for every photo.
+Each side of a tear curls by itself and catches the light differently, stiff paper most of all.
 
 Want a clean print? Borders and tears are off until you add a border, and one tap takes the folds out of a look.
-
-### Fourteen things to print on
-
-![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Soft has the pebbles of a lustre paper. Matte has a much finer grain and a grey black. Platinum is soft and warm, and shows its cotton fibres](docs/readme/papers.webp)
-
-![The same corner of a shop on four materials, enlarged. Cotton is an even grid. Linen is a coarse, uneven weave. Wool is covered with brushed fibres. Leather has creases and tiny pores](docs/readme/fabrics.webp)
-
-<p align="center"><sub>Top: Gloss, Soft, Matte and Platinum. Bottom: cotton, linen, wool and leather. All enlarged.</sub></p>
-
-| | |
-| --- | --- |
-| **Colour paper** | Soft, Warm, Gloss, Matte, Cinema and Silver. Skip the bleach for deep blacks and pale colours. |
-| **Black-and-white paper** | Fibre and Warm fibre. |
-| **Iron and sunlight** | Platinum, or palladium, and Cyanotype. |
-| **Cloth and leather** | Cotton, Linen, Wool and Leather. |
-
-None of these textures is a photo laid over yours. Threads are woven, wool is brushed and rag paper is pressed, a little differently for every picture. Each sheet has controls of its own, such as **Neps** for cotton, **Straw** for linen and **Scars** for leather. You can also leave the paper out and keep a clean scan of the negative.
 
 ## Eleven films
 
@@ -100,7 +96,7 @@ At f/5.6 the lens is clean. Open it towards f/1.4, and the flaws of old glass co
 
 ## See what a slider does
 
-![Ten small pictures. Exposure has grey steps, Temperature greys and colours, Grain amount three enlarged greys and Vignette a tiled wall, each with the usual value above the new one. Ink bleed, Fluff, Gaps, Ripples, Fibres and Wrinkles show cloth, paper and leather from close by](docs/readme/sliders.webp)
+![Ten small pictures. Exposure has grey steps, Temperature greys and colours, Grain amount three enlarged greys and Vignette a tiled wall, each with the usual value above the new one. Ink bleed, Fluff, Gaps, Ripples, Fibres and Felt marks show cloth and paper from close by](docs/readme/sliders.webp)
 
 What does **Neps** mean, or **Coarse fraction**? Move the slider and look. A small picture above it shows what changes: the paper or cloth from close by, or a chart with the usual value on top and yours below. The charts go through the same film and print as your photo.
 
@@ -116,7 +112,9 @@ What does **Neps** mean, or **Coarse fraction**? Move the slider and look. A sma
 <summary><b>Edits from older versions</b></summary>
 <br>
 
-They keep the look they were saved with. Tap **Update look** in the Print tab to print one on the current papers and with the current chemistry. If the film was pushed or pulled, the button is in the Film tab too, and if the lens is open, in the Lens tab. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
+They keep the look they were saved with, unless their paper is gone. Those open on the closest one: Soft, Warm and Silver on Cinema, Warm fibre on Fibre, Cyanotype on Platinum, and silk and leather on Cotton. Blue cyanotypes turn grey.
+
+Tap **Update look** in the Print tab to print one on the current papers and with the current chemistry. If the film was pushed or pulled, the button is in the Film tab too, and if the lens is open, in the Lens tab. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
 
 </details>
 
@@ -129,9 +127,20 @@ You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**.
 
 The app is tuned for Snapdragon 8 Elite Gen 5 and has been tested only on the Xiaomi 17 Ultra. TalkBack doesn't work yet.
 
+### On a Mac
+
+There is also a light editor for the browser, for photos that aren't on a phone. It has the same looks, films, papers and lens, and your photos never leave the computer. It needs Chrome, or Safari 26 or later, and [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/) to build it:
+
+```sh
+scripts/web setup    # once
+scripts/web run      # then open http://localhost:8137
+```
+
+It has no curves, white balance picker or HDR, and doesn't keep your edits. Chrome can't open HEIC photos.
+
 ## How real is it?
 
-The strength of the grain, the curves of the papers and the chemistry of platinum and cyanotype follow published measurements where we found them. The rest is estimated or tuned by eye, including the edges, folds and tears, and much of the cloth and leather. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step with drawings, and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
+The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where we found them. The rest is estimated or tuned by eye, including the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step with drawings, and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
 
 ## For developers
 
@@ -141,6 +150,7 @@ The app is all Rust, with no Java, Kotlin, Gradle or UI framework. The interface
 | --- | --- |
 | [`renderer/`](renderer) | Film, lens, grain, enlarger and paper. Knows nothing of the app. |
 | [`app/`](app) | Interface, gallery, export and Android packaging. |
+| [`web/`](web) | The editor for a browser. |
 | [`profiles/`](profiles) | The films' parameters and how they were calibrated. |
 | [`docs/`](docs) | How the film, paper and cloth work, and how the code does. |
 | [`scripts/`](scripts) | Build, release, and tools that fit the films and measure speed. |

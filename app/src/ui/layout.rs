@@ -3,9 +3,8 @@
 use super::sheet::{LOOK_WIDTH, Pictures, SWATCH_RING};
 use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
-use crate::edit::{
-    Edit, FORMATS, NEUTRAL_CURVE, Tool, making, paper_name, sheet_title, stock_name,
-};
+use crate::controls::{chip_title, controls};
+use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, stock_name};
 use crate::gallery::Tab;
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
@@ -14,68 +13,8 @@ use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Explained, Item, Paint, Rect, Scene, Thumbnails};
 use crate::state::{Mode, Panel, Sheet};
 use grainlegit_renderer::{
-    BorderStyle, CloseUp, FILM_MODEL, FILTERS, FOLDS, GROUNDS, PAPERS, Process, Subject,
-    negative_stocks,
+    BorderStyle, CloseUp, FILM_MODEL, FILTERS, FOLDS, GROUNDS, PAPERS, Subject, negative_stocks,
 };
-
-const ADJUST: [Tool; 14] = [
-    Tool::Exposure,
-    Tool::Brightness,
-    Tool::Highlights,
-    Tool::Shadows,
-    Tool::Contrast,
-    Tool::Whites,
-    Tool::Blacks,
-    Tool::Curves,
-    Tool::Vibrance,
-    Tool::WhiteBalance,
-    Tool::Temperature,
-    Tool::Tint,
-    Tool::Saturation,
-    Tool::Sharpen,
-];
-const FILM: [Tool; 12] = [
-    Tool::CameraExposure,
-    Tool::Grain,
-    Tool::GrainSize,
-    Tool::GrainStrength,
-    Tool::GrainTone,
-    Tool::GrainColour,
-    Tool::GrainLoad,
-    Tool::CoarseFraction,
-    Tool::RedCloudSize,
-    Tool::GreenCloudSize,
-    Tool::BlueCloudSize,
-    Tool::Development,
-];
-const PRINT: [Tool; 14] = [
-    Tool::PaperPalladium,
-    Tool::PaperHumidity,
-    Tool::PaperReversal,
-    Tool::PaperPress,
-    Tool::PaperCoating,
-    Tool::PaperSilver,
-    Tool::PaperContrast,
-    Tool::PaperBrightness,
-    Tool::PaperBlack,
-    Tool::PaperTone,
-    Tool::PaperTexture,
-    Tool::PaperGloss,
-    Tool::PaperGrain,
-    Tool::PaperSize,
-];
-/// The controls of [PRINT] that need a paper.
-const SHEET: &[Tool] = PRINT.split_at(10).1;
-const LENS: [Tool; 8] = [
-    Tool::LensAperture,
-    Tool::LensVignette,
-    Tool::LensGlow,
-    Tool::LensHaze,
-    Tool::LensSoftness,
-    Tool::LensWarmth,
-    Tool::LensSaturation,
-    Tool::LensGhosts,
-];
 
 const CHANNELS: [(&str, Color); 4] = [
     ("RGB", ACCENT),
@@ -737,20 +676,22 @@ impl Ui {
         let mut chips = Vec::new();
         // Model 2 has the current film and lens, except for its development, but its papers were
         // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets. Up to
-        // model 6, the faults of the lens are weaker.
+        // model 6, the faults of the lens are weaker, and up to model 7, wool has no ringlets
+        // and nothing stretches before it tears.
         let made = match (edit.film_model, self.state.panel) {
             (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
             (2..6, Panel::Print) if edit.paper > 0 => Some("Older paper"),
             (2..5, Panel::Film) if edit.get(Tool::Development) != 0.0 => Some("Older development"),
-            (2..FILM_MODEL, Panel::Lens) => Some("Older lens"),
+            (2..7, Panel::Lens) => Some("Older lens"),
+            (6..FILM_MODEL, Panel::Print) if edit.has_older_cloth() => Some("Older cloth"),
             _ => None,
         };
         if let Some(made) = made {
             chips.push(Chip::new(made, Action::UpdateModel).value("Update look"));
         }
         let mono = edit.is_mono();
-        let tools: &[Tool] = match self.state.panel {
-            Panel::Looks => &[],
+        match self.state.panel {
+            Panel::Looks | Panel::Lens => {}
             Panel::Print => {
                 let strength = Tool::PaperStrength;
                 let label = match edit.paper {
@@ -762,9 +703,7 @@ impl Ui {
                     chevron: true,
                     ..Chip::new(&label, Action::Show(Sheet::Paper)).value(paper_name(edit.paper))
                 });
-                &PRINT
             }
-            Panel::Lens => &LENS,
             Panel::Film => {
                 chips.push(Chip {
                     icon: Some(Icon::Auto),
@@ -792,60 +731,27 @@ impl Ui {
                             .value(FILTERS[edit.filter].name)
                     });
                 }
-                &FILM
             }
             Panel::Adjust => {
                 chips.push(Chip::new("Crop", Action::Crop));
-                &ADJUST
             }
-        };
-        let coloured = [
-            Tool::GrainColour,
-            Tool::RedCloudSize,
-            Tool::GreenCloudSize,
-            Tool::BlueCloudSize,
-        ];
+        }
         let film = edit.native().film;
-        let (simulated, process) = (film.darkroom(), film.process());
-        // Those of the sheet itself come first. Older film models don't have them.
-        let own = match self.state.panel {
-            Panel::Print if simulated && film.milled() => making(edit.paper),
-            _ => &[],
-        };
-        // Cloth and leather have no emulsion, and the ripples and the tooth of baryta, or the felt
-        // and the fibres of rag, have a height each. What an edit changed can still be undone.
-        let has = |own_tool: Tool| own.is_empty() || own.contains(&own_tool);
-        let changed = |tool: Tool| edit.get(tool) != tool.spec().initial;
-        let cloth = own.iter().any(|tool| !PRINT.contains(tool)) && !has(Tool::PaperGrain);
-        let tools = own
-            .iter()
-            .chain(tools.iter().filter(|tool| !own.contains(tool)))
-            .filter(|tool| !(mono && coloured.contains(tool)))
-            .filter(|tool| simulated || !SHEET.contains(tool))
-            .filter(|tool| match tool {
-                Tool::PaperPalladium | Tool::PaperHumidity => process == Some(Process::Metal),
-                Tool::PaperReversal => process == Some(Process::Cyanotype),
-                Tool::PaperSilver => film.keeps_silver(),
-                Tool::PaperPress | Tool::PaperCoating => film.on_rag(),
-                Tool::PaperGrain => has(Tool::PaperGrain),
-                Tool::PaperTexture => {
-                    cloth || has(Tool::PaperTexture) || changed(Tool::PaperTexture)
-                }
-                _ => true,
-            });
-        chips.extend(tools.map(|&entry| {
-            let named = sheet_title(edit.paper, entry).filter(|_| !own.is_empty());
-            let title = named.unwrap_or_else(|| chip_title(entry));
-            let chip = Chip {
-                selected: entry == tool,
-                ..Chip::new(title, Action::Tool(entry))
-            };
-            match entry {
-                Tool::Curves | Tool::WhiteBalance => chip,
-                Tool::CoarseFraction if edit.stock_grain_mix => chip.value("Stock"),
-                _ => chip.value(&entry.display(edit.get(entry))),
-            }
-        }));
+        chips.extend(
+            controls(&edit, self.state.panel)
+                .into_iter()
+                .map(|(entry, title)| {
+                    let chip = Chip {
+                        selected: entry == tool,
+                        ..Chip::new(title, Action::Tool(entry))
+                    };
+                    match entry {
+                        Tool::Curves | Tool::WhiteBalance => chip,
+                        Tool::CoarseFraction if edit.stock_grain_mix => chip.value("Stock"),
+                        _ => chip.value(&entry.display(edit.get(entry))),
+                    }
+                }),
+        );
         if self.state.panel == Panel::Print && film.mounts() {
             let slider = |entry: Tool| {
                 Chip {
@@ -1211,13 +1117,11 @@ const CLOSE_UP: f32 = 148.0;
 fn close_up_pitch(tool: Tool) -> Option<f64> {
     Some(match tool {
         Tool::ClothBleed | Tool::RagFibres => 0.01,
-        Tool::BarytaTooth | Tool::LeatherPores | Tool::PaperGrain | Tool::WoolCurl => 0.0175,
+        Tool::BarytaTooth | Tool::PaperGrain | Tool::WoolCurl => 0.0175,
         Tool::ClothGaps | Tool::WoolLength | Tool::WoolTangle => 0.025,
         Tool::ClothThreads
         | Tool::WoolFluff
         | Tool::WoolColours
-        | Tool::LeatherPebble
-        | Tool::LeatherCreases
         | Tool::PaperTexture
         | Tool::PaperGloss
         | Tool::PaperPress
@@ -1226,8 +1130,8 @@ fn close_up_pitch(tool: Tool) -> Option<f64> {
         | Tool::BarytaRipple
         | Tool::RagMarks => 0.03,
         Tool::RagFelt | Tool::ClothUneven | Tool::ClothNeps | Tool::ClothStraw => 0.05,
-        Tool::ClothSlubs | Tool::ClothStretch | Tool::WoolPills | Tool::LeatherWrinkles => 0.1,
-        Tool::PaperCoating | Tool::LeatherScars | Tool::LeatherPatina => 0.16,
+        Tool::ClothSlubs | Tool::ClothStretch | Tool::WoolPills => 0.1,
+        Tool::PaperCoating => 0.16,
         _ => return None,
     })
 }
@@ -1241,7 +1145,7 @@ fn chart(tool: Tool) -> Option<Subject> {
     Some(match tool {
         Exposure | Brightness | Highlights | Shadows | Contrast | Whites | Blacks
         | CameraExposure | Development | PaperContrast | PaperBrightness | PaperBlack
-        | PaperPalladium | PaperHumidity | PaperReversal => Subject::Greys,
+        | PaperPalladium | PaperHumidity => Subject::Greys,
         Grain | GrainSize | GrainColour | GrainStrength | GrainTone | GrainLoad
         | CoarseFraction | RedCloudSize | GreenCloudSize | BlueCloudSize | PrintGrain
         | Enlargement | Aperture => Subject::Grain,
@@ -1268,26 +1172,6 @@ const FAULTS: [Tool; 6] = [
     Tool::LensSaturation,
     Tool::LensGhosts,
 ];
-
-fn chip_title(tool: Tool) -> &'static str {
-    match tool {
-        Tool::CameraExposure => "Exposure",
-        Tool::Grain => "Amount",
-        Tool::GrainSize => "Size",
-        Tool::GrainTone => "Tone",
-        Tool::RedCloudSize => "Red size",
-        Tool::GreenCloudSize => "Green size",
-        Tool::BlueCloudSize => "Blue size",
-        Tool::PaperContrast => "Contrast",
-        Tool::PaperBrightness => "Brightness",
-        Tool::PaperBlack => "Blacks",
-        Tool::PaperTone => "Tone",
-        Tool::PaperTexture => "Texture",
-        Tool::PaperGloss => "Surface",
-        Tool::PaperGrain => "Grain",
-        tool => tool.spec().title,
-    }
-}
 
 /// Matches the slope limiter in adjust.wgsl. A local extremum has a horizontal tangent.
 fn curve_tangents(values: &[f32; 5]) -> [f32; 5] {

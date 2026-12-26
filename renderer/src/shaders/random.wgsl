@@ -1,4 +1,4 @@
-// What cloth.wgsl and hide.wgsl share. Each of them has a uniform `info` with `seed` and `origin`.
+// What cloth.wgsl and wear.wgsl share. Each of them has a uniform `info` with `seed` and `origin`.
 
 const TAU = 6.283185307;
 const LAMP = vec2(-0.7071068);

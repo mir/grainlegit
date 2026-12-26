@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Build the editor for a browser, as a folder that any web server can host.
+#
+#   web setup         the Rust target and wasm-bindgen, once
+#   web [build]       target/web
+#   web run [PORT]    build it and serve it to this computer only
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+tools="$repo/target/tools"
+out="$repo/target/web"
+# The same as in web/Cargo.toml.
+bindgen=0.2.131
+command="${1:-build}"
+case "$command" in
+  setup)
+    cd "$repo"
+    rustup target add wasm32-unknown-unknown
+    cargo install --locked --root "$tools" wasm-bindgen-cli --version "$bindgen"
+    exit
+    ;;
+  build|run) ;;
+  *)
+    printf 'Usage: %s [setup|build|run [PORT]]\n' "$0" >&2
+    exit 2
+    ;;
+esac
+if [[ ! -x "$tools/bin/wasm-bindgen" ]]; then
+  printf 'Run %s setup first.\n' "$0" >&2
+  exit 1
+fi
+cd "$repo"
+cargo build --locked --release --package grainlegit-web --target wasm32-unknown-unknown
+mkdir -p "$out"
+"$tools/bin/wasm-bindgen" --target web --no-typescript --out-dir "$out" --out-name grainlegit \
+  "$repo/target/wasm32-unknown-unknown/release/grainlegit_web.wasm"
+cp "$repo"/web/page/* "$out/"
+cp "$repo/docs/readme/icon-512.png" "$out/icon.png"
+printf '%s\n' "$out"
+if [[ "$command" == run ]]; then
+  port="${2:-8137}"
+  printf 'Open http://localhost:%s\n' "$port"
+  exec uv run --no-project python -m http.server "$port" --bind 127.0.0.1 --directory "$out"
+fi

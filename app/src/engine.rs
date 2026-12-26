@@ -1,9 +1,11 @@
 //! Owns the GPU. It develops the photo only when the edit or the view changed.
 
-use crate::geometry::{Geometry, Layout, Matrix};
+use crate::geometry::{Geometry, Layout};
 use crate::painter::{Painter, SWATCH_EDGE, THUMBNAIL_EDGE, glass};
 pub use crate::painter::{SWATCHES, THUMBNAILS};
-use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, Read, fit};
+use crate::photo::{
+    Detail, DetailKey, PREVIEW_EDGE, Photo, Read, fit, missing_detail, preview_matrix,
+};
 use crate::scene::{Explained, Rect, Scene, Thumbnails};
 use grainlegit_renderer::trace::{self, span};
 use grainlegit_renderer::{
@@ -42,19 +44,6 @@ pub struct Engine {
     close_up: Memo<Explained, ()>,
     /// The upper half of it.
     before: Memo<CloseUp, ()>,
-}
-
-/// From pixels of a scaled-down frame to those of the scaled-down photo.
-fn preview_matrix(layout: &Layout, extent: [u32; 2], base: [u32; 2]) -> Matrix {
-    let ratio = |a: [u32; 2], b: [u32; 2]| {
-        Matrix::scale(
-            f64::from(a[0]) / f64::from(b[0]),
-            f64::from(a[1]) / f64::from(b[1]),
-        )
-    };
-    ratio(layout.output, extent)
-        .then(layout.to_photo)
-        .then(ratio(base, layout.photo))
 }
 
 impl Engine {
@@ -132,45 +121,16 @@ impl Engine {
 
     /// The part of the frame that a full-size view still needs.
     pub fn missing_detail(&self, scene: &Scene) -> Option<DetailKey> {
-        const SPARE: u32 = 48;
         let &(size, _) = self.photo.value()?;
-        let view = &scene.view;
-        if scene.page.is_some() || view.scale != 1.0 || view.warp.is_some() || view.compare {
+        if scene.page.is_some() {
             return None;
         }
-        let frame = Layout::new(size, &scene.geometry).output;
-        // A photo no larger than its preview has no more detail.
-        if frame == fit(frame, PREVIEW_EDGE) {
-            return None;
-        }
-        let padding = scene.edit.padding(frame).ok()?;
-        let inset = scene.edit.inset(frame) as f32;
-        let area = |margin: u32| {
-            let edge = |axis: usize, side: f32| {
-                let most = frame[axis] as f32;
-                let at = view.center[axis] - inset + side * view.viewport[axis] as f32 / 2.0;
-                // A border needs at least the closest pixels of the picture.
-                let at = if side < 0.0 {
-                    at.floor().clamp(0.0, most - 1.0) - margin as f32
-                } else {
-                    at.ceil().clamp(1.0, most) + margin as f32
-                };
-                at.clamp(0.0, most) as u32
-            };
-            [edge(0, -1.0), edge(1, -1.0), edge(0, 1.0), edge(1, 1.0)]
-        };
-        let needed = area(padding);
-        let covered = self.detail.key().is_some_and(|(frame, detail)| {
-            let area = detail.area;
-            *frame == self.framed.version()
-                && detail.geometry == scene.geometry
-                && (0..2).all(|i| area[i] <= needed[i] && area[i + 2] >= needed[i + 2])
-        });
-        let area = area(padding + SPARE);
-        (!covered && area[0] < area[2] && area[1] < area[3]).then_some(DetailKey {
-            geometry: scene.geometry,
-            area,
-        })
+        let shown = self
+            .detail
+            .key()
+            .filter(|(frame, _)| *frame == self.framed.version());
+        let shown = shown.map(|(_, detail)| detail);
+        missing_detail(size, &scene.edit, scene.geometry, &scene.view, shown)
     }
 
     pub fn set_detail(&mut self, detail: &Detail) -> Result<(), String> {

@@ -16,7 +16,6 @@
 //! brush are estimates.
 
 use crate::cloth::{self, Cloth};
-use crate::hide::{self, Hide};
 use crate::iron::UNEVENNESS;
 use crate::settings::Settings;
 use bytemuck::{Pod, Zeroable};
@@ -64,7 +63,6 @@ pub enum Make {
         press: f64,
     },
     Cloth(Cloth),
-    Hide(Hide),
 }
 
 /// RMS height of the fibres on top of a rag paper before the press, in micrometres.
@@ -141,7 +139,6 @@ pub struct Params {
 pub enum Recipe {
     Paper(Params),
     Cloth(cloth::Params),
-    Hide(hide::Params),
 }
 
 impl Recipe {
@@ -150,7 +147,6 @@ impl Recipe {
         let (place, number) = match &mut self {
             Self::Paper(params) => (&mut params.origin, &mut params.seed),
             Self::Cloth(params) => (&mut params.origin, &mut params.seed),
-            Self::Hide(params) => (&mut params.origin, &mut params.seed),
         };
         [*place, *number] = [origin, seed];
         self
@@ -194,10 +190,12 @@ fn left(press: f64) -> f64 {
 /// `coat` says whether a print is made by hand on it.
 pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settings) -> Sheet {
     let scatter = scatter / 1000.0;
-    match make {
-        Make::Cloth(cloth) => return cloth.made(&settings.making).sheet(pitch, scatter),
-        Make::Hide(hide) => return hide.made(&settings.making).sheet(pitch, scatter),
-        _ => {}
+    if let Make::Cloth(cloth) = make {
+        let mut cloth = cloth.made(&settings.making);
+        if settings.ringlets() {
+            cloth = cloth.ringed();
+        }
+        return cloth.sheet(pitch, scatter);
     }
     let coated = !matches!(make, Make::Rag { .. });
     let mut params = Params::zeroed();
@@ -229,7 +227,7 @@ pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settin
 
     match make {
         // Made above.
-        Make::Cloth(_) | Make::Hide(_) => {}
+        Make::Cloth(_) => {}
         Make::Plastic(roller) => {
             params.bumps[1] = pattern(roller.sized(making.pattern), true, 1.0);
         }

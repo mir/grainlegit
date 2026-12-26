@@ -73,7 +73,7 @@ const fn filtered(filter: &'static str, look: Look) -> Look {
 pub const CLEAN: usize = 0;
 
 /// At most as many as the painter has thumbnails.
-pub static LOOKS: [Look; 22] = [
+pub static LOOKS: [Look; 20] = [
     look(
         "Clean",
         "generic",
@@ -84,16 +84,28 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Natural",
         "portra-400",
-        "soft",
+        "cinema",
         flat(0.42, 0.3),
-        &[(Tool::StockStrength, 1.0)],
+        &[
+            (Tool::StockStrength, 1.0),
+            (Tool::PaperContrast, -0.3),
+            (Tool::PaperBrightness, 0.15),
+            (Tool::PaperBlack, 0.1),
+            (Tool::PaperTone, -0.4),
+        ],
     ),
     look(
         "Golden",
         "gold-200",
-        "warm",
+        "cinema",
         diagonal(0.42, 0.55),
-        &[(Tool::StockStrength, 1.2), (Tool::PaperTone, 0.2)],
+        &[
+            (Tool::StockStrength, 1.2),
+            (Tool::PaperContrast, -0.15),
+            (Tool::PaperBrightness, 0.15),
+            (Tool::PaperBlack, 0.4),
+            (Tool::PaperTone, 0.45),
+        ],
     ),
     look(
         "Overcast",
@@ -105,20 +117,25 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Smooth",
         "t-max-400",
-        "warm-fibre",
+        "fibre",
         flat(0.35, 0.15),
-        &[(Tool::PaperContrast, -0.1), (Tool::PaperBrightness, 0.1)],
+        &[
+            (Tool::PaperContrast, -0.3),
+            (Tool::PaperBlack, -0.3),
+            (Tool::PaperTone, 0.3),
+        ],
     ),
     look(
         "Portrait",
         "portra-160",
-        "soft",
+        "cinema",
         flat(0.35, 0.1),
         &[
             (Tool::StockStrength, 1.5),
-            (Tool::PaperContrast, -0.1),
-            (Tool::PaperBrightness, 0.2),
-            (Tool::PaperTone, 0.1),
+            (Tool::PaperContrast, -0.4),
+            (Tool::PaperBrightness, 0.35),
+            (Tool::PaperBlack, 0.1),
+            (Tool::PaperTone, -0.3),
         ],
     ),
     look(
@@ -144,10 +161,11 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Summer",
         "ultramax-400",
-        "leather",
-        diagonal(0.25, 0.5),
+        "cotton",
+        diagonal(0.42, 0.5),
         &[
             (Tool::StockStrength, 1.3),
+            (Tool::PaperTone, 0.25),
             (Tool::PaperContrast, 0.15),
             (Tool::PaperBrightness, 0.1),
         ],
@@ -184,7 +202,19 @@ pub static LOOKS: [Look; 22] = [
             (Tool::PaperBlack, 0.2),
         ],
     ),
-    look("Silver", "portra-800", "silver", diagonal(0.42, 0.65), &[]),
+    look(
+        "Silver",
+        "portra-800",
+        "cinema",
+        diagonal(0.42, 0.65),
+        &[
+            (Tool::PaperSilver, 1.0),
+            (Tool::PaperContrast, -0.15),
+            (Tool::PaperBrightness, 0.15),
+            (Tool::PaperBlack, -0.15),
+            (Tool::PaperTone, -0.45),
+        ],
+    ),
     look("Classic", "tri-x-400", "fibre", half(0.42, 0.5), &[]),
     filtered(
         "red",
@@ -199,8 +229,8 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Gritty",
         "t-max-p3200",
-        "leather",
-        quarter(0.25, 0.85),
+        "cotton",
+        quarter(0.42, 0.85),
         &[
             (Tool::GrainSize, 1.58),
             (Tool::Development, 1.0),
@@ -229,20 +259,6 @@ pub static LOOKS: [Look; 22] = [
                 (Tool::PaperHumidity, 40.0),
             ],
         ),
-    ),
-    look(
-        "Blueprint",
-        "t-max-400",
-        "cyanotype",
-        diagonal(0.42, 0.6),
-        &[],
-    ),
-    look(
-        "Tannin",
-        "t-max-400",
-        "cyanotype",
-        half(0.35, 0.7),
-        &[(Tool::PaperTone, 0.5)],
     ),
 ];
 

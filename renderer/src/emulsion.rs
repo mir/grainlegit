@@ -535,20 +535,26 @@ impl Emulsion {
 fn fill_alias_tables(words: &mut [u32], rows: usize) {
     let (rates, aliases) = words.split_at_mut(rows);
     let aliases = &mut aliases[..rows * ALIAS_SIZE];
+    let fill = |rates: &[u32], aliases: &mut [u32]| {
+        for (rate, table) in rates.iter().zip(aliases.chunks_mut(ALIAS_SIZE)) {
+            let rate = f32::from_bits(*rate);
+            if rate > 0.0 && rate <= 64.0 {
+                fill_aliases(f64::from(rate), table);
+            }
+        }
+    };
+    if cfg!(target_family = "wasm") {
+        // A web page has no threads.
+        fill(rates, aliases);
+        return;
+    }
     let chunk = rows.div_ceil(ALIAS_THREADS);
     std::thread::scope(|scope| {
         for (rates, aliases) in rates
             .chunks(chunk)
             .zip(aliases.chunks_mut(chunk * ALIAS_SIZE))
         {
-            scope.spawn(move || {
-                for (rate, table) in rates.iter().zip(aliases.chunks_mut(ALIAS_SIZE)) {
-                    let rate = f32::from_bits(*rate);
-                    if rate > 0.0 && rate <= 64.0 {
-                        fill_aliases(f64::from(rate), table);
-                    }
-                }
-            });
+            scope.spawn(move || fill(rates, aliases));
         }
     });
 }

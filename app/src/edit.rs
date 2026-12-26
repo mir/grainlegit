@@ -109,7 +109,6 @@ tools! {
     PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false;
     PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false;
     PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false;
-    PaperReversal "Reversal" 0.0 1.0 0.0 20 "" false;
     PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
     PaperPress "Press" -1.0 1.0 0.0 40 "" false;
     PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
@@ -131,12 +130,6 @@ tools! {
     WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false;
     WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false;
     WoolPills "Pills" 0.0 4.0 1.0 80 "×" false;
-    LeatherPebble "Pebble size" 0.5 2.0 1.0 14 "×" true;
-    LeatherPores "Pores" 0.0 3.0 1.0 60 "×" false;
-    LeatherCreases "Fine creases" 0.0 3.0 1.0 60 "×" false;
-    LeatherWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false;
-    LeatherScars "Scars" 0.0 5.0 1.0 100 "×" false;
-    LeatherPatina "Patina" 0.0 3.0 1.0 60 "×" false;
     PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true;
     BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false;
     BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true;
@@ -352,30 +345,19 @@ pub fn making(paper: usize) -> &'static [Tool] {
             WoolColours,
             WoolPills,
         ],
-        "leather" => &[
-            LeatherPebble,
-            LeatherPores,
-            LeatherCreases,
-            LeatherWrinkles,
-            LeatherScars,
-            LeatherPatina,
-        ],
         // Too smooth for a pattern to show.
         "gloss" => &[PaperGloss, PaperGrain],
-        "soft" | "warm" | "matte" | "cinema" | "silver" => {
-            &[PaperTexture, PlasticPattern, PaperGloss, PaperGrain]
-        }
-        "fibre" | "warm-fibre" => &[
+        "matte" | "cinema" => &[PaperTexture, PlasticPattern, PaperGloss, PaperGrain],
+        "fibre" => &[
             BarytaRipples,
             BarytaRipple,
             BarytaTooth,
             PaperGloss,
             PaperGrain,
         ],
-        "platinum" | "cyanotype" => &[
+        "platinum" => &[
             PaperPalladium,
             PaperHumidity,
-            PaperReversal,
             PaperPress,
             RagMarks,
             RagFelt,
@@ -391,11 +373,10 @@ pub fn making(paper: usize) -> &'static [Tool] {
 pub fn sheet_title(paper: usize, tool: Tool) -> Option<&'static str> {
     let id = paper_id(paper);
     Some(match (tool, id) {
-        (Tool::PaperTexture, "soft" | "warm" | "matte" | "cinema" | "silver") => "Pattern depth",
+        (Tool::PaperTexture, "matte" | "cinema") => "Pattern depth",
         (Tool::PaperTexture, _) if paper > 0 => "Relief",
-        (Tool::PaperGrain, "fibre" | "warm-fibre") => "Silver grain",
+        (Tool::PaperGrain, "fibre") => "Silver grain",
         (Tool::PaperGrain, "platinum") => "Metal grain",
-        (Tool::PaperGrain, "cyanotype") => "Pigment grain",
         (Tool::PaperGrain, _) if paper > 0 => "Dye grain",
         _ => return None,
     })
@@ -405,6 +386,81 @@ fn paper_id(paper: usize) -> &'static str {
     match paper {
         0 => "none",
         paper => PAPERS[paper - 1].id,
+    }
+}
+
+/// A paper that there was for a while, and the one that is the closest to it now.
+struct Gone {
+    id: &'static str,
+    now: &'static str,
+    /// What makes a print on that one look the most like it, on top of what the edit has. Fitted
+    /// to renders of a photo.
+    contrast: f32,
+    brightness: f32,
+    black: f32,
+    tone: f32,
+}
+
+const fn gone(
+    id: &'static str,
+    now: &'static str,
+    [contrast, brightness, black, tone]: [f32; 4],
+) -> Gone {
+    Gone {
+        id,
+        now,
+        contrast,
+        brightness,
+        black,
+        tone,
+    }
+}
+
+const GONE: [Gone; 7] = [
+    gone("soft", "cinema", [-0.3, 0.15, 0.1, -0.4]),
+    gone("warm", "cinema", [-0.15, 0.15, 0.4, 0.25]),
+    gone("silver", "cinema", [-0.15, 0.15, -0.15, -0.45]),
+    gone("warm-fibre", "fibre", [-0.2, -0.1, -0.3, 0.3]),
+    gone("cyanotype", "platinum", [0.0; 4]),
+    gone("silk", "cotton", [0.0; 4]),
+    gone("leather", "cotton", [0.0; 4]),
+];
+
+impl Gone {
+    fn find(id: &str) -> Option<&'static Self> {
+        GONE.iter().find(|gone| gone.id == id)
+    }
+
+    fn replace(&self, edit: &mut Edit) {
+        edit.paper = (1..=PAPERS.len())
+            .find(|&paper| paper_id(paper) == self.now)
+            .unwrap_or(0);
+        match self.id {
+            // It kept all of its silver unless told otherwise.
+            "silver" => {
+                edit.values.entry(Tool::PaperSilver).or_insert(1.0);
+            }
+            // Its tone was a bath of tannin.
+            "cyanotype" => {
+                edit.values.remove(&Tool::PaperTone);
+            }
+            "silk" => {
+                edit.values.remove(&Tool::ClothSlubs);
+            }
+            _ => {}
+        }
+        for (tool, more) in [
+            (Tool::PaperContrast, self.contrast),
+            (Tool::PaperBrightness, self.brightness),
+            (Tool::PaperBlack, self.black),
+            (Tool::PaperTone, self.tone),
+        ] {
+            if more != 0.0 {
+                // To a stop of the slider.
+                let value = ((edit.get(tool) + more) * 20.0).round() / 20.0;
+                edit.set(tool, value.clamp(-1.0, 1.0));
+            }
+        }
     }
 }
 
@@ -431,6 +487,17 @@ impl Edit {
     /// Whether the lens is open, and has the weaker faults from before film model 7.
     pub fn has_older_lens(&self) -> bool {
         self.film_model < 7 && self.get(Tool::LensAperture) < Tool::LensAperture.spec().max
+    }
+
+    /// Whether film model 8 would change its sheet: the ringlets of curly wool, or big tears in what
+    /// stretches.
+    pub fn has_older_cloth(&self) -> bool {
+        let id = paper_id(self.paper);
+        let curly = id == "wool" && self.get(Tool::WoolCurl) > Tool::WoolCurl.spec().initial;
+        let torn = matches!(id, "linen" | "cotton" | "wool")
+            && self.get(Tool::Border) > 0.0
+            && self.get(Tool::Tears) > 0.0;
+        self.film_model < 8 && (curly || torn)
     }
 
     /// The same settings in the current film model.
@@ -478,8 +545,6 @@ impl Edit {
                 let aperture = self.get(Tool::LensAperture) / Tool::LensAperture.spec().min;
                 spec.initial * (1.0 - aperture.log2()).clamp(0.0, 1.0).powi(2)
             }
-            // This paper is named after the silver that it keeps.
-            Tool::PaperSilver if paper_id(self.paper) == "silver" => spec.max,
             _ => spec.initial,
         }
     }
@@ -619,7 +684,6 @@ impl Edit {
             paper_grain: wide(Tool::PaperGrain),
             paper_palladium: wide(Tool::PaperPalladium),
             paper_humidity: wide(Tool::PaperHumidity),
-            paper_reversal: wide(Tool::PaperReversal),
             paper_silver: wide(Tool::PaperSilver),
             paper_press: wide(Tool::PaperPress),
             paper_coating: wide(Tool::PaperCoating),
@@ -638,12 +702,6 @@ impl Edit {
                 tangle: wide(Tool::WoolTangle),
                 colours: wide(Tool::WoolColours),
                 pills: wide(Tool::WoolPills),
-                pebble: wide(Tool::LeatherPebble),
-                pores: wide(Tool::LeatherPores),
-                creases: wide(Tool::LeatherCreases),
-                wrinkles: wide(Tool::LeatherWrinkles),
-                scars: wide(Tool::LeatherScars),
-                patina: wide(Tool::LeatherPatina),
                 pattern: wide(Tool::PlasticPattern),
                 ripples: wide(Tool::BarytaRipples),
                 ripple: wide(Tool::BarytaRipple),
@@ -802,12 +860,8 @@ impl Edit {
         if edit.get(Tool::Tears) > most {
             edit.set(Tool::Tears, most);
         }
-        // Silk was a paper for a while. Cotton is the closest to it.
-        if saved["paper"] == "silk" {
-            edit.paper = (1..=PAPERS.len())
-                .find(|&paper| paper_id(paper) == "cotton")
-                .unwrap_or(0);
-            edit.values.remove(&Tool::ClothSlubs);
+        if let Some(gone) = saved["paper"].as_str().and_then(Gone::find) {
+            gone.replace(&mut edit);
         }
         // Prints with a border from before there were big tears stay whole.
         if saved["mounted"]["torn"].is_null() && edit.get(Tool::Border) > 0.0 {
@@ -816,6 +870,10 @@ impl Edit {
         // Only an open lens tells model 6 from 7, so the others get the current lens.
         if edit.film_model == 6 && !edit.has_older_lens() {
             edit.film_model = 7;
+        }
+        // Likewise, only curly wool and torn cloth tell model 7 from 8.
+        if edit.film_model == 7 && !edit.has_older_cloth() {
+            edit.film_model = 8;
         }
         Some(edit)
     }
@@ -864,9 +922,30 @@ mod tests {
 
     #[test]
     fn edits_keep_their_lens_if_it_is_open() {
-        for (aperture, model) in [(5.6, 7), (2.0, 6)] {
+        for (aperture, model) in [(5.6, FILM_MODEL), (2.0, 6)] {
             let mut saved = Edit::default().with(Tool::LensAperture, aperture).save();
             saved["filmModel"] = json!(6);
+            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
+        }
+    }
+
+    #[test]
+    fn edits_keep_their_cloth_if_it_is_curly_or_torn() {
+        let wool = PAPERS.iter().position(|paper| paper.id == "wool").unwrap() + 1;
+        for (paper, curl, model) in [(wool, 1.0, 8), (wool, 1.5, 7), (wool - 1, 1.5, 8)] {
+            let mut edit = Edit::default().with(Tool::WoolCurl, curl);
+            edit.paper = paper;
+            let mut saved = edit.save();
+            saved["filmModel"] = json!(7);
+            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
+        }
+        for (tears, model) in [(0.0, 8), (1.0, 7)] {
+            let mut edit = Edit::default()
+                .with(Tool::Border, 12.0)
+                .with(Tool::Tears, tears);
+            edit.paper = wool;
+            let mut saved = edit.save();
+            saved["filmModel"] = json!(7);
             assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
         }
     }
@@ -880,10 +959,10 @@ mod tests {
         assert!(old.native().film.prints() && !old.native().film.darkroom());
         assert!(printed.native().film.darkroom());
         saved["filmModel"] = json!(3);
-        saved["paper"] = json!("cyanotype");
+        saved["paper"] = json!("platinum");
         let plain = Edit::restore(&saved).unwrap();
-        assert_eq!(plain.native().film.process(), None, "no chemistry yet");
-        assert!(plain.updated().native().film.process().is_some());
+        assert_eq!(plain.native().film.iron(), false, "no chemistry yet");
+        assert!(plain.updated().native().film.iron());
         let mono = old.with_stock(9);
         assert_eq!(
             mono.film_model, 2,
@@ -892,15 +971,41 @@ mod tests {
     }
 
     #[test]
-    fn silver_paper_keeps_its_silver_unless_told_otherwise() {
-        let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
-        let mut edit = Edit::default();
-        assert_eq!(edit.native().film.paper_silver, 0.0);
-        edit.paper = paper("silver");
-        assert_eq!(edit.native().film.paper_silver, 1.0);
-        let bleached = edit.with(Tool::PaperSilver, 0.0);
-        assert_eq!(bleached.native().film.paper_silver, 0.0);
-        assert_eq!(Edit::restore(&bleached.save()), Some(bleached));
+    fn papers_that_are_gone_open_on_the_closest_one() {
+        let open = |id: &str, edit: &Edit| {
+            let mut saved = edit.save();
+            saved["paper"] = id.into();
+            Edit::restore(&saved).unwrap()
+        };
+        for gone in &GONE {
+            let edit = open(gone.id, &Edit::plain());
+            assert_eq!(paper_id(edit.paper), gone.now);
+            assert_eq!(Edit::restore(&edit.save()), Some(edit));
+        }
+        assert_eq!(open("silver", &Edit::plain()).get(Tool::PaperSilver), 1.0);
+        let bleached = open("soft", &Edit::plain().with(Tool::PaperBrightness, 0.9));
+        assert_eq!(bleached.get(Tool::PaperSilver), 0.0);
+        assert_eq!(bleached.get(Tool::PaperBrightness), 1.0);
+        let toned = Edit::plain().with(Tool::PaperTone, 0.5);
+        assert_eq!(open("cyanotype", &toned).get(Tool::PaperTone), 0.0);
+        // Those with a look still have it, and its slider still moves it.
+        for (name, id, before) in [
+            ("Natural", "soft", [0.0, 0.0, 0.0]),
+            ("Portrait", "soft", [-0.1, 0.2, 0.1]),
+            ("Golden", "warm", [0.0, 0.0, 0.2]),
+            ("Smooth", "warm-fibre", [-0.1, 0.1, 0.0]),
+            ("Silver", "silver", [0.0, 0.0, 0.0]),
+        ] {
+            let look = LOOKS.iter().position(|look| look.name == name).unwrap();
+            let now = Edit::plain().with_look(look);
+            let old = now
+                .clone()
+                .with(Tool::PaperContrast, before[0])
+                .with(Tool::PaperBrightness, before[1])
+                .with(Tool::PaperTone, before[2])
+                .with(Tool::PaperBlack, 0.0);
+            assert_eq!(open(id, &old), now, "{name}");
+        }
     }
 
     #[test]
@@ -923,13 +1028,12 @@ mod tests {
     #[test]
     fn a_sheet_is_as_it_was_made_until_told_otherwise() {
         // These have settings of their own.
-        const SHARED: [Tool; 8] = [
+        const SHARED: [Tool; 7] = [
             Tool::PaperTexture,
             Tool::PaperGloss,
             Tool::PaperGrain,
             Tool::PaperPalladium,
             Tool::PaperHumidity,
-            Tool::PaperReversal,
             Tool::PaperPress,
             Tool::PaperCoating,
         ];
@@ -948,7 +1052,7 @@ mod tests {
                 assert_eq!(Edit::restore(&edit.save()), Some(edit));
             }
         }
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 21);
     }
 
     #[test]
@@ -991,9 +1095,6 @@ mod tests {
         let mut old = edit.save();
         old.as_object_mut().unwrap().remove("mounted");
         assert_eq!(Edit::restore(&old).unwrap().mounted, Mounted::default());
-        let mut silk = edit.save();
-        silk["paper"] = "silk".into();
-        assert_eq!(paper_name(Edit::restore(&silk).unwrap().paper), "Cotton");
         let frame = [4000, 3000];
         assert_eq!(Edit::default().framed(frame), frame);
         assert!(edit.framed(frame)[0] > 4000);
