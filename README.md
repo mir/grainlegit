@@ -4,148 +4,124 @@
 
 # Grainlegit
 
-**Turn a phone photo into a film print, from the grain to the torn edge.**
+**Turn a phone photo into a film print, from the grain to the frayed edge.**
 
 [![Latest release](https://img.shields.io/github/v/release/mir/grainlegit?label=release&color=5a6b2f)](https://github.com/mir/grainlegit/releases/latest)
 ![Android 16+](https://img.shields.io/badge/Android-16%2B-5a6b2f)
 ![Rust and WGSL](https://img.shields.io/badge/Rust_+_WGSL-100%25_native-5a6b2f)
 [![MIT license](https://img.shields.io/badge/license-MIT-5a6b2f)](LICENSE)
 
-[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#one-tap-looks) · [Prints](#a-print-not-a-filter) · [Film](#eleven-films) · [Lens](#an-old-lens) · [Install](#install) · [How it works](docs/HOW-IT-WORKS.md)
+[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [Prints](#the-print) · [Film](#the-film) · [Lens](#the-lens) · [Install](#install) · [How it works](docs/HOW-IT-WORKS.md)
 
 </div>
 
-![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Palladium have ragged edges and brushed borders, Faded is on wrinkled linen with a fringe, and Gritty is on cotton. All have small tears](docs/readme/borders.webp)
+![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Palladium have ragged edges and brushed borders, Faded is on wrinkled linen with a fringe, and Gritty is on cotton. All have small tears](docs/readme/six-prints.webp)
 
-<p align="center"><sub>One photo, six looks, each with a border and a tear or two.</sub></p>
+<p align="center"><sub>One photo, six looks, each with a border.</sub></p>
 
-Most film apps tint your photo and lay a noise texture over it. Grainlegit takes it through a lens, a negative, an enlarger and a sheet of paper or cloth. The grain isn't added to the picture. **The picture is made of it.**
+Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. **The grain isn't added to the picture. The picture is made of it.**
 
-- **Real grain.** Smaller negatives are grainier, and so is film that got too little light.
-- **Real prints.** They have a surface, an edge and a history: borders, folds, tears and worn corners.
-- **Instant.** Everything runs on the phone's GPU and follows your finger.
-- **Private.** The app has no internet permission, so it can't upload your photos. No account, no ads, and an 8 MB download.
+It all runs on your phone, as fast as you move a slider. The app has no internet permission, no account and no ads.
 
 <p align="center">
-  <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. A fold crosses a corner of the picture">
-  <img src="docs/readme/screen-stocks.webp" width="24%" alt="The film stock picker with large previews of Kodak Gold 200 and Ektar 100">
-  <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
-  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab on Cinema paper. While the Pattern depth slider moves, a square above it shows the pebbled surface from close by">
+  <img src="docs/readme/app-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. A fold crosses a corner of the picture">
+  <img src="docs/readme/app-stocks.webp" width="24%" alt="The film stock picker with a large preview of Kodak Gold 200">
+  <img src="docs/readme/app-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
+  <img src="docs/readme/app-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
   <br>
-  <sub>Looks, film stocks, lens and print.</sub>
+  <sub>Looks, film, lens and print.</sub>
 </p>
 
-## One-tap looks
+## Twenty looks
 
-![A sheet with the same picture in all twenty looks, from Clean and Natural to Palladium and Antique. Some have a fold, and some show linen, cotton or wool](docs/readme/looks.webp)
+![A sheet with the same picture in all twenty looks, from Clean and Natural to Palladium and Antique. Some have a fold, and some show linen, cotton or wool](docs/readme/all-looks.webp)
 
-Twenty looks each set the film, the lens and the print in one tap, with a strength from 0 to 150%. Some prints are smooth and flat. Others are on cotton, linen or wool, or folded in half, into quarters or across a corner, and no two photos get the same folds.
+One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it. Some looks are folded, and no two photos get the same folds.
 
-Nothing is locked: open the other tabs and change any part. New photos open with **Clean**, which leaves them as they are.
-
-## A print, not a filter
-
-In the Print tab, your picture becomes an object. Choose what to print on, then give it a border, fold it or tear it.
+## The print
 
 ### Paper
 
 ![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Cinema has fine pebbles. Matte has a much finer grain and a grey black. Platinum is soft and warm, and shows its cotton fibres](docs/readme/papers.webp)
 
-- **Gloss**, **Matte** and **Cinema** are colour papers. Skip the bleach for deep blacks and pale colours.
-- **Fibre** is black-and-white paper, with grades from soft to hard.
-- **Platinum** is made with iron, sunlight and rag paper. Mix in palladium for a browner print.
+- **Gloss**, **Cinema** and **Matte**: colour papers. Keep the silver in them for deep blacks and pale colours.
+- **Fibre**: black-and-white paper, from soft to hard.
+- **Platinum**: a metal print on rag paper, brushed on by hand. Palladium makes it browner.
 
 ### Cloth
 
-![The same corner of an awning on three fabrics, enlarged. Cotton is an even grid. Linen is a denser weave with thick and thin threads. Wool is a felt of short, curly fibres](docs/readme/fabrics.webp)
+![The same corner of an awning on three fabrics, enlarged. Cotton is an even grid. Linen is a denser weave with thick and thin threads. Wool is a felt of short, curly fibres](docs/readme/cloth.webp)
 
-- **Cotton** is even and fine. **Linen** has thick and thin threads, and bits of straw.
-- **Wool** is felted from short, curly fibres of many colours, so it is a little cloudy.
-- All three are limp, with soft **Wrinkles** that you can iron out or crumple.
+- **Cotton**: fine and even.
+- **Linen**: thick and thin threads, with flecks of straw.
+- **Wool**: a felt of short, curly fibres in slightly different colours.
 
-The ink runs along the threads. None of this is a photo of cloth laid over yours: the threads are woven and the wool is felted a little differently for every picture, as rag paper is pressed. Each sheet has sliders of its own, such as **Neps** for cotton, **Straw** for linen and **Curl** for wool.
+The app weaves the cloth thread by thread, a little differently for each photo, and the ink runs along the threads. **Wrinkles** go from ironed flat to crumpled.
 
-Or choose **None**, and keep a clean scan of the negative.
+### Edges
 
-### Edges, folds and tears
+![Three corners, enlarged. Cotton and linen have a fringe of loose threads, and wool has a soft edge with a few long hairs](docs/readme/cloth-edges.webp)
 
-![Three corners, enlarged. Platinum paper has a rough edge and brush strokes, linen has a fringe of loose threads, and wool has a soft edge with a few long hairs](docs/readme/edges.webp)
+Add a **Border** to see the whole sheet on a table. Cotton and linen fray, wool has a soft edge, and rag paper is ragged. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
 
-- **Border** shows the whole sheet, lying on a table. Rag paper is ragged. Cotton and linen fray into single threads, which clump together and come undone at their ends. Up to ten short tears and rubbed places show that the print was handled.
-- **Border style** adds the black line of a filed negative carrier to fibre paper, or brush strokes to platinum.
-- **Folds** go from a fresh crease, which only catches the light, to one where the picture cracks and the sheet splits.
-- **Big tears** rips a print with a border up to four times. Move the slider again, and it rips in other places.
+### Folds and tears
 
-![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, linen parts along its threads and leaves loose ends in the gap, and wool pulls apart softly](docs/readme/tears.webp)
+![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, linen parts along its threads and leaves loose ends in the gap, and wool pulls apart softly](docs/readme/print-tears.webp)
 
-Each side of a tear curls by itself and catches the light differently, stiff paper most of all.
+Fold a print in half, into quarters or across a corner, from a fresh crease to a worn split. Tear a print with a border in up to four places. If you don't like where it tore, move the slider again.
 
-Want a clean print? Borders and tears are off until you add a border, and one tap takes the folds out of a look.
-
-## Eleven films
+## The film
 
 ![Eight crops of a blue shutter and a white wall. Top: the photo, then Portra 400 on Super 16, 35 mm and 120, with finer grain each time. Bottom: Ektar 100, Gold 200, Vision3 500T and T-Max P3200 on 35 mm](docs/readme/grain.webp)
 
-<p align="center"><sub>Small parts of a large picture. Top: the photo, then one film on three negative sizes. Bottom: four films on 35 mm.</sub></p>
+<p align="center"><sub>Enlarged. Top: the photo, then one film on three negative sizes. Bottom: four films on 35 mm.</sub></p>
+
+There are eleven films:
 
 - **Colour:** Kodak Portra 160, 400 and 800, Ektar 100, Gold 200, UltraMax 400, Vision3 500T, and Fujicolor Superia X-TRA 400.
-- **Black and white:** Kodak Tri-X 400, T-Max 400 and T-Max P3200, with colour filters in front of the lens.
+- **Black and white:** Kodak Tri-X 400, T-Max 400 and T-Max P3200, with colour filters.
 
-Choose a negative from Super 16 to 8×10, push or pull the development, or adjust the grain itself.
+Pick a negative from Super 16 to 8×10. The smaller it is, the bigger the grain. You can also push or pull the development.
 
-## An old lens
+## The lens
 
-![The same picture at f/5.6, f/2.8 and f/1.4. The corners get darker and softer as the aperture opens](docs/readme/lens.webp)
+![The same picture at f/5.6, f/2.8 and f/1.4. The corners get darker and softer as the aperture opens](docs/readme/apertures.webp)
 
-At f/5.6 the lens is clean. Open it towards f/1.4, and the flaws of old glass come in together: dark corners, glow, haze and soft edges. Then set each one as you like.
+At f/5.6 the lens is clean. Towards f/1.4 it gets dark corners, glow, haze and soft edges, as old glass does. Each has a slider of its own.
 
 ## See what a slider does
 
-![Ten small pictures. Exposure has grey steps, Temperature greys and colours, Grain amount three enlarged greys and Vignette a tiled wall, each with the usual value above the new one. Wrinkles shows wool at the usual value and a higher one. Ink bleed, Curl, Gaps, Fibres and Felt marks show cloth and paper from close by](docs/readme/sliders.webp)
+![Ten small pictures. Exposure has grey steps, Temperature greys and colours, Grain amount three enlarged greys, Vignette a tiled wall and Wrinkles a piece of wool, each with the usual value above the new one. Ink bleed, Curl, Gaps, Fibres and Felt marks show cloth and paper from close by](docs/readme/slider-pictures.webp)
 
-What does **Neps** mean, or **Coarse fraction**? Move the slider and look. A small picture above it shows what changes: the paper or cloth from close by, or a chart with the usual value on top and yours below. The charts go through the same film and print as your photo.
+While you move a slider, a small picture shows what it changes: the paper or cloth from close by, or the usual value above yours.
 
-## The rest of the editor
+## And the rest
 
-- **Adjust:** exposure, tones, curves, white balance, colour and sharpening.
-- **Crop** with your fingers: pinch, twist and drag. Perspective, flips and fixed ratios are there too.
-- **Compare** with the original, zoom to 100%, and undo any step.
-- **Return** to an edited photo and find every setting as you left it.
-- **Save a copy** at full size, or replace the original. Android asks first, because replacing can't be undone.
-
-<details>
-<summary><b>Edits from older versions</b></summary>
-<br>
-
-They keep the look they were saved with, including the older cloth, unless their paper is gone. Those open on the closest one: Soft, Warm and Silver on Cinema, Warm fibre on Fibre, Cyanotype on Platinum, and silk and leather on Cotton. Blue cyanotypes turn grey.
-
-Tap **Update look** in the Print tab to print one on the current paper or cloth and with the current chemistry. If the film was pushed or pulled, the button is in the Film tab too, and if the lens is open, in the Lens tab. For edits from version 0.19 or earlier, it also switches to the current film and lens. Undo takes you back.
-
-</details>
+- **Adjust** exposure, tones, curves, white balance, colour and sharpness.
+- **Crop** with your fingers, straighten, flip and correct the perspective.
+- **Compare** with the original, zoom to 100% and undo any step.
+- **Save** a full-size copy or replace the original. Open the photo again, and every setting is still there.
 
 ## Install
 
-You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**.
+You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**. Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest), open it on the phone and allow the installation. Updates keep your edits.
 
-1. Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest).
-2. Open it on your phone and allow the installation. It updates an earlier version and keeps your edits.
-
-The app is tuned for Snapdragon 8 Elite Gen 5 and has been tested only on the Xiaomi 17 Ultra. TalkBack doesn't work yet.
+The app has been tested only on the Xiaomi 17 Ultra (Snapdragon 8 Elite Gen 5). TalkBack doesn't work yet.
 
 ## How real is it?
 
-The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where we found them. The rest is estimated or tuned by eye, including the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step with drawings, and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
+The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where there are any. The rest is estimated or tuned by eye, including the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
 
 ## For developers
 
-The app is all Rust, with no Java, Kotlin, Gradle or UI framework. The interface and the film run as WGSL shaders on one `wgpu` device.
+The app is all Rust, and the interface and the film run as WGSL shaders on one `wgpu` device. There is no Java, Kotlin, Gradle or UI framework.
 
 | Path | What is there |
 | --- | --- |
-| [`renderer/`](renderer) | Film, lens, grain, enlarger and paper. Knows nothing of the app. |
+| [`renderer/`](renderer) | Film, lens, grain, enlarger, paper and cloth. Knows nothing of the app. |
 | [`app/`](app) | Interface, gallery, export and Android packaging. |
 | [`profiles/`](profiles) | The films' parameters and how they were calibrated. |
-| [`docs/`](docs) | How the film, paper and cloth work, and how the code does. |
+| [`docs/`](docs) | How the film and the prints work, and how the code does. |
 | [`scripts/`](scripts) | Build, release, and tools that fit the films and measure speed. |
 
 ```sh
@@ -154,7 +130,7 @@ scripts/android setup    # Android SDK, NDK and Rust target, once
 scripts/android run      # build, install and launch a test version
 ```
 
-[Developing Grainlegit](docs/DEVELOPMENT.md) covers the architecture, how to measure speed, the film model's versions and releases.
+[Developing Grainlegit](docs/DEVELOPMENT.md) covers the architecture, measuring speed, and releases.
 
 ## License
 
