@@ -1,6 +1,6 @@
 // What a border and folds do to a sheet, before a picture is printed on it: they bend it, take its
 // coating off, and cut its threads. mount.rs has the numbers. It comes after random.wgsl and
-// rough.wgsl. Lengths are in millimetres.
+// rough.wgsl, and after limp.wgsl or stiff.wgsl. Lengths are in millimetres.
 //
 // The picture is straight on the pixels, and the sheet lies a little askew under it. `e` is a place
 // from the corner of the picture, and `p` the same place on the sheet.
@@ -59,7 +59,8 @@ struct Mount {
     exposed: u32,
     // Whether big tears are those of a sheet that was pulled apart, each kind in its own way.
     stretched: u32,
-    unused: u32,
+    // Not zero if this comes after limp.wgsl.
+    limp: u32,
     // Slight damage at the sides: the side and four times the kind, the place along it, the depth
     // and the lean. Below zero there is none.
     marks: array<vec4<f32>, 10>,
@@ -393,6 +394,173 @@ fn edge_at(p: vec2<f32>) -> Edge {
     return ripped(p, damaged(p, d));
 }
 
+// How deep the threads beside a cut fell out, for a place along it. `axis` is the one across it.
+fn bared(at: f32, axis: i32) -> f32 {
+    return 0.55 * info.fray * (1.0 + 0.7 * edgy(vec2(at / 23.0, f32(axis) + 2.0)) + 0.35 * edgy(vec2(at / 6.0, f32(axis) + 5.0)));
+}
+
+// How much of the threads of each kind the weave still has. They end behind the fringe and the
+// sides of a tear, where loose_yarn draws them one by one.
+fn cut_threads(p: vec2<f32>, edge: Edge, middle: vec2<f32>, number: vec2<f32>) -> vec2<f32> {
+    var threads = vec2(1.0);
+    let px = info.pitch;
+    let cut = min(p + info.wide, info.size + info.wide - p);
+    let deep = vec2(bared(p.y, 0), bared(p.x, 1)) + 1.6 * edge.lost;
+    for (var a = 0; a < 2; a++) {
+        let b = 1 - a;
+        let own = chance(vec2(i32(number[a]), 21 + a), info.salts.x);
+        threads[a] *= step(deep[a], cut[a] + middle[a] * info.yarn[a]);
+        // Those that end at the cut go on as the fringe.
+        threads[a] *= smoothstep(-0.5 * px, 0.5 * px, cut[b] + 0.25 * own - deep[b] + 0.35);
+    }
+    if abs(edge.beside) < 1e8 {
+        let own = chance(vec2(i32(number[edge.axis]), 31), info.salts.x);
+        threads *= smoothstep(-0.5 * px, 0.5 * px, abs(edge.beside) - edge.half * (0.85 + 0.35 * own));
+    }
+    return threads;
+}
+
+// A loose thread at a place: how much of a pixel it covers, its slope, and its light.
+struct Yarn {
+    cover: f32,
+    slope: vec2<f32>,
+    light: f32,
+}
+
+// A round, twisted thread: `n` beside its middle, `t` along it.
+fn spun(n: f32, t: f32, half: f32, across: vec2<f32>) -> Yarn {
+    let px = info.pitch;
+    let share = clamp((half - abs(n)) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * half / px);
+    if share <= 0.0 { return Yarn(0.0, vec2(0.0), 0.0); }
+    let u = clamp(n / half, -0.95, 0.95);
+    // What a pixel shows of its shape.
+    let seen = smoothstep(0.7, 2.0, 2.0 * half / px);
+    // Its fibres wind around it.
+    let ply = sin(TAU * (t / (5.0 * half) + 0.45 * u));
+    let bulge = 0.5 * dot(across, LAMP) * u;
+    return Yarn(share, 0.5 * across * u * seen, seen * (1.6 * bulge + 0.55 * ply * (1.0 - u * u) - 0.9 * u * u));
+}
+
+fn onto(under: Yarn, top: Yarn) -> Yarn {
+    if top.cover <= 0.0 { return under; }
+    return Yarn(max(under.cover, top.cover), mix(under.slope, top.slope, top.cover), mix(under.light, top.light, top.cover));
+}
+
+fn wavy(t: f32, seed: f32) -> f32 {
+    return sin(1.7 * t + 6.3 * seed) + 0.5 * sin(3.9 * t + 17.0 * seed);
+}
+
+// The threads that a cut or a tear let go: a fringe of all that end at the cut, long ones that came
+// out and curl beside it, and those that still cross a tear. Each depends only on its own number.
+fn loose_yarn(p: vec2<f32>, edge: Edge) -> Yarn {
+    var all = Yarn(0.0, vec2(0.0), 0.0);
+    let salt = info.salts.x;
+    let cut = vec4(p + info.wide, info.size + info.wide - p);
+    for (var side = 0; side < 4; side++) {
+        let c = cut[side];
+        // No loose thread is long enough to turn back further than this.
+        if c > 5.0 || c < -7.0 { continue; }
+        // `b` is the axis across this side, and `a` the one along it.
+        let b = side % 2;
+        let a = 1 - b;
+        var outward = vec2(0.0);
+        outward[b] = select(1.0, -1.0, side < 2);
+        let gauge = info.yarn[a];
+        let along = p[a];
+        let limit = info.size[a] + info.wide;
+        let cell = i32(floor(along / gauge));
+        // How far outside the weave this is. No thread of the fringe is longer than this allows.
+        var out = 1.6 * edge.lost[b] + 0.35 - c;
+        // As deep as threads ever fall out.
+        var fringed = out > -1.13 * info.fray && out < 2.5 * info.fray + 0.35;
+        if fringed {
+            out += bared(along, b);
+            fringed = out > 0.0;
+        }
+        var leans = 0.0;
+        if fringed { leans = 0.75 * edgy(vec2(along / 4.0, 41.0 + f32(side))); }
+        for (var k = -5; k <= 5 && fringed; k++) {
+            let id = cell + k;
+            let r = vec4(chance(vec2(id, 300 + side), salt), chance(vec2(id, 310 + side), salt), chance(vec2(id, 320 + side), salt), chance(vec2(id, 330 + side), salt));
+            let root = (f32(id) + 0.5 + 0.3 * (r.x - 0.5)) * gauge;
+            if root < -info.wide + 0.6 || root > limit - 0.6 { continue; }
+            let long = info.fray * (0.45 + 0.75 * r.y + 1.3 * pow(r.z, 5.0)) + 0.35;
+            if out >= long { continue; }
+            // Neighbours lean together in clumps, and each strays by itself.
+            let clump = (floor(root / (3.3 * gauge)) + 0.5) * 3.3 * gauge;
+            let t = out / long;
+            let gather = 0.55 * (clump - root) * smoothstep(0.15, 1.0, t) * step(0.35, r.w);
+            let sway = leans + 0.7 * (r.x - 0.5);
+            let shift = gather + sway * out * (0.35 + 0.35 * t) + 0.055 * wavy(out * 1.6, r.w) * out;
+            let turn = sway * (0.35 + 0.7 * t) + 0.12 * cos(2.7 * out + 6.3 * r.w);
+            let n = (along - root - shift) / sqrt(1.0 + turn * turn);
+            var across = vec2(0.0);
+            across[a] = 1.0;
+            let half = 0.31 * gauge * (1.0 - 0.35 * t) * (0.8 + 0.4 * r.z);
+            // It comes undone at its end, where thinner strands spread out.
+            let undone = smoothstep(0.55, 1.0, t);
+            var main = spun(n, out, half * (1.0 - 0.6 * undone), across);
+            main.cover *= smoothstep(0.0, 0.6, out);
+            all = onto(all, main);
+            if undone <= 0.0 { continue; }
+            let spread = undone * undone * half * 2.0;
+            if t < 0.82 + 0.18 * r.x { all = onto(all, spun(n - (0.4 + 1.6 * r.y) * spread, out, 0.17 * half, across)); }
+            if t < 0.75 + 0.25 * r.w { all = onto(all, spun(n + (0.3 + 1.8 * r.z) * spread, out, 0.14 * half, across)); }
+        }
+        // Long threads, at most one every few millimetres.
+        const APART = 7.5;
+        const STEPS = 15;
+        let far = i32(floor(along / APART));
+        for (var k = -1; k <= 1; k++) {
+            let id = far + k;
+            if chance(vec2(id, 400 + side), salt) > 0.62 { continue; }
+            let r = vec2(chance(vec2(id, 410 + side), salt), chance(vec2(id, 420 + side), salt));
+            var at = vec2(0.0);
+            at[a] = (f32(id) + r.x) * APART;
+            if at[a] < -info.wide + 2.0 || at[a] > limit - 2.0 { continue; }
+            at[b] = select(info.size[b] + info.wide, -info.wide, side < 2) - outward[b];
+            // None is longer than the way to the next place for one.
+            let stride = 0.34 + 0.16 * r.y;
+            var angle = atan2(outward.y, outward.x) + 1.7 * (r.y - 0.5);
+            let bend = (chance(vec2(id, 430 + side), salt) - 0.5) * 1.1;
+            let thick = 0.24 * gauge * (0.6 + 0.5 * r.x);
+            for (var s = 0; s < STEPS; s++) {
+                // What is left of it does not reach this place.
+                if distance(p, at) > f32(STEPS - s) * stride + 0.5 { break; }
+                angle += bend + 0.8 * (chance(vec2(id * 16 + s, 440 + side), salt) - 0.5);
+                let way = stride * vec2(cos(angle), sin(angle));
+                let u = clamp(dot(p - at, way) / (stride * stride), 0.0, 1.0);
+                let across = vec2(-way.y, way.x) / stride;
+                let from_it = p - at - u * way;
+                if dot(from_it, from_it) < 0.25 {
+                    all = onto(all, spun(sign(dot(from_it, across)) * length(from_it), stride * (f32(s) + u), thick * (1.0 - 0.045 * f32(s)), across));
+                }
+                at += way;
+            }
+        }
+    }
+    // Not beside the fringe, where a tear begins.
+    if edge.left > 0.0 && edge.c > 0.9 * info.fray && abs(edge.beside) < edge.half + 1.2 {
+        all = onto(all, Yarn(strands(edge, 1.7, 0.2 * info.yarn.x, 0.28), vec2(0.0), 0.0));
+    }
+    return all;
+}
+
+// Short fibres that surround felted wool like mist, for a place `d` inside its edge.
+fn halo(p: vec2<f32>, d: f32) -> f32 {
+    let out = 0.5 - d;
+    if out > 1.9 { return 0.0; }
+    if out < 0.0 { return 1.0; }
+    let a = rough(turned(0.5) * p / vec2(0.10, 0.5), info.salts.x);
+    let b = rough(turned(-0.6) * p / vec2(0.10, 0.5), info.salts.y);
+    let c = rough(turned(1.5) * p / vec2(0.09, 0.4), info.salts.x + 9u);
+    let line = max(max(1.0 - 4.5 * abs(a), 1.0 - 4.5 * abs(b)), 1.0 - 4.5 * abs(c));
+    let reach = 0.75 + 0.35 * edgy(p / 1.3) + 0.25 * edgy(p / 4.0);
+    let fall = 1.0 - smoothstep(0.1, reach + 0.55, out);
+    let solid = 1.0 - smoothstep(0.25, 0.85, out + 0.25 * a);
+    return clamp(max(solid, fall * (0.32 + 0.9 * max(line, 0.0)) * smoothstep(0.0, 0.35, fall)), 0.0, 1.0);
+}
+
 struct Fold {
     // Distance from it, the place along it, and the direction across it.
     at: f32,
@@ -582,7 +750,10 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var fringe = 0.0;
     if d < EDGE {
-        if frays {
+        if frays && LIMP {
+            threads *= cut_threads(p, edge, middle, number);
+            fringe = 0.6 * info.fray;
+        } else if frays {
             // A thread falls out if it lies too close to the cut beside it. Those across it stay.
             let cut = min(p + info.wide, info.size + info.wide - p);
             for (var a = 0; a < 2; a++) {
@@ -620,7 +791,13 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
                 let light = textureLoad(made, point, 0).z;
                 let least = mix(-0.02, 0.2, clamp((0.6 - d) / 1.0, 0.0, 1.0)) + 0.03 * edgy(p / 2.5);
                 let fibre = smoothstep(least, least + 0.06, light) * smoothstep(-0.5, 0.0, d);
-                cover = max(body, max(0.9 * fibre, hairs(p) * (1.0 - smoothstep(0.2, 0.7, max(edge.lost.x, edge.lost.y)))));
+                var loose_hair = hairs(p);
+                if LIMP {
+                    // A tear stays open.
+                    let clear = smoothstep(edge.half, edge.half + 0.8, abs(edge.beside));
+                    loose_hair = max(clear * halo(p, d), 0.35 * loose_hair);
+                }
+                cover = max(body, max(0.9 * fibre, loose_hair * (1.0 - smoothstep(0.2, 0.7, max(edge.lost.x, edge.lost.y)))));
                 fringe = 0.5;
             }
             if info.kind == WOOL && pulled_apart && edge.c > 0.0 && abs(edge.beside) < edge.half + 1.0 {
@@ -651,9 +828,19 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     var shadow = 0.0;
+    if LIMP && cloth && d < 5.5 && info.wide > 0.0 {
+        let over = loose_yarn(p, edge);
+        // They lie on the cloth and on the table, and shade both.
+        var below = 0.0;
+        if over.cover < 1.0 { below = loose_yarn(p - vec2(0.28, 0.34), edge).cover * (1.0 - over.cover); }
+        sheet.z -= 0.22 * below * cover;
+        shadow = 0.45 * below;
+        sheet = mix(sheet, vec4(over.slope, 0.05 + 0.1 * over.light, 1.0), over.cover);
+        cover = max(cover, over.cover);
+    }
     if cover < 1.0 {
         let high = 0.4 + info.thick;
-        shadow = 0.36 * smoothstep(-0.5 - 1.1 * high, 0.3 + 0.7 * high, within_sheet(p - vec2(0.9, 1.1) * high) - 0.7 * fringe);
+        shadow = max(shadow, 0.36 * smoothstep(-0.5 - 1.1 * high, 0.3 + 0.7 * high, within_sheet(p - vec2(0.9, 1.1) * high) - 0.7 * fringe));
     }
     // As the makers of sheets shade a slope.
     let shade = 0.4 * dot(bent, LAMP);

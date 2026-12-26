@@ -1,6 +1,8 @@
 // Weaves the cloth that a picture is printed on, for each pixel, like mill.wgsl does with paper.
 // cloth.rs has the steps and their numbers. Lengths are in millimetres, or in threads.
 //
+// limp.wgsl or stiff.wgsl says which of the two kinds of cloth it is.
+//
 // The warp runs down the picture and the weft across it. A thread is a ridge that shows where it
 // lies on top. Both the ridge and the edges of where it shows have their mean over a pixel, so a
 // weave that is finer than the pixels fades away instead of turning into moire.
@@ -90,6 +92,12 @@ struct Cloth {
     bands: vec2<f32>,
     origin: vec2<u32>,
     seed: vec2<u32>,
+    // How much the clouds of felted wool, from large to small, and its flecks show.
+    clouds: vec4<f32>,
+    // How open the holes between threads are, or 0 if loose fibres close none of them.
+    open: f32,
+    // How steep its soft wrinkles are.
+    wrinkles: f32,
 }
 
 @group(0) @binding(0) var<uniform> info: Cloth;
@@ -105,6 +113,7 @@ const TWIST = 0.22;
 const FLECKS = 3.0;
 const SLUB_LIGHT = 0.1;
 const DARKEST = 0.45;
+const WRINKLE_SHEEN = 0.35;
 
 // A smooth random field with a mean of zero and an RMS of about one, and its slope. Then another
 // field with the same features.
@@ -437,6 +446,52 @@ fn knots_at(place: vec2<f32>) -> vec3<f32> {
     return sum;
 }
 
+// Swells of a field that is turned and drawn out, and their slope.
+fn swells(q: vec2<f32>, angle: f32, size: vec2<f32>, layer: u32) -> vec3<f32> {
+    let turn = turned(angle);
+    let field = swell(turn * q / size, layer);
+    return vec3(field.x, (field.yz / size) * turn);
+}
+
+// The slope of a ridge along the zero line of a field, where another field is above `low`.
+fn ridge(line: vec3<f32>, wide: f32, where_it_is: vec3<f32>, low: f32, high: f32) -> vec2<f32> {
+    let t = clamp((where_it_is.x - low) / (high - low), 0.0, 1.0);
+    let rise = exp(-line.x * line.x / wide);
+    let there = t * t * (3.0 - 2.0 * t);
+    return rise * (6.0 * t * (1.0 - t) / (high - low) * where_it_is.yz - 2.0 * line.x / wide * there * line.yz);
+}
+
+// The slope of the soft wrinkles of a sheet that nobody ironed: broad waves, ridges that wander
+// between them, and smaller creases that thick wool does not have.
+fn wrinkled(p: vec2<f32>) -> vec2<f32> {
+    // Wool has a nap.
+    let wool = info.nap_cover > 0.0;
+    let size = select(1.0, 1.35, wool);
+    // Bent, so that no wrinkle is straight for long.
+    let bend_x = swell(p / 70.0, 200u);
+    let bend_y = swell(p / 70.0, 201u);
+    let q = p / size + 9.0 * vec2(bend_x.x, bend_y.x);
+    var slope = 1.9 * swells(q, 0.5, vec2(75.0, 42.0), 202u).yz;
+    slope += 1.15 * ridge(swells(q, 0.9, vec2(95.0, 38.0), 203u), 0.016, swells(q, 0.0, vec2(55.0), 204u), -0.25, 0.45);
+    slope += 0.55 * ridge(swells(q, -0.6, vec2(70.0, 24.0), 205u), 0.014, swells(q, 0.0, vec2(40.0), 206u), -0.05, 0.5);
+    if !wool { slope += 0.16 * swells(q, 0.3, vec2(16.0, 7.5), 207u).yz; }
+    return slope / size + 9.0 / 70.0 * (slope.x * bend_x.yz + slope.y * bend_y.yz);
+}
+
+// Dye and light of felted wool: fibres of many colours were mixed, but never quite evenly, and a few
+// lie on top in pale flecks. The mean of both is zero. cloth.rs has their sizes and mean squares.
+fn clouds_at(place: vec2<f32>) -> vec2<f32> {
+    let bent = place + 0.9 * vec2(swell(place / 2.2, 120u).x, swell(place / 2.2, 121u).x);
+    let cloud = dot(info.clouds.xyz, vec3(0.55, 0.7, 0.6) * vec3(
+        swell(turned(0.4) * bent / vec2(5.2, 3.6), 122u).x,
+        swell(bent / 1.7, 123u).x,
+        swell(turned(1.1) * bent / 0.75, 124u).x));
+    let thin = vec2(0.8, 0.3);
+    let lies = max(swell(turned(0.8) * bent / thin, 125u).x, swell(turned(-0.7) * bent / thin, 126u).x);
+    let fleck = info.clouds.w * (smoothstep(0.25, 0.85, lies) - 0.114);
+    return vec2(-0.17 * cloud - 0.24 * fleck, 0.1 * cloud + 0.055 * fleck);
+}
+
 @compute @workgroup_size(8, 8)
 fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(sheet)) { return; }
@@ -457,7 +512,8 @@ fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
     var light = info.gap * height + warp.light + weft.light;
     if info.umbra > 0.0 {
         // A hole is only where four threads meet. Beside a thread that dives, another one comes up.
-        let hole = max(1.0 - warp.cover, 0.0) * max(1.0 - weft.cover, 0.0);
+        var hole = max(1.0 - warp.cover, 0.0) * max(1.0 - weft.cover, 0.0);
+        if LIMP && info.open > 0.0 { hole *= info.open * smoothstep(0.02, 0.12, hole); }
         let lost = info.deep * hole + info.umbra * max(warp.before + weft.before - height, 0.0);
         light += info.level - lost / (1.0 + lost / DARKEST);
     }
@@ -510,6 +566,17 @@ fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
         slope += knot.xy;
         shade += info.shade * dot(knot.xy, LAMP);
         coat += info.knot_coat * knot.z / info.knot_height;
+    }
+    if LIMP && info.wrinkles > 0.0 {
+        let waves = info.wrinkles * wrinkled(place);
+        shade += 0.4 * dot(waves, LAMP);
+        // Loose fibres scatter most of the lamp, or whole waves would shine in the dark parts.
+        slope += WRINKLE_SHEEN * waves;
+    }
+    if LIMP && info.clouds.x > 0.0 {
+        let cloud = clouds_at(place);
+        coat += cloud.x;
+        light += cloud.y;
     }
     textureStore(lay, at.xy, vec4(up, warp.middle, weft.middle, 2.0 * stain));
     textureStore(sheet, at.xy, vec4(slope, light - shade, exp(coat - info.coat_mean)));

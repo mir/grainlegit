@@ -65,13 +65,14 @@ pub struct Printer {
     early: OnceCell<Kernels>,
     /// The same as `current` and `threads`, for sheets that are larger than their picture.
     mounted: [OnceCell<Kernels>; 2],
-    wear: OnceCell<Kernel>,
+    /// For everything until film model 8, and for limp cloth.
+    wear: [OnceCell<Kernel>; 2],
     /// The last worn sheets and their state, which stay the same while other sliders move: that of
     /// a photo, and that of a close-up beside it.
     worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
     make: Kernel,
-    /// For cloth, once there is such a print.
-    weave: OnceCell<Kernel>,
+    /// The same two for cloth, once there is such a print.
+    weave: [OnceCell<Kernel>; 2],
     /// The last sheet. It stays the same while most sliders move.
     /// The last sheet of a photo, and that of a close-up or thumbnail beside it.
     sheets: [RefCell<Memo<(Recipe, wgpu::Extent3d), [Light; 2]>>; 2],
@@ -217,10 +218,10 @@ impl Printer {
             threads: OnceCell::new(),
             early: OnceCell::new(),
             mounted: Default::default(),
-            wear: OnceCell::new(),
+            wear: Default::default(),
             worn: Default::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
-            weave: OnceCell::new(),
+            weave: Default::default(),
             sheets: Default::default(),
             dyes: RefCell::default(),
             spectra: OnceCell::new(),
@@ -269,13 +270,15 @@ impl Printer {
             Recipe::Paper(params) => (&self.make, gpu.params(params)),
             Recipe::Cloth(params) => {
                 let weave = || {
-                    kernel(
-                        shader!("random.wgsl", "cloth.wgsl"),
-                        "weave",
-                        size_of::<cloth::Params>(),
-                    )
+                    let source = if params.limp() {
+                        shader!("random.wgsl", "limp.wgsl", "cloth.wgsl")
+                    } else {
+                        shader!("random.wgsl", "stiff.wgsl", "cloth.wgsl")
+                    };
+                    kernel(source, "weave", size_of::<cloth::Params>())
                 };
-                (self.weave.get_or_init(weave), gpu.params(params))
+                let own = &self.weave[usize::from(params.limp())];
+                (own.get_or_init(weave), gpu.params(params))
             }
         };
         let stained = !matches!(recipe, Recipe::Paper(_));
@@ -308,10 +311,13 @@ impl Printer {
         if let Some(plates) = last.find(&key) {
             return plates.clone();
         }
-        let wear = self.wear.get_or_init(|| {
-            let module =
-                gpu.device
-                    .create_shader_module(shader!("random.wgsl", "rough.wgsl", "wear.wgsl"));
+        let wear = self.wear[usize::from(params.limp())].get_or_init(|| {
+            let source = if params.limp() {
+                shader!("random.wgsl", "rough.wgsl", "limp.wgsl", "wear.wgsl")
+            } else {
+                shader!("random.wgsl", "rough.wgsl", "stiff.wgsl", "wear.wgsl")
+            };
+            let module = gpu.device.create_shader_module(source);
             let bindings = [
                 (0, uniform(size_of::<mount::Params>(), false)),
                 (1, sample(false)),

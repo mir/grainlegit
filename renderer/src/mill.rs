@@ -191,11 +191,7 @@ fn left(press: f64) -> f64 {
 pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settings) -> Sheet {
     let scatter = scatter / 1000.0;
     if let Make::Cloth(cloth) = make {
-        let mut cloth = cloth.made(&settings.making);
-        if settings.ringlets() {
-            cloth = cloth.ringed();
-        }
-        return cloth.sheet(pitch, scatter);
+        return cloth.chosen(settings).sheet(pitch, scatter);
     }
     let coated = !matches!(make, Make::Rag { .. });
     let mut params = Params::zeroed();

@@ -676,8 +676,8 @@ impl Ui {
         let mut chips = Vec::new();
         // Model 2 has the current film and lens, except for its development, but its papers were
         // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets. Up to
-        // model 6, the faults of the lens are weaker, and up to model 7, wool has no ringlets
-        // and nothing stretches before it tears.
+        // model 6, the faults of the lens are weaker, and up to model 8, cloth has no wrinkles or
+        // loose threads.
         let made = match (edit.film_model, self.state.panel) {
             (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
             (2..6, Panel::Print) if edit.paper > 0 => Some("Older paper"),
@@ -1158,6 +1158,7 @@ fn chart(tool: Tool) -> Option<Subject> {
         Border => Subject::Corner,
         Tears => Subject::Tear,
         FoldThickness | FoldWear => Subject::Crease,
+        ClothWrinkles => Subject::Wrinkles,
         Straighten | Horizontal | Vertical => return None,
         _ => Subject::Colours,
     })

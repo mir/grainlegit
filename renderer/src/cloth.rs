@@ -5,13 +5,14 @@
 //! Wool is then felted and brushed, which covers the weave with a nap. The picture is printed into
 //! the threads, so those on top get most of the dye.
 //!
-//! Spacings of linen and cotton were measured on scans of real cloth (Poly Haven). Heights began at
+//! Spacings of cotton, and of linen until film model 8, were measured on scans of real cloth (Poly
+//! Haven). Newer linen is finer by eye, and newer wool is felted instead of brushed. Heights began at
 //! the slopes of these scans, and those of linen and cotton were lowered by 30% by eye.
 //! The unevenness of yarn is half of the variation of mass that spinners measure: 30% for flax and
 //! 13% for cotton. The dye, the light between the threads and the nap are estimates.
 
 use crate::mill::{Recipe, Sheet, shading};
-use crate::settings::Making;
+use crate::settings::{Making, Settings};
 use bytemuck::{Pod, Zeroable};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
@@ -79,6 +80,11 @@ pub struct Nap {
     pub ringlets: f64,
     /// How far they stray from the way they were brushed, in radians.
     pub tangle: f64,
+    /// How many there are, 1 for an ordinary fleece.
+    pub dense: f64,
+    /// How cloudy the wool is, since it was mixed from fibres of many colours: not at all (0) to
+    /// clearly (1).
+    pub clouds: f64,
 }
 
 /// What shows of the threads from close by. All of it is an estimate.
@@ -101,11 +107,15 @@ pub struct Detail {
 
 #[derive(Clone, Copy)]
 pub struct Cloth {
+    /// What it was until film model 8, if that was another one.
+    pub before: Option<&'static Cloth>,
     pub weave: Weave,
     /// How gradually a thread dives under another, in threads. Felted yarn has no clear edges.
     pub edge: f64,
     pub warp: Threads,
     pub weft: Threads,
+    /// Deviation of the length of a slub, as a share of [STRETCH].
+    pub slub_length: f64,
     /// Millimetres by which threads wander.
     pub wander: f64,
     /// How much closer or further apart they are in some parts, as a share, and how far each one
@@ -116,9 +126,13 @@ pub struct Cloth {
     pub tight: f64,
     /// Slope of shallow waves in the cloth.
     pub pucker: f64,
+    /// How steep its soft wrinkles are, 1 for cloth that was crumpled.
+    pub wrinkles: f64,
     /// How much more dye and light the tops of the threads get than the gaps.
     pub coat: f64,
     pub gap: f64,
+    /// How much of a hole between threads is open, if loose fibres close the small ones.
+    pub open: Option<f64>,
     /// Bands along the warp and the weft.
     pub bands: [f64; 2],
     pub knots: Option<Knots>,
@@ -126,9 +140,8 @@ pub struct Cloth {
     pub detail: Option<Detail>,
 }
 
-/// Millimetres in which a thread has at most one slub, and the deviation of its length there.
+/// Millimetres in which a thread has at most one slub.
 const STRETCH: f64 = 30.0;
-const SLUB_LENGTH: f64 = 0.12;
 /// Millimetres between places where there may be a knot.
 const KNOTS: f64 = 3.0;
 /// Deviation of the width of a fibre in the nap, in millimetres. Fibres of wool are 14 to 25 µm wide,
@@ -142,6 +155,16 @@ const NAP_SHARE: f64 = 0.675;
 const NAP_LIGHT: f64 = 0.08;
 /// The same for the locks they lie in.
 const LOCKS: f64 = 0.03;
+/// Sizes of the clouds in felted wool and of its flecks, in millimetres, and the mean squares of the
+/// dye that both take. As in cloth.wgsl.
+const CLOUDS: [f64; 4] = [4.3, 1.7, 0.75, 0.4];
+const CLOUD_SQUARES: [f64; 4] = [0.000_914, 0.001_481, 0.001_088, 0.002_873];
+/// Fibres that bend more than this would leave the reach of the shader.
+const MOST_CURL: f64 = 3.0;
+/// Mean square of the slope of soft wrinkles along each axis, for thin cloth and for wool, and how
+/// much of that slope reaches the sheen. Measured on a copy of the code in cloth.wgsl.
+const WRINKLE_SLOPES: [f64; 2] = [0.003_907, 0.002_051];
+const WRINKLE_SHEEN: f64 = 0.35;
 /// Steepness that the tightest crimp adds.
 const TIGHTEST: f64 = 1.3;
 /// How far a thread casts its shadow, in spacings of the finer threads.
@@ -224,6 +247,17 @@ pub struct Params {
     bands: [f32; 2],
     pub origin: [u32; 2],
     pub seed: [u32; 2],
+    clouds: [f32; 4],
+    open: f32,
+    wrinkles: f32,
+    padding: [f32; 2],
+}
+
+impl Params {
+    /// Whether the shader needs the code of limp cloth.
+    pub fn limp(&self) -> bool {
+        self.open > 0.0 || self.clouds[0] > 0.0 || self.wrinkles > 0.0
+    }
 }
 
 /// Deviation of what a pixel shows, for a pixel of this many threads. A square pixel lets some
@@ -327,8 +361,33 @@ fn squares(weave: Weave, threads: &[Thread; 2]) -> [f64; 3] {
 }
 
 impl Cloth {
+    /// The cloth of an edit, as its film model and its controls make it.
+    pub fn chosen(self, film: &Settings) -> Self {
+        let own = match self.before {
+            Some(before) if !film.limp() => *before,
+            _ => self,
+        };
+        let mut made = own.made(&film.making);
+        if !film.limp() {
+            made.wrinkles = 0.0;
+        }
+        if film.ringlets() {
+            made.ringed(&film.making)
+        } else {
+            made
+        }
+    }
+
+    /// How open a hole is that no thread covers this much of.
+    fn hole(&self, bare: f64) -> f64 {
+        self.open.map_or(bare, |open| {
+            let t = ((bare - 0.02) / 0.1).clamp(0.0, 1.0);
+            open * bare * t * t * (3.0 - 2.0 * t)
+        })
+    }
+
     /// This cloth, made as someone asked.
-    pub fn made(mut self, making: &Making) -> Self {
+    fn made(mut self, making: &Making) -> Self {
         let size = making.threads.clamp(0.25, 4.0);
         let uneven = making.uneven.clamp(0.0, 3.0);
         self.tight *= uneven;
@@ -345,6 +404,7 @@ impl Cloth {
         self.strain *= stretch;
         self.wander *= stretch;
         self.pucker *= stretch;
+        self.wrinkles *= making.wrinkles.max(0.0);
         // Threads don't cross their neighbours.
         self.roam = (self.roam * stretch).min(self.roam.max(0.25));
         self.gap *= 0.5 + 0.5 * making.gaps.max(0.0);
@@ -373,9 +433,11 @@ impl Cloth {
                 height: own.height * cover / own.cover,
                 cover,
                 length: own.length * making.length.clamp(0.25, 2.5),
-                curl: own.curl * making.curl.clamp(0.0, 3.0),
+                curl: (own.curl * making.curl.clamp(0.0, 3.0)).min(MOST_CURL),
                 ringlets: 0.0,
                 tangle: own.tangle * making.tangle.max(0.0),
+                dense: own.dense,
+                clouds: own.clouds * making.colours.clamp(0.0, 2.0),
             }
         });
         self
@@ -383,9 +445,9 @@ impl Cloth {
 
     /// Turns curl beyond that of an ordinary fleece into ringlets, since film model 8. Single fibres
     /// are too fine to change a whole picture.
-    pub fn ringed(mut self) -> Self {
+    fn ringed(mut self, making: &Making) -> Self {
         if let Some(nap) = &mut self.nap {
-            nap.ringlets = (nap.curl - 1.0).clamp(0.0, 1.0);
+            nap.ringlets = (making.curl - 1.0).clamp(0.0, 1.0);
         }
         self
     }
@@ -413,7 +475,7 @@ impl Cloth {
                 tone: own.tone as f32,
                 slubs: (own.slubs * STRETCH / 1000.0) as f32,
                 slub: own.slub as f32,
-                slub_length: SLUB_LENGTH as f32,
+                slub_length: self.slub_length as f32,
             }
         })
     }
@@ -431,6 +493,9 @@ impl Cloth {
         let mut shown = 0.5 * (across + down) * uneven * bare * bare;
         for square in [&mut slope, &mut shown] {
             *square += self.pucker * self.pucker;
+            // Every pixel is finer than a wrinkle.
+            let wrinkles = WRINKLE_SHEEN * self.wrinkles;
+            *square += wrinkles * wrinkles * WRINKLE_SLOPES[usize::from(self.nap.is_some())];
         }
         let mut coats = self.coat.powi(2) * height * bare * bare
             + self.bands.iter().map(|band| band * band).sum::<f64>();
@@ -457,6 +522,8 @@ impl Cloth {
             coat: self.coat as f32,
             gap: self.gap as f32,
             bands: self.bands.map(|band| band as f32),
+            open: self.open.unwrap_or(0.0) as f32,
+            wrinkles: self.wrinkles as f32,
             ..Params::zeroed()
         };
         if let Some(knots) = self.knots {
@@ -472,7 +539,7 @@ impl Cloth {
             // Longer ones also reach further, so this many cover as much.
             // Where they can't be told apart, half of them look the same if they are stronger.
             let few = (0.12 / pitch).clamp(0.5, 1.0);
-            let fibres = (few * NAP_FIBRES * nap.length).round().max(1.0);
+            let fibres = (few * nap.dense * NAP_FIBRES * nap.length).round().max(1.0);
             // Where a pixel is far wider than a fibre, there is nothing left to see.
             let fade = ((width / seen - 0.07) / 0.1).clamp(0.0, 1.0);
             let high = width / seen * fade;
@@ -498,6 +565,12 @@ impl Cloth {
                 params.nap_level =
                     (fibres * NAP_SHARE * 16.0 / 15.0 * seen * (2.0 * PI).sqrt()) as f32;
             }
+            for (i, (size, square)) in CLOUDS.iter().zip(CLOUD_SQUARES).enumerate() {
+                // What a pixel shows of them.
+                let kept = nap.clouds * (-2.5 * (pitch / size).powi(2)).exp();
+                params.clouds[i] = kept as f32;
+                coats += kept * kept * square;
+            }
             params.locks = (LOCKS * nap.cover) as f32;
             params.nap_cover = nap.cover as f32;
             params.nap_spread = nap.tangle as f32;
@@ -508,7 +581,8 @@ impl Cloth {
                 .iter()
                 .zip(relief(self.weave, &threads, -reach * FRAC_1_SQRT_2))
                 .map(|(here, before)| {
-                    let lost = detail.deep * here[3] + detail.cast * (before[2] - here[2]).max(0.0);
+                    let lost = detail.deep * self.hole(here[3])
+                        + detail.cast * (before[2] - here[2]).max(0.0);
                     lost / (1.0 + lost / DARKEST)
                 })
                 .sum::<f64>()

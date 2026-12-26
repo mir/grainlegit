@@ -1172,6 +1172,10 @@ fn looks_the_same_from_afar(id: &str) {
 }
 
 fn looks_the_same_when_made(id: &str, making: Making) {
+    looks_the_same_in(FILM_MODEL, id, making);
+}
+
+fn looks_the_same_in(film_model: u32, id: &str, making: Making) {
     const FINE: f64 = 0.004;
     const SIDE: u32 = 1536;
     let film = metal();
@@ -1179,6 +1183,7 @@ fn looks_the_same_when_made(id: &str, making: Making) {
     let make = |paper: &Paper, pitch: f64, side: u32| {
         let settings = Settings {
             paper_coating: 3.0,
+            film_model,
             making,
             ..Settings::default()
         };
@@ -1420,6 +1425,44 @@ fn linen_from_afar() {
 fn wool_from_afar() {
     for id in ["wool"] {
         looks_the_same_from_afar(id);
+    }
+}
+
+#[test]
+fn linen_of_film_model_8_from_afar() {
+    looks_the_same_in(8, "linen", Making::default());
+}
+
+#[test]
+fn wool_of_film_model_8_from_afar() {
+    looks_the_same_in(8, "wool", Making::default());
+}
+
+#[test]
+fn only_cloth_changed_in_film_model_9() {
+    let film = metal();
+    let size = [480, 360];
+    let rgba = [150, 130, 110, 255].repeat(480 * 360);
+    let render = |id: &str, film_model: u32, border: f64, wrinkles: f64| {
+        let mut edit = mounted(id, 0, 0.0);
+        edit.film.film_model = film_model;
+        edit.film.making.wrinkles = wrinkles;
+        edit.mount.border = border;
+        let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+        let [width, height] = edit.framed(size);
+        film.read_rgb(&mut image, &edit, size, SEED, [0, 0, width, height], None)
+            .unwrap()
+    };
+    for paper in &PAPERS {
+        let id = paper.id;
+        let cloth = matches!(paper.make, Make::Cloth(_));
+        for border in [0.0, 12.0] {
+            let [older, newer] = [8, 9].map(|model| render(id, model, border, 1.0));
+            assert_eq!(older != newer, cloth, "{id}, border {border}");
+            // With or without a border, and never in an older edit.
+            assert!(render(id, 8, border, 3.0) == older, "{id}");
+            assert_eq!(render(id, 9, border, 3.0) != newer, cloth, "{id}");
+        }
     }
 }
 

@@ -212,10 +212,10 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 These are not photos of cloth laid over yours either. Each one is made the way the real one is, flaws included:
 
 - **Cotton** is a tight, plain weave. Its yarn is a little uneven, with a few tiny knots.
-- **Linen** is coarser and more open. Flax never splits evenly, so threads grow thick and thin, and slubs push their neighbours aside.
-- **Wool** is woven, then brushed. The fibres lie in soft locks and hide most of the weave.
+- **Linen** is a little coarser, and its weave is dense. Flax never splits evenly, so threads grow thick and thin, and slubs push their neighbours aside.
+- **Wool** is woven, then felted. Short, curly fibres lie in all directions and hide nearly all of the weave. Fibres of many colours were mixed for it, never quite evenly, so it is a little cloudy.
 
-No sheet is quite straight. Cloth hangs a little askew, its weft bows, and some parts are stretched more than others. Your photo stays as it is, and every print gets a sheet of its own.
+No sheet is quite straight. Cloth hangs a little askew, its weft bows, and some parts are stretched more than others. Nobody ironed it either, so it has soft wrinkles, broader ones in wool. Your photo stays as it is, and every print gets a sheet of its own.
 
 On cloth, ink also runs along the threads, so outlines get slightly ragged, most of all on linen. Threads and even single fibres differ a little in colour, and linen has a few flecks of straw.
 
@@ -236,8 +236,9 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 | **Fluff** | Wool | How much brushed fibre covers the weave. At zero, the weave is bare. |
 | **Fibre length**, **Curl** | Wool | The shape of the fibres. Above 1×, **Curl** also gathers them in ringlets a few millimetres wide. |
 | **Tangle** | Wool | From combed one way to all directions. |
-| **Fibre colours** | Wool | How much single fibres differ in colour. |
+| **Fibre colours** | Wool | How much single fibres differ in colour, and how cloudy the wool is. |
 | **Pills** | Wool | Little balls of fibre, as on a worn jumper. |
+| **Wrinkles** | All three | From ironed flat to crumpled. |
 
 ## Borders, edges and folds
 
@@ -249,8 +250,8 @@ What the edge looks like depends on the sheet:
 
 - **Paper on plastic and fibre paper** are cut straight.
 - **Platinum paper** has the rough edge of a handmade sheet.
-- **Cotton and linen** fray. Close to the cut, the threads beside it fall out, and those across it stay.
-- **Wool** hardly frays, but the fibres of its nap stick out past the cut.
+- **Cotton and linen** fray. Close to the cut, the threads beside it fall out. Those across it stay as a fringe: they lean together in clumps and come undone at their ends. Here and there a long one came out and curls beside the edge.
+- **Wool** hardly frays. A mist of short fibres softens its edge, and a few longer hairs stick out.
 
 The sides also show that the print was handled, with up to ten short tears and rubbed places. Paper parts into its layers beside a tear, and where it is rubbed, its inside shows. Cloth tears along its threads and loses more of them where it is worn, and wool wears back. The seed of the photo decides how many there are and where, so they stay the same for a photo. They never reach the picture.
 

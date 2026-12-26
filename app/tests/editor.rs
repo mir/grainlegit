@@ -951,6 +951,29 @@ fn sliders_of_the_lens_have_charts() {
 }
 
 #[test]
+fn wrinkles_have_a_chart() {
+    for id in ["cotton", "linen", "wool"] {
+        charts_change(Panel::Print, id, &[Tool::ClothWrinkles]);
+    }
+}
+
+#[test]
+fn older_cloth_has_no_wrinkles_until_its_look_is_updated() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Print");
+    let mut old = Edit::default();
+    old.paper = PAPERS.iter().position(|paper| paper.id == "wool").unwrap() + 1;
+    old.film_model = 8;
+    editor.ui.state.commit(old);
+    editor.settle();
+    assert!(!editor.offers("Wrinkles"));
+    editor.rewind();
+    editor.press("Older cloth");
+    editor.settle();
+    assert!(editor.offers("Wrinkles") && !editor.offers("Older cloth"));
+}
+
+#[test]
 fn sliders_of_the_print_have_charts() {
     use Tool::*;
     charts_change(

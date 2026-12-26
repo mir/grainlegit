@@ -1,6 +1,6 @@
 //! Encodes an export.
 
-use jpeg_encoder::{ColorType, Encoder, ImageBuffer, JpegColorType, SamplingFactor, rgb_to_ycbcr};
+use jpeg_encoder::{Encoder, ImageBuffer, JpegColorType, SamplingFactor, rgb_to_ycbcr};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -85,38 +85,6 @@ impl Write for ExportWriter<'_> {
     }
 }
 
-/// An encoder with the profile of the pixels, and `xmp` as the photo's metadata.
-fn encoder<W: io::Write>(output: W, xmp: Option<&str>) -> Result<Encoder<W>, String> {
-    let mut encoder = Encoder::new(output, 95);
-    encoder.set_sampling_factor(SamplingFactor::F_1_1);
-    encoder
-        .add_icc_profile(include_bytes!("srgb.icc"))
-        .map_err(|error| error.to_string())?;
-    if let Some(xmp) = xmp {
-        let segment = [XMP, xmp.as_bytes()].concat();
-        encoder
-            .add_app_segment(1, segment)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(encoder)
-}
-
-/// Encodes RGB pixels that are all in memory.
-pub fn encode_pixels(
-    rgb: &[u8],
-    width: u32,
-    height: u32,
-    xmp: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let width = u16::try_from(width).map_err(|_| "JPEG width is out of range")?;
-    let height = u16::try_from(height).map_err(|_| "JPEG height is out of range")?;
-    let mut output = Vec::new();
-    encoder(&mut output, xmp)?
-        .encode(rgb, width, height, ColorType::Rgb)
-        .map_err(|error| error.to_string())?;
-    Ok(output)
-}
-
 /// Encodes the RGB rows in the file `raw`, which may still grow; see [Wait]. `xmp` is stored as the photo's metadata.
 pub fn encode(
     raw: &Path,
@@ -134,7 +102,18 @@ pub fn encode(
         file: BufWriter::new(File::create(path).map_err(|error| error.to_string())?),
         failed: &failed,
     };
-    let result = encoder(&mut output, xmp)?.encode_image(Rows {
+    let mut encoder = Encoder::new(&mut output, 95);
+    encoder.set_sampling_factor(SamplingFactor::F_1_1);
+    encoder
+        .add_icc_profile(include_bytes!("srgb.icc"))
+        .map_err(|error| error.to_string())?;
+    if let Some(xmp) = xmp {
+        let segment = [XMP, xmp.as_bytes()].concat();
+        encoder
+            .add_app_segment(1, segment)
+            .map_err(|error| error.to_string())?;
+    }
+    let result = encoder.encode_image(Rows {
         file: RefCell::new(BufReader::new(file)),
         next_row: Cell::new(0),
         row: RefCell::new(vec![0; usize::from(width) * 3]),

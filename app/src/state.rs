@@ -128,7 +128,7 @@ impl State {
         let same_film =
             edit.film_model >= 5 || edit.film_model >= 3 && edit.get(Tool::Development) == 0.0;
         if same_film && edit.paper != paper {
-            // The last model with the older lens has the current papers.
+            // The last model with the older lens has the current papers, but not the current cloth.
             let older = edit.has_older_lens();
             edit = edit.updated();
             if older {

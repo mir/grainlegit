@@ -37,6 +37,27 @@ fn pulled(place: vec2<f32>, strain: f32) -> vec2<f32> {
     return 15.0 * strain * drift(place / 35.0, 90u);
 }
 
+// A smooth random field between about -1 and 1, one feature per unit, and its slope. Unlike those
+// of drift, its features do not line up with the axes.
+fn swell(at: vec2<f32>, layer: u32) -> vec3<f32> {
+    let cell = vec2<i32>(floor(at));
+    let t = fract(at);
+    let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let ds = 30.0 * t * t * (t - 1.0) * (t - 1.0);
+    var v: array<f32, 4>;
+    var g: array<vec2<f32>, 4>;
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2(i % 2, i / 2);
+        // As long as a unit vector on average.
+        g[i] = 2.4495 * (three(site(cell + corner, layer)).xy - 0.5);
+        v[i] = dot(g[i], t - vec2<f32>(corner));
+    }
+    let top = mix(v[0], v[1], s.x);
+    let low = mix(v[2], v[3], s.x);
+    let slope = mix(mix(g[0], g[1], s.x), mix(g[2], g[3], s.x), s.y);
+    return 1.5 * vec3(mix(top, low, s.y), slope + ds * vec2(mix(v[1] - v[0], v[3] - v[2], s.y), low - top));
+}
+
 fn turned(angle: f32) -> mat2x2<f32> {
     let c = cos(angle);
     let s = sin(angle);

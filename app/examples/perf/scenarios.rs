@@ -130,6 +130,17 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
     Scenario {
+        name: "wrinkle-slider",
+        live: true,
+        about: "a live frame on linen while its wrinkles rise",
+        step: |stage, step| {
+            mount(stage, "linen", 0);
+            stage.scene.edit.film.making.wrinkles = 0.1 + 2.9 * spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
         name: "fold-slider",
         live: true,
         about: "a live frame on linen folded twice, while its wear moves",
