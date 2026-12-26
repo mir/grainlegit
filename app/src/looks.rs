@@ -3,12 +3,47 @@
 use crate::edit::{Edit, Tool};
 use grainlegit_renderer::{FILTERS, PAPERS, negative_stocks};
 
+/// How the print of a look is folded.
+#[derive(Clone, Copy)]
+struct Crease {
+    /// As a place in [grainlegit_renderer::FOLDS].
+    folds: u32,
+    /// Also for folds that are added later.
+    thickness: f32,
+    wear: f32,
+}
+
+const fn folded(folds: u32, thickness: f32, wear: f32) -> Crease {
+    Crease {
+        folds,
+        thickness,
+        wear,
+    }
+}
+
+const fn flat(thickness: f32, wear: f32) -> Crease {
+    folded(0, thickness, wear)
+}
+
+const fn half(thickness: f32, wear: f32) -> Crease {
+    folded(1, thickness, wear)
+}
+
+const fn quarter(thickness: f32, wear: f32) -> Crease {
+    folded(2, thickness, wear)
+}
+
+const fn diagonal(thickness: f32, wear: f32) -> Crease {
+    folded(3, thickness, wear)
+}
+
 pub struct Look {
     pub name: &'static str,
     /// Ids, as saved edits have them.
     stock: &'static str,
     filter: &'static str,
     paper: &'static str,
+    crease: Crease,
     /// Changes from the defaults, in this order: some defaults depend on the tools before.
     values: &'static [(Tool, f32)],
 }
@@ -17,6 +52,7 @@ const fn look(
     name: &'static str,
     stock: &'static str,
     paper: &'static str,
+    crease: Crease,
     values: &'static [(Tool, f32)],
 ) -> Look {
     Look {
@@ -24,6 +60,7 @@ const fn look(
         stock,
         filter: "none",
         paper,
+        crease,
         values,
     }
 }
@@ -37,35 +74,46 @@ pub const CLEAN: usize = 0;
 
 /// At most as many as the painter has thumbnails.
 pub static LOOKS: [Look; 22] = [
-    look("Clean", "generic", "none", &[(Tool::Grain, 0.0)]),
+    look(
+        "Clean",
+        "generic",
+        "none",
+        flat(0.42, 0.35),
+        &[(Tool::Grain, 0.0)],
+    ),
     look(
         "Natural",
         "portra-400",
         "soft",
+        flat(0.42, 0.3),
         &[(Tool::StockStrength, 1.0)],
     ),
     look(
         "Golden",
         "gold-200",
         "warm",
+        diagonal(0.42, 0.55),
         &[(Tool::StockStrength, 1.2), (Tool::PaperTone, 0.2)],
     ),
     look(
         "Overcast",
         "superia-xtra-400",
-        "soft",
+        "wool",
+        flat(0.42, 0.2),
         &[(Tool::PaperTone, -0.35), (Tool::PaperContrast, -0.1)],
     ),
     look(
         "Smooth",
         "t-max-400",
         "warm-fibre",
+        flat(0.35, 0.15),
         &[(Tool::PaperContrast, -0.1), (Tool::PaperBrightness, 0.1)],
     ),
     look(
         "Portrait",
         "portra-160",
         "soft",
+        flat(0.35, 0.1),
         &[
             (Tool::StockStrength, 1.5),
             (Tool::PaperContrast, -0.1),
@@ -76,7 +124,8 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Airy",
         "portra-400",
-        "soft",
+        "linen",
+        half(0.42, 0.45),
         &[
             (Tool::StockStrength, 1.0),
             (Tool::CameraExposure, 0.4),
@@ -89,12 +138,14 @@ pub static LOOKS: [Look; 22] = [
         "Vivid",
         "ektar-100",
         "gloss",
+        flat(0.35, 0.25),
         &[(Tool::StockStrength, 1.0), (Tool::PaperContrast, -0.15)],
     ),
     look(
         "Summer",
         "ultramax-400",
-        "warm",
+        "leather",
+        diagonal(0.25, 0.5),
         &[
             (Tool::StockStrength, 1.3),
             (Tool::PaperContrast, 0.15),
@@ -104,14 +155,16 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Faded",
         "superia-xtra-400",
-        "matte",
+        "linen",
+        quarter(0.42, 0.75),
         &[(Tool::PaperBlack, 0.3), (Tool::PaperTone, 0.15)],
     ),
-    look("Cinema", "vision3-500t", "cinema", &[]),
+    look("Cinema", "vision3-500t", "cinema", flat(0.42, 0.4), &[]),
     look(
         "Night",
         "vision3-500t",
         "cinema",
+        half(0.35, 0.5),
         &[
             (Tool::LensGlow, 0.45),
             (Tool::PaperTone, -0.3),
@@ -121,7 +174,8 @@ pub static LOOKS: [Look; 22] = [
     look(
         "Dream",
         "portra-160",
-        "soft",
+        "wool",
+        flat(0.42, 0.2),
         &[
             (Tool::LensAperture, 1.8),
             (Tool::LensGlow, 0.6),
@@ -130,32 +184,35 @@ pub static LOOKS: [Look; 22] = [
             (Tool::PaperBlack, 0.2),
         ],
     ),
-    look("Silver", "portra-800", "silver", &[]),
-    look("Classic", "tri-x-400", "fibre", &[]),
+    look("Silver", "portra-800", "silver", diagonal(0.42, 0.65), &[]),
+    look("Classic", "tri-x-400", "fibre", half(0.42, 0.5), &[]),
     filtered(
         "red",
         look(
             "Storm",
             "tri-x-400",
             "fibre",
+            quarter(0.42, 0.8),
             &[(Tool::PaperContrast, 0.45)],
         ),
     ),
     look(
         "Gritty",
         "t-max-p3200",
-        "fibre",
+        "leather",
+        quarter(0.25, 0.85),
         &[
             (Tool::GrainSize, 1.58),
             (Tool::Development, 1.0),
             (Tool::PaperContrast, 0.5),
         ],
     ),
-    look("Platinum", "t-max-400", "platinum", &[]),
+    look("Platinum", "t-max-400", "platinum", flat(0.42, 0.3), &[]),
     look(
         "Palladium",
         "t-max-400",
         "platinum",
+        half(0.35, 0.45),
         &[(Tool::PaperPalladium, 1.0)],
     ),
     filtered(
@@ -164,6 +221,7 @@ pub static LOOKS: [Look; 22] = [
             "Antique",
             "tri-x-400",
             "platinum",
+            quarter(0.35, 0.8),
             &[
                 (Tool::LensAperture, 2.0),
                 (Tool::LensVignette, -1.5),
@@ -172,11 +230,18 @@ pub static LOOKS: [Look; 22] = [
             ],
         ),
     ),
-    look("Blueprint", "t-max-400", "cyanotype", &[]),
+    look(
+        "Blueprint",
+        "t-max-400",
+        "cyanotype",
+        diagonal(0.42, 0.6),
+        &[],
+    ),
     look(
         "Tannin",
         "t-max-400",
         "cyanotype",
+        half(0.35, 0.7),
         &[(Tool::PaperTone, 0.5)],
     ),
 ];
@@ -221,13 +286,21 @@ fn at_strength(tool: Tool, full: f32, strength: f32) -> f32 {
     }
 }
 
+/// Turns the folds and tears of one print into those of another look. Doing it again turns them back,
+/// so a look always has the same ones, whichever looks were chosen before it.
+fn reroll(look: Option<usize>) -> u32 {
+    (look.unwrap_or(CLEAN) as u32).wrapping_mul(0x9e37_79b9)
+}
+
 impl Edit {
-    /// Takes the film, lens and print of a look. The adjustments and the crop stay.
+    /// Takes the film, lens and print of a look. The adjustments, the crop, the border and
+    /// the number of tears stay. Each look has folds and tears of its own.
     pub fn with_look(&self, look: usize) -> Self {
         let Look {
             stock: film,
             filter,
             paper,
+            crease,
             values,
             ..
         } = &LOOKS[look];
@@ -237,6 +310,9 @@ impl Edit {
         edit.curves = self.curves;
         edit.geometry = self.geometry;
         edit.mounted = self.mounted;
+        let other = reroll(self.look) ^ reroll(Some(look));
+        edit.mounted.folded ^= other;
+        edit.mounted.torn ^= other;
         edit.stock = stock(film);
         edit.filter = FILTERS.iter().position(|f| f.id == *filter).unwrap_or(0);
         edit.paper = PAPERS
@@ -252,6 +328,9 @@ impl Edit {
         for &(tool, value) in *values {
             edit.set(tool, value);
         }
+        edit.mounted.folds = crease.folds;
+        edit.set(Tool::FoldThickness, crease.thickness);
+        edit.set(Tool::FoldWear, crease.wear);
         edit
     }
 
@@ -334,6 +413,38 @@ mod tests {
         assert_eq!(next.geometry, edit.geometry);
         assert_eq!(next.look(), Some(5));
         assert_eq!(next.with_stock(0).look(), None);
+    }
+
+    #[test]
+    fn each_look_folds_and_tears_in_its_own_way() {
+        let mut edit = Edit::plain()
+            .with_look(1)
+            .with(Tool::Border, 12.0)
+            .with(Tool::Tears, 3.0);
+        edit.mounted.folded = 5;
+        edit.mounted.torn = 8;
+        let all: Vec<_> = (0..LOOKS.len()).map(|look| edit.with_look(look)).collect();
+        for (index, one) in all.iter().enumerate() {
+            let mount = one.native().mount;
+            assert_eq!(mount.tears, 3);
+            assert!(mount.thickness < 0.6, "{}", LOOKS[index].name);
+            for other in &all[..index] {
+                let other = other.native().mount;
+                assert!(mount.folded != other.folded && mount.torn != other.torn);
+            }
+            // Whichever look was there before.
+            for (look, other) in all.iter().enumerate() {
+                assert_eq!(&one.with_look(look), other);
+            }
+        }
+        assert_eq!(all[1].mounted, edit.mounted);
+        for folds in 0..4 {
+            assert!(all.iter().any(|edit| edit.mounted.folds == folds));
+        }
+        // Wool does not keep a fold.
+        for edit in &all {
+            assert!(edit.mounted.folds == 0 || edit.native().film.creases());
+        }
     }
 
     #[test]

@@ -1378,13 +1378,6 @@ fn paper_made_otherwise_from_afar() {
 }
 
 #[test]
-fn silk_from_afar() {
-    for id in ["silk"] {
-        looks_the_same_from_afar(id);
-    }
-}
-
-#[test]
 fn cotton_from_afar() {
     for id in ["cotton"] {
         looks_the_same_from_afar(id);
@@ -1797,7 +1790,7 @@ fn haze_takes_its_light_from_the_scene() {
 /// Renders the jobs listed in a JSON file, for scripts that compare or measure the film model.
 ///
 /// Each job has `input` and `output` paths of raw RGB files, `size`, an `edit` and optionally
-/// `gain`: the path of a raw RGB gain map, its size, and its nine ratios.
+/// `seed`, and `gain`: the path of a raw RGB gain map, its size, and its nine ratios.
 #[test]
 fn write_render_jobs() {
     #[derive(serde::Deserialize)]
@@ -1808,6 +1801,8 @@ fn write_render_jobs() {
         /// Size of the whole photo, if the input is its top left corner.
         frame: Option<[u32; 2]>,
         edit: Edit,
+        /// Another seed than that of the tests.
+        seed: Option<u64>,
         /// An RGB gain map, its size, and the ratios that GainMap takes.
         gain: Option<(std::path::PathBuf, [u32; 2], [f32; 9])>,
     }
@@ -1823,8 +1818,9 @@ fn write_render_jobs() {
                 .chunks_exact(3)
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
                 .collect();
-            let [width, height] = job.size;
-            let mut image = film.upload(job.size, [0, 0], width * 4, &rgba).unwrap();
+            let mut image = film
+                .upload(job.size, [0, 0], job.size[0] * 4, &rgba)
+                .unwrap();
             if let Some((path, size, ratios)) = &job.gain {
                 let rgb = std::fs::read(path).unwrap();
                 let rgba: Vec<_> = rgb
@@ -1849,9 +1845,21 @@ fn write_render_jobs() {
                 light
             });
             let frame = job.frame.unwrap_or(job.size);
+            // With its border, if the input is all of the photo.
+            let [width, height] = match job.frame {
+                None => edit.framed(frame),
+                Some(_) => job.size,
+            };
             let whole = [0, 0, width, height];
             let rgb = film
-                .read_rgb(&mut image, &edit, frame, SEED, whole, light.as_ref())
+                .read_rgb(
+                    &mut image,
+                    &edit,
+                    frame,
+                    job.seed.unwrap_or(SEED),
+                    whole,
+                    light.as_ref(),
+                )
                 .unwrap();
             std::fs::write(&job.output, rgb).unwrap();
         }
@@ -1868,6 +1876,8 @@ fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
         exposed: true,
         folds,
         wear,
+        tears: 4,
+        torn: 1,
         ..Default::default()
     };
     edit
@@ -1890,10 +1900,16 @@ fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
         .collect();
     for (id, folds) in [
         ("soft", 1),
+        ("warm", 0),
+        ("gloss", 0),
+        ("matte", 0),
+        ("cinema", 0),
+        ("silver", 0),
         ("fibre", 2),
+        ("warm-fibre", 0),
         ("platinum", 3),
         ("cyanotype", 2),
-        ("silk", 2),
+        ("cotton", 2),
         ("linen", 2),
         ("wool", 0),
         ("leather", 2),

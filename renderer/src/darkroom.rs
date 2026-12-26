@@ -350,7 +350,6 @@ struct Surface {
     /// Whether the room is brighter around the lamp.
     glow: bool,
     /// As in [Paper].
-    combed: f64,
     shine: f64,
 }
 
@@ -363,7 +362,6 @@ impl Surface {
         Self {
             slope: slope.sqrt() * settings.paper_texture.max(0.0),
             glow: true,
-            combed: paper.combed,
             shine: paper.shine,
             ..even
         }
@@ -384,18 +382,12 @@ impl Surface {
             roughness: (rms * rms - own).max(0.0016),
             slope: paper.slope * settings.paper_texture.max(0.0),
             glow: false,
-            combed: 0.0,
             shine: 1.0,
         }
     }
 
     fn sheen(&self, roughness: f64) -> f64 {
-        if self.combed == 0.0 {
-            return sheen(roughness);
-        }
-        // The lamp is halfway between the directions of the threads.
-        let wide = 0.5 * (self.combed + 1.0 / self.combed);
-        sheen_scale() * (-GLINT * GLINT * wide / roughness).exp() / roughness
+        sheen(roughness)
     }
 
     /// Light from the surface of an average spot, which no black of the print can go below.
@@ -446,9 +438,7 @@ pub struct Params {
     film_scale: f32,
     pub relief: f32,
     glow: f32,
-    /// How much wider the sheen is across the warp than along it. Zero for sheets without threads.
-    combed: f32,
-    unused: f32,
+    unused: [f32; 2],
     /// How far ink runs along a thread, and to its middle for each thread of the warp and the weft
     /// that it is away from there, in pixels. Then the density of the colour of the threads.
     wick: [f32; 4],
@@ -723,8 +713,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             film_scale: (1.0 / (enlarger::REACH[1] - enlarger::REACH[0])) as f32,
             relief: settings.paper_texture.max(0.0) as f32,
             glow: GLOW as f32,
-            combed: paper.combed as f32,
-            unused: 0.0,
+            unused: [0.0; 2],
             wick: wick(edge, settings, paper).map(|value| value as f32),
             inset: [0; 2],
             exposed: 0,

@@ -183,7 +183,7 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 | **Silver** | A colour paper that [keeps its silver](#silver-that-stays): harder and paler |
 | **Fibre**, **Warm fibre** | Black-and-white silver paper with a slight sheen |
 | **Platinum**, **Cyanotype** | [Made with iron and sunlight](#prints-made-with-iron) instead of silver. The image lies in the fibres of a rag paper: matte, soft and textured |
-| **Silk**, **Cotton**, **Linen**, **Wool**, **Leather** | [Cloth and leather](#prints-on-cloth-and-leather), in colour |
+| **Cotton**, **Linen**, **Wool**, **Leather** | [Cloth and leather](#prints-on-cloth-and-leather), in colour |
 
 | Control | What it does |
 | --- | --- |
@@ -206,13 +206,12 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 
 ## Prints on cloth and leather
 
-![The same corner of a shop on five materials, enlarged. Silk has fine slanted rows of dips. Cotton is an even grid. Linen is a coarse, uneven weave. Wool is covered with brushed fibres. Leather has creases and tiny pores](readme/fabrics.webp)
+![The same corner of a shop on four materials, enlarged. Cotton is an even grid. Linen is a coarse, uneven weave. Wool is covered with brushed fibres. Leather has creases and tiny pores](readme/fabrics.webp)
 
-<p align="center"><sub>A piece of a 25 cm print about 20 mm wide, on silk, cotton, linen, wool and leather.</sub></p>
+<p align="center"><sub>A piece of a 25 cm print about 20 mm wide, on cotton, linen, wool and leather.</sub></p>
 
 These are not photos of cloth laid over yours either. Each one is made the way the real one is, flaws included:
 
-- **Silk** is a satin: each thread floats over four others, then dives under one. Its sheen spreads across the threads, not along them.
 - **Cotton** is a tight, plain weave. Its yarn is a little uneven, with a few tiny knots.
 - **Linen** is coarser and more open. Flax never splits evenly, so threads grow thick and thin, and slubs push their neighbours aside.
 - **Wool** is woven, then brushed. The fibres lie in soft locks and hide most of the weave.
@@ -228,14 +227,14 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 | Control | On | What it changes |
 | :-- | :-- | :-- |
-| **Thread size** | Silk, cotton, linen | From a fine cloth to a coarse one. |
+| **Thread size** | Cotton, linen | From a fine cloth to a coarse one. |
 | **Uneven yarn** | Cotton, linen | How much threads vary in thickness and dye. |
-| **Slubs** | Silk, linen | Thick places in the yarn. |
+| **Slubs** | Linen | Thick places in the yarn. |
 | **Neps** | Cotton | Tiny pale knots. |
 | **Gaps** | Linen | How dark it is between the threads. |
 | **Straw** | Linen | Flecks of straw left in the flax. |
-| **Stretch** | Silk, cotton, linen | How far the cloth is pulled out of shape. |
-| **Ink bleed** | Silk, cotton, linen | How far the picture runs along the threads. |
+| **Stretch** | Cotton, linen | How far the cloth is pulled out of shape. |
+| **Ink bleed** | Cotton, linen | How far the picture runs along the threads. |
 | **Fluff** | Wool | How much brushed fibre covers the weave. At zero, the weave is bare. |
 | **Fibre length**, **Curl** | Wool | The shape of the fibres. |
 | **Tangle** | Wool | From combed one way to all directions. |
@@ -250,14 +249,22 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ![Four corners, enlarged. Platinum paper has a rough edge and brush strokes, linen loses threads, wool has loose hairs, and leather is thick with a rounded corner](readme/edges.webp)
 
-A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. **Placement** tries again. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
 
 What the edge looks like depends on the sheet:
 
 - **Paper on plastic and fibre paper** are cut straight.
 - **Platinum and cyanotype paper** has the rough edge of a handmade sheet.
-- **Silk, cotton and linen** fray. Close to the cut, the threads beside it fall out, and those across it stay.
+- **Cotton and linen** fray. Close to the cut, the threads beside it fall out, and those across it stay.
 - **Leather** has rounded corners and an uneven cut. **Wool** hardly frays, but the fibres of its nap stick out past the cut.
+
+The sides also show that the print was handled, with up to ten short tears and rubbed places. Paper parts into its layers beside a tear, and where it is rubbed, its inside shows. Cloth tears along its threads and loses more of them where it is worn, wool wears back, and leather only gets short cuts. The seed of the photo decides how many there are and where, so they stay the same for a photo. They never reach the picture.
+
+**Big tears** do. The slider sets how many there are, from none to four, and a new border comes with one. Every stop that you pass, and every new drag, tears the sheet in other places and other ways, so move it until you like them. Tears never cross each other. They stay as you leave them. Paper tears along a ragged line and shows its inside on the side that was pulled, cloth tears along its threads, and leather gives way only a little.
+
+Nothing is missing from a torn sheet, so the two sides of a tear nearly meet. But what held the sheet flat is gone. Each side curls by itself, like paper that was on a roll, and catches the light in its own way. Stiff paper curls most, and wool hardly does.
+
+While you move **Border**, a small picture shows a corner of the sheet, always with a tear and a rubbed place, so you see what they look like on it. Your print has its own. **Big tears** shows a tear, and the sliders for folds show a fold, from close by.
 
 **Border style** shows how the print was made. On fibre paper, it is the black line of a film carrier that was filed open, so that light passed the clear film around the picture. On platinum and cyanotype paper, it is the strokes of the brush that coated the sheet.
 

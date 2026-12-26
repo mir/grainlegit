@@ -185,6 +185,8 @@ impl Ui {
             },
             None => chart(tool)?,
         };
+        // A sheet is shown by itself, without its usual value beside it.
+        let alone = pitch.is_some() || tool.mounts();
         let side = self.dp(CLOSE_UP);
         let right = self.size[0] - self.dp(12.0);
         let bottom = self.size[1] - self.insets[1] - self.dock_height() - self.dp(12.0);
@@ -192,7 +194,7 @@ impl Ui {
         let radius = self.dp(20.0);
         canvas.paint(place, radius, ACCENT, Paint::CloseUp);
         let mut before = None;
-        if pitch.is_none() {
+        if !alone {
             edit = edit.alone(tool);
             // A fault of the lens is clearest wide open, and without the others.
             let widest = Tool::LensAperture.spec().min;
@@ -863,7 +865,7 @@ impl Ui {
                     };
                     chips.push(Chip::new("Border style", Action::BorderStyle).value(shown));
                 }
-                chips.push(Chip::new("Placement", Action::Place).value("Again"));
+                chips.push(slider(Tool::Tears));
             }
             if film.creases() {
                 chips.push(Chip {
@@ -1249,7 +1251,10 @@ fn chart(tool: Tool) -> Option<Subject> {
         LensGlow | LensGhosts => Subject::Lamps,
         LensHaze => Subject::Window,
         PaperSize => Subject::Print,
-        Straighten | Horizontal | Vertical | Border | FoldThickness | FoldWear => return None,
+        Border => Subject::Corner,
+        Tears => Subject::Tear,
+        FoldThickness | FoldWear => Subject::Crease,
+        Straighten | Horizontal | Vertical => return None,
         _ => Subject::Colours,
     })
 }

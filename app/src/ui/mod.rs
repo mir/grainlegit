@@ -50,7 +50,6 @@ pub enum Action {
     /// Shows or hides how the print was made, on its border.
     BorderStyle,
     /// Lays the picture on its sheet again, a little differently.
-    Place,
     Fold(u32),
     Ground(u32),
     Ratio(usize),

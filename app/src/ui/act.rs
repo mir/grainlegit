@@ -98,11 +98,6 @@ impl Ui {
                 edit.mounted.exposed ^= true;
                 state.commit(edit);
             }
-            Action::Place => {
-                let mut edit = state.edit.clone();
-                edit.mounted.placed += 1;
-                state.commit(edit);
-            }
             Action::Fold(folds) => {
                 state.fold(folds);
                 if folds > 0 {

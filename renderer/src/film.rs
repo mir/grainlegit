@@ -22,12 +22,27 @@ const DARK: u8 = 40;
 const CLOSE_UP_SEED: u64 = 457;
 const CLOSE_UP: [f64; 2] = [68.0, 121.0];
 
+/// The print whose lower right corner explains a border. It has a tear and a rubbed place there.
+pub(crate) const CORNER_SEED: u64 = 1410;
+/// Longest side of the prints that borders and folds are shown on, and what a pixel of them has, in
+/// millimetres. A corner fits the widest border, and a crease the thickest fold.
+pub(crate) const MOUNT_SIZE: f64 = 254.0;
+pub(crate) const CORNER_PITCH: f64 = 0.12;
+const CREASE_PITCH: f64 = 0.08;
+const TEAR_PITCH: f64 = 0.16;
+
 /// What a close-up shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Subject {
     /// A piece of the sheet with an even tone, or with a dark part that shows what happens to
     /// outlines. A pixel has `pitch` millimetres of the sheet.
     Sheet { pitch: f64, outline: bool },
+    /// A corner of the print, with its border and what it lies on.
+    Corner,
+    /// The side of the print where its first big tear is.
+    Tear,
+    /// The middle of the print, where it is folded.
+    Crease,
     /// The same piece of a picture on prints of any size.
     Print,
     /// Grey steps from black to white.
@@ -83,7 +98,7 @@ impl Subject {
                 let dark = outline && 3 * x + y < 2 * width;
                 [if dark { DARK } else { PALE }; 3]
             }
-            Self::Print => {
+            Self::Print | Self::Corner | Self::Tear | Self::Crease => {
                 [if 3 * x + 2 * y < 2 * width {
                     DARK
                 } else {
@@ -154,6 +169,26 @@ impl Subject {
         let quiet = film.grain.min(1e-4);
         match self {
             Self::Sheet { .. } => return edit.swatch(),
+            Self::Corner | Self::Tear | Self::Crease => {
+                own = edit.swatch();
+                own.film.paper_texture = edit.film.paper_texture;
+                own.film.paper_size = MOUNT_SIZE;
+                own.mount = edit.mount;
+                if self != Self::Crease {
+                    // Without a border, it still shows where the print would end.
+                    own.mount.border = own.mount.border.max(0.01);
+                    own.mount.folds = 0;
+                    if self == Self::Corner {
+                        own.mount.tears = 0;
+                    }
+                } else {
+                    own.mount.border = 0.0;
+                    own.mount.folded = 0;
+                    // A diagonal fold mostly misses the middle, and wears like any other.
+                    own.mount.folds = if edit.mount.folds == 2 { 2 } else { 1 };
+                }
+                return own;
+            }
             Self::Grain => own.adjust = Adjust::default(),
             Self::Print => film.grain = quiet,
             _ => {
@@ -473,8 +508,13 @@ impl Film {
         extent: [u32; 2],
     ) -> Result<(), String> {
         let subject = close_up.subject;
-        let edit = subject.edit(&close_up.edit).unmounted();
+        let mut edit = subject.edit(&close_up.edit);
+        if !matches!(subject, Subject::Corner | Subject::Tear | Subject::Crease) {
+            edit = edit.unmounted();
+        }
         let whole = subject.whole();
+        let mut extent = extent;
+        let mut seed = CLOSE_UP_SEED;
         let (frame, origin) = match subject {
             Subject::Sheet { pitch, .. } => {
                 let frame = (edit.film.paper_size / pitch).round() as u32;
@@ -485,6 +525,35 @@ impl Film {
                     first.min(frame - extent[axis])
                 };
                 ([frame; 2], [place(0), place(1)])
+            }
+            Subject::Corner => {
+                let frame = [(MOUNT_SIZE / CORNER_PITCH).round() as u32; 2];
+                // The picture gets what the widest border leaves, so it stays in its place.
+                let room = edit.room(frame);
+                extent = extent.map(|side| side.saturating_sub(room).max(1));
+                seed = CORNER_SEED;
+                (frame, [0, 1].map(|axis| frame[axis] - extent[axis]))
+            }
+            Subject::Tear => {
+                let frame = (MOUNT_SIZE / TEAR_PITCH).round() as u32;
+                let room = edit.room([frame; 2]);
+                // Without a tear, the middle of the right side.
+                let (side, along) = edit
+                    .first_tear(MOUNT_SIZE, seed)
+                    .unwrap_or((2, MOUNT_SIZE / 2.0));
+                let across = side % 2;
+                let along = (along / TEAR_PITCH) as u32;
+                let middle = along.saturating_sub(extent[1 - across] / 2);
+                extent[across] = extent[across].saturating_sub(room).max(1);
+                let mut origin = [0; 2];
+                // Only this side of the frame is in it.
+                origin[1 - across] = middle.clamp(1, frame - extent[1 - across] - 1);
+                origin[across] = if side < 2 { 0 } else { frame - extent[across] };
+                ([frame; 2], origin)
+            }
+            Subject::Crease => {
+                let frame = (MOUNT_SIZE / CREASE_PITCH).round() as u32;
+                ([frame; 2], extent.map(|side| (frame - side) / 2))
             }
             _ if whole => (extent, [0, 0]),
             _ => {
@@ -498,12 +567,14 @@ impl Film {
         };
         let mut charts = self.charts.borrow_mut();
         let image = charts.get_or_make((subject, extent, origin), || {
-            Ok::<_, String>(self.pipeline.image(self.picture(subject, extent)?, origin))
+            let mut image = self.pipeline.image(self.picture(subject, extent)?, origin);
+            image.roomy = matches!(subject, Subject::Corner | Subject::Tear);
+            Ok::<_, String>(image)
         })?;
         let light = whole.then(|| self.light(encoder, image, &edit)).flatten();
         let light = light.as_ref();
         self.pipeline
-            .render_to(encoder, target, image, &edit, frame, CLOSE_UP_SEED, light)
+            .render_to(encoder, target, image, &edit, frame, seed, light)
     }
 
     /// Draws what a close-up shows.
