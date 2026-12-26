@@ -15,28 +15,28 @@
 
 </div>
 
-![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Palladium have ragged edges and brushed borders, Faded is on wrinkled linen with a fringe, and Gritty is on cotton. All have small tears](docs/readme/six-prints.webp)
+![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Palladium have ragged edges and brushed borders, Faded is on wrinkled linen with a fringe, and Gritty is on cotton](docs/readme/one-photo.webp)
 
-<p align="center"><sub>One photo, six looks, each with a border.</sub></p>
+<p align="center"><sub>One photo and six looks, on a dark table.</sub></p>
 
 Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. **The grain isn't added to the picture. The picture is made of it.**
 
 It all runs on your phone, as fast as you move a slider. The app has no internet permission, no account and no ads.
 
 <p align="center">
-  <img src="docs/readme/app-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. A fold crosses a corner of the picture">
-  <img src="docs/readme/app-stocks.webp" width="24%" alt="The film stock picker with a large preview of Kodak Gold 200">
-  <img src="docs/readme/app-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
-  <img src="docs/readme/app-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
+  <img src="docs/readme/tab-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. A fold crosses a corner of the picture">
+  <img src="docs/readme/tab-film.webp" width="24%" alt="The film stock picker with a large preview of Kodak Gold 200">
+  <img src="docs/readme/tab-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
+  <img src="docs/readme/tab-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
   <br>
   <sub>Looks, film, lens and print.</sub>
 </p>
 
 ## Twenty looks
 
-![A sheet with the same picture in all twenty looks, from Clean and Natural to Palladium and Antique. Some have a fold, and some show linen, cotton or wool](docs/readme/all-looks.webp)
+![A sheet with the same picture in all twenty looks, from Clean and Natural to Palladium and Antique. All but Clean have a border. Some have a faint fold, and some show linen, cotton or wool](docs/readme/twenty-looks.webp)
 
-One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it. Some looks are folded, and no two photos get the same folds.
+One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it. Every look but **Clean** has a border, and some have a soft fold, never in the same way on two photos.
 
 ## The print
 
@@ -62,7 +62,7 @@ The app weaves the cloth thread by thread, a little differently for each photo, 
 
 ![Three corners, enlarged. Cotton and linen have a fringe of loose threads, and wool has a soft edge with a few long hairs](docs/readme/cloth-edges.webp)
 
-Add a **Border** to see the whole sheet on a table. Cotton and linen fray, wool has a soft edge, and rag paper is ragged. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
+The **Border** shows the whole sheet on a table. Make it wider or narrower, or turn it off. Cotton and linen fray, wool has a soft edge, and rag paper is ragged. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
 
 ### Folds and tears
 

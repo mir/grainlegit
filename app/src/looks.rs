@@ -98,7 +98,7 @@ pub static LOOKS: [Look; 20] = [
         "Golden",
         "gold-200",
         "cinema",
-        diagonal(0.42, 0.55),
+        diagonal(0.3, 0.22),
         &[
             (Tool::StockStrength, 1.2),
             (Tool::PaperContrast, -0.15),
@@ -142,7 +142,7 @@ pub static LOOKS: [Look; 20] = [
         "Airy",
         "portra-400",
         "linen",
-        half(0.42, 0.45),
+        half(0.3, 0.18),
         &[
             (Tool::StockStrength, 1.0),
             (Tool::CameraExposure, 0.4),
@@ -162,7 +162,7 @@ pub static LOOKS: [Look; 20] = [
         "Summer",
         "ultramax-400",
         "cotton",
-        diagonal(0.42, 0.5),
+        diagonal(0.3, 0.2),
         &[
             (Tool::StockStrength, 1.3),
             (Tool::PaperTone, 0.25),
@@ -174,15 +174,15 @@ pub static LOOKS: [Look; 20] = [
         "Faded",
         "superia-xtra-400",
         "linen",
-        quarter(0.42, 0.75),
+        quarter(0.3, 0.3),
         &[(Tool::PaperBlack, 0.3), (Tool::PaperTone, 0.15)],
     ),
-    look("Cinema", "vision3-500t", "cinema", flat(0.42, 0.4), &[]),
+    look("Cinema", "vision3-500t", "cinema", flat(0.42, 0.3), &[]),
     look(
         "Night",
         "vision3-500t",
         "cinema",
-        half(0.35, 0.5),
+        half(0.3, 0.2),
         &[
             (Tool::LensGlow, 0.45),
             (Tool::PaperTone, -0.3),
@@ -206,7 +206,7 @@ pub static LOOKS: [Look; 20] = [
         "Silver",
         "portra-800",
         "cinema",
-        diagonal(0.42, 0.65),
+        diagonal(0.3, 0.25),
         &[
             (Tool::PaperSilver, 1.0),
             (Tool::PaperContrast, -0.15),
@@ -215,14 +215,14 @@ pub static LOOKS: [Look; 20] = [
             (Tool::PaperTone, -0.45),
         ],
     ),
-    look("Classic", "tri-x-400", "fibre", half(0.42, 0.5), &[]),
+    look("Classic", "tri-x-400", "fibre", half(0.3, 0.2), &[]),
     filtered(
         "red",
         look(
             "Storm",
             "tri-x-400",
             "fibre",
-            quarter(0.42, 0.8),
+            quarter(0.3, 0.3),
             &[(Tool::PaperContrast, 0.45)],
         ),
     ),
@@ -230,7 +230,7 @@ pub static LOOKS: [Look; 20] = [
         "Gritty",
         "t-max-p3200",
         "cotton",
-        quarter(0.42, 0.85),
+        quarter(0.3, 0.3),
         &[
             (Tool::GrainSize, 1.58),
             (Tool::Development, 1.0),
@@ -242,7 +242,7 @@ pub static LOOKS: [Look; 20] = [
         "Palladium",
         "t-max-400",
         "platinum",
-        half(0.35, 0.45),
+        half(0.3, 0.18),
         &[(Tool::PaperPalladium, 1.0)],
     ),
     filtered(
@@ -251,7 +251,7 @@ pub static LOOKS: [Look; 20] = [
             "Antique",
             "tri-x-400",
             "platinum",
-            quarter(0.35, 0.8),
+            quarter(0.3, 0.32),
             &[
                 (Tool::LensAperture, 2.0),
                 (Tool::LensVignette, -1.5),
@@ -308,9 +308,20 @@ fn reroll(look: Option<usize>) -> u32 {
     (look.unwrap_or(CLEAN) as u32).wrapping_mul(0x9e37_79b9)
 }
 
+/// The border and the number of big tears that come with a look. The border is in the middle of its
+/// slider. Clean leaves the photo as it is, and a border that is added to it brings a tear.
+fn framing(look: Option<usize>) -> [(Tool, f32); 2] {
+    let (border, tears) = match look {
+        None | Some(CLEAN) => (0.0, Tool::Tears.spec().initial),
+        Some(_) => (Tool::Border.spec().max / 2.0, 0.0),
+    };
+    [(Tool::Border, border), (Tool::Tears, tears)]
+}
+
 impl Edit {
-    /// Takes the film, lens and print of a look. The adjustments, the crop, the border and
-    /// the number of tears stay. Each look has folds and tears of its own.
+    /// Takes the film, lens and print of a look. The adjustments and the crop stay, and so do a
+    /// border and a number of tears that were chosen by hand. Each look has folds and tears of its
+    /// own.
     pub fn with_look(&self, look: usize) -> Self {
         let Look {
             stock: film,
@@ -340,6 +351,16 @@ impl Edit {
             .filter(|tool| tool.adjusts() || tool.mounts())
         {
             edit.set(tool, self.get(tool));
+        }
+        // Looks had no border for a while, so an edit without one may only be older.
+        let bare = framing(None)
+            .iter()
+            .all(|&(tool, value)| self.get(tool) == value);
+        for ((tool, before), (_, after)) in framing(self.look).into_iter().zip(framing(Some(look)))
+        {
+            if bare || self.get(tool) == before {
+                edit.set(tool, after);
+            }
         }
         for &(tool, value) in *values {
             edit.set(tool, value);
@@ -461,6 +482,30 @@ mod tests {
         for edit in &all {
             assert!(edit.mounted.folds == 0 || edit.native().film.creases());
         }
+    }
+
+    #[test]
+    fn looks_bring_a_border_unless_one_was_chosen() {
+        let framed = |edit: &Edit| [edit.get(Tool::Border), edit.get(Tool::Tears)];
+        let clean = Edit::default();
+        assert_eq!(framed(&clean), [0.0, 1.0]);
+        for look in 1..LOOKS.len() {
+            let edit = clean.with_look(look);
+            assert_eq!(framed(&edit), [10.0, 0.0], "{}", LOOKS[look].name);
+            assert!(edit.get(Tool::FoldWear) <= 0.35, "{}", LOOKS[look].name);
+            assert_eq!(edit.with_look(CLEAN), clean);
+        }
+        let edit = clean.with_look(1);
+        let [none, wide] = [0.0, 15.0].map(|border| edit.clone().with(Tool::Border, border));
+        assert_eq!(framed(&none.with_look(2)), [0.0, 0.0]);
+        assert_eq!(framed(&wide.with_look(2)), [15.0, 0.0]);
+        let torn = edit.clone().with(Tool::Tears, 3.0);
+        assert_eq!(framed(&torn.with_look(2)), [10.0, 3.0]);
+        // From when looks had no border. It gets one with the next look, but not by itself.
+        let older = none.with(Tool::Tears, 1.0);
+        assert_eq!(framed(&Edit::restore(&older.save()).unwrap()), [0.0, 1.0]);
+        assert_eq!(framed(&older.with_look_strength(0.5)), [0.0, 1.0]);
+        assert_eq!(framed(&older.with_look(2)), [10.0, 0.0]);
     }
 
     #[test]

@@ -39,10 +39,14 @@ fn chart([width, height]: [u32; 2]) -> Memory {
     }
 }
 
-/// The edit of a photo with a film and a print, which new photos don't have.
-fn printed() -> Edit {
+fn natural() -> Edit {
     let natural = LOOKS.iter().position(|look| look.name == "Natural");
     Edit::plain().with_look(natural.unwrap())
+}
+
+/// The edit of a photo with a film and a print, which new photos don't have. It has no border.
+fn printed() -> Edit {
+    natural().with(Tool::Border, 0.0).with(Tool::Tears, 1.0)
 }
 
 /// GRAINLEGIT_PHOTO names a PPM file to use instead, for screenshots.
@@ -1647,14 +1651,16 @@ fn swipes_turn_to_the_photo_that_was_shown_beside() {
     // The next photo is wider, and edited.
     let next: Arc<dyn Source> = Arc::new(chart([3200, 2400]));
     let photo = Photo::load(next.clone(), 7).unwrap();
-    let edit = printed().with(Tool::Exposure, 0.5);
+    let edit = natural().with(Tool::Exposure, 0.5);
+    let frame = edit.framed(next.size());
+    assert_ne!(frame, next.size(), "a border");
     editor
         .engine
         .page(2, &photo, &edit.native(), &edit.geometry)
         .unwrap();
     editor.ui.beside[1] = Some(Page {
         layer: Some(2),
-        frame: next.size(),
+        frame,
     });
     editor.settle();
     let before = editor.screenshot("swipe-before.ppm");
