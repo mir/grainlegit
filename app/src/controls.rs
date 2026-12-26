@@ -33,12 +33,11 @@ const FILM: [Tool; 12] = [
     Tool::BlueCloudSize,
     Tool::Development,
 ];
-const PRINT: [Tool; 13] = [
+const PRINT: [Tool; 12] = [
     Tool::PaperPalladium,
     Tool::PaperHumidity,
     Tool::PaperPress,
     Tool::PaperCoating,
-    Tool::PaperSilver,
     Tool::PaperContrast,
     Tool::PaperBrightness,
     Tool::PaperBlack,
@@ -49,7 +48,7 @@ const PRINT: [Tool; 13] = [
     Tool::PaperSize,
 ];
 /// The controls of [PRINT] that need a paper.
-const SHEET: &[Tool] = PRINT.split_at(9).1;
+const SHEET: &[Tool] = PRINT.split_at(8).1;
 const LENS: [Tool; 8] = [
     Tool::LensAperture,
     Tool::LensVignette,
@@ -96,7 +95,6 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
         .filter(|tool| match tool {
             Tool::ClothWrinkles => film.wrinkles(),
             Tool::PaperPalladium | Tool::PaperHumidity => film.iron(),
-            Tool::PaperSilver => film.keeps_silver(),
             Tool::PaperPress | Tool::PaperCoating => film.on_rag(),
             Tool::PaperGrain => has(Tool::PaperGrain),
             Tool::PaperTexture => cloth || has(Tool::PaperTexture) || changed(Tool::PaperTexture),

@@ -4,7 +4,7 @@ use super::sheet::{LOOK_WIDTH, Pictures, SWATCH_RING};
 use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
 use crate::controls::{chip_title, controls};
-use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, stock_name};
+use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, sheet_title, stock_name};
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
 use crate::looks::LOOKS;
@@ -728,13 +728,17 @@ impl Ui {
         );
         if self.state.panel == Panel::Print && film.mounts() {
             let slider = |entry: Tool| {
+                let title = sheet_title(edit.paper, entry).unwrap_or_else(|| chip_title(entry));
                 Chip {
                     selected: entry == tool,
-                    ..Chip::new(chip_title(entry), Action::Tool(entry))
+                    ..Chip::new(title, Action::Tool(entry))
                 }
                 .value(&entry.display(edit.get(entry)))
             };
             let mounted = edit.mounted;
+            if !edit.has_older_light() {
+                chips.push(slider(Tool::Dust));
+            }
             chips.push(slider(Tool::Border));
             if edit.get(Tool::Border) > 0.0 {
                 if let Some(style) = film.border_style() {
@@ -1133,6 +1137,7 @@ fn chart(tool: Tool) -> Option<Subject> {
         Tears => Subject::Tear,
         FoldThickness | FoldWear => Subject::Crease,
         ClothWrinkles => Subject::Wrinkles,
+        Dust => Subject::Dust,
         Straighten | Horizontal | Vertical => return None,
         _ => Subject::Colours,
     })

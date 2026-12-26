@@ -130,6 +130,17 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
     Scenario {
+        name: "dust-slider",
+        live: true,
+        about: "a live frame on glossy paper while its dust grows",
+        step: |stage, step| {
+            mount(stage, "gloss", 0);
+            stage.scene.edit.mount.dust = 5.0 * spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
         name: "wrinkle-slider",
         live: true,
         about: "a live frame on linen while its wrinkles rise",

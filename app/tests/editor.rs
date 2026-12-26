@@ -720,7 +720,7 @@ fn each_material_has_its_own_controls() {
         ("linen", "Straw", "Neps"),
         ("wool", "Curl", "Thread size"),
         ("cinema", "Pattern size", "Ripples"),
-        ("gloss", "Dye grain", "Pattern size"),
+        ("gloss", "Surface", "Dye grain"),
         ("fibre", "Ripples", "Pattern size"),
         ("platinum", "Metal grain", "Ripples"),
     ] {
@@ -757,6 +757,8 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
         ("platinum", Tool::RagFibres, "Fibres"),
         ("platinum", Tool::PaperCoating, "Brushwork"),
         ("cinema", Tool::Border, "Border"),
+        ("gloss", Tool::Dust, "Dust & scratches"),
+        ("wool", Tool::Dust, "Dust"),
         ("platinum", Tool::Border, "Border"),
         ("linen", Tool::Border, "Border"),
         ("wool", Tool::Border, "Border"),
@@ -1000,7 +1002,6 @@ fn sliders_of_the_print_have_charts() {
         "cinema",
         &[
             PaperStrength,
-            PaperSilver,
             PaperContrast,
             PaperBrightness,
             PaperBlack,
@@ -1039,11 +1040,11 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     let mut editor = Editor::new(pictured());
     editor.press("Print");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
-    for (id, iron, colour) in [
-        ("cinema", false, true),
-        ("fibre", false, false),
-        ("cotton", false, false),
-        ("platinum", true, false),
+    for (id, iron) in [
+        ("cinema", false),
+        ("fibre", false),
+        ("cotton", false),
+        ("platinum", true),
     ] {
         editor.ui.state.select_paper(paper(id));
         editor.settle();
@@ -1051,7 +1052,8 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
         for (control, offered) in [
             ("Palladium", iron),
             ("Humidity", iron),
-            ("Bleach bypass", colour),
+            ("Dust & scratches", !iron && id != "cotton"),
+            ("Bleach bypass", false),
             ("Press", iron),
         ] {
             assert_eq!(editor.offers(control), offered, "{id} {control}");

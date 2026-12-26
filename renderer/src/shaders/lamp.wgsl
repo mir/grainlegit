@@ -139,40 +139,55 @@ fn thin(d: f32, half: f32) -> f32 {
     return clamp((half - d) / px + 0.5, 0.0, 1.0) * min(1.0, 2.0 * half / px);
 }
 
-// The cover of dust and lint, and how pale it is.
-fn fluff(p: vec2<f32>) -> vec2<f32> {
-    var found = vec2(0.0, 0.8);
-    for (var k = 0u; k < 2u; k++) {
-        let size = select(3.4, 9.0, k == 1u);
-        let c = cell(p, size, f32(k));
-        let salt = lamp.salt + 10u + 4u * k;
-        // It gathers in some places.
-        let often = lamp.dust * (0.55 + 0.5 * rough(vec2<f32>(c.id) * size / 45.0, salt));
-        if chance(c.id, salt + 1u) > often { continue; }
-        let own = vec2(chance(c.id, salt + 2u), chance(c.id, salt + 3u));
-        let radius = select(0.07, 0.17, k == 1u) * (0.5 + 1.4 * own.x * own.x);
-        var d = c.q - size * (0.12 + 0.76 * own);
-        if dot(d, d) > 1.0 { continue; }
-        // No speck is round.
-        let place = c.q / radius;
-        d += 0.45 * radius * vec2(rough(place, salt), rough(place, salt + 1u));
-        let cover = thin(length(d), radius);
-        if cover > found.x { found = vec2(cover, 0.55 + 0.45 * own.y); }
-    }
-    let c = cell(p, 34.0, 2.0);
-    let salt = lamp.salt + 20u;
-    if chance(c.id, salt) > lamp.lint { return found; }
+// What a slider adds is larger, or more of it would hardly show.
+fn coarser(more: u32) -> f32 { return 1.0 + 0.3 * f32(more); }
+
+// One speck of a grid of cells, if there is one here: its cover, and how pale it is.
+fn speck_at(p: vec2<f32>, k: u32, often: f32, more: u32) -> vec2<f32> {
+    let size = select(3.4, 9.0, k == 1u);
+    let c = cell(p, size, f32(k + 9u * more));
+    let salt = lamp.salt + 10u + 4u * k + 200u * more;
+    // It gathers in some places.
+    if chance(c.id, salt + 1u) > often * (0.55 + 0.5 * rough(vec2<f32>(c.id) * size / 45.0, salt)) { return vec2(0.0); }
+    let own = vec2(chance(c.id, salt + 2u), chance(c.id, salt + 3u));
+    let radius = select(0.07, 0.17, k == 1u) * (0.5 + 1.4 * own.x * own.x) * coarser(more);
+    var d = c.q - size * (0.12 + 0.76 * own);
+    if dot(d, d) > 1.0 { return vec2(0.0); }
+    // No speck is round.
+    let place = c.q / radius;
+    d += 0.45 * radius * vec2(rough(place, salt), rough(place, salt + 1u));
+    return vec2(thin(length(d), radius), 0.55 + 0.45 * own.y);
+}
+
+// The same for a hair, which is an arc that wavers.
+fn hair_at(p: vec2<f32>, often: f32, more: u32) -> vec2<f32> {
+    let c = cell(p, 34.0, f32(2u + 9u * more));
+    let salt = lamp.salt + 20u + 200u * more;
+    if chance(c.id, salt) > often { return vec2(0.0); }
     let own = vec3(chance(c.id, salt + 1u), chance(c.id, salt + 2u), chance(c.id, salt + 3u));
-    // An arc that wavers.
     var q = transpose(turned(TAU * own.x)) * (c.q - 34.0 * (0.18 + 0.64 * own.zy));
-    if dot(q, q) > 36.0 { return found; }
+    if dot(q, q) > 36.0 { return vec2(0.0); }
     let radius = 2.2 + 7.0 * own.y;
     let reach = min(1.3, (1.5 + 3.0 * own.z) / radius);
     q += 0.22 * vec2(rough(q / 1.3, salt + 4u + u32(64.0 * own.x)), rough(q / 1.3, salt + 99u + u32(64.0 * own.y)));
     q.y += radius;
-    let half = 0.03 + 0.025 * own.x;
+    let half = (0.03 + 0.025 * own.x) * coarser(more);
     let cover = thin(abs(length(q) - radius), half) * smoothstep(reach, reach - 0.06, abs(atan2(q.x, q.y)));
-    if cover > found.x { found = vec2(cover, select(0.05, 0.95, chance(c.id, salt + 5u) > 0.45)); }
+    return vec2(cover, select(0.05, 0.95, chance(c.id, salt + 5u) > 0.45));
+}
+
+// The cover of dust and lint, and how pale it is. A slider for more of it adds grids, so what was
+// there stays in its place.
+fn fluff(p: vec2<f32>) -> vec2<f32> {
+    var found = vec2(0.0, 0.8);
+    for (var more = 0u; f32(more) < max(lamp.dust, lamp.lint); more++) {
+        for (var k = 0u; k < 2u; k++) {
+            let speck = speck_at(p, k, min(lamp.dust - f32(more), 1.0), more);
+            if speck.x > found.x { found = speck; }
+        }
+        let hair = hair_at(p, lamp.lint - f32(more), more);
+        if hair.x > found.x { found = hair; }
+    }
     return found;
 }
 
@@ -180,11 +195,13 @@ fn fluff(p: vec2<f32>) -> vec2<f32> {
 // they catch. Those that lie across its light catch most.
 fn hairlines(p: vec2<f32>) -> vec2<f32> {
     var sum = vec2(0.0);
-    for (var k = 0u; k < 4u; k++) {
+    for (var i = 0u; f32(i / 4u) < lamp.hairlines; i++) {
+        let more = i / 4u;
+        let k = i % 4u;
         let size = array(64.0, 40.0, 40.0, 25.0)[k];
-        let c = cell(p, size, 3.0 + f32(k));
-        let salt = lamp.salt + 40u + 5u * k;
-        if chance(c.id, salt) > lamp.hairlines { continue; }
+        let c = cell(p, size, f32(3u + k + 9u * more));
+        let salt = lamp.salt + 40u + 5u * k + 200u * more;
+        if chance(c.id, salt) > lamp.hairlines - f32(more) { continue; }
         let own = vec3(chance(c.id, salt + 1u), chance(c.id, salt + 2u), chance(c.id, salt + 3u));
         let reach = size * (0.16 + 0.2 * own.x);
         // Mostly along the sheet, as it slides in and out of a pile.
@@ -193,7 +210,7 @@ fn hairlines(p: vec2<f32>) -> vec2<f32> {
         let along = dot(from_it, axis);
         if abs(along) > reach { continue; }
         let across = dot(from_it, vec2(-axis.y, axis.x)) + 0.004 * (own.z - 0.5) * along * along;
-        let cover = thin(abs(across), 0.022 + 0.03 * own.z) * smoothstep(reach, 0.55 * reach, abs(along))
+        let cover = thin(abs(across), (0.022 + 0.03 * own.z) * coarser(more)) * smoothstep(reach, 0.55 * reach, abs(along))
             * (0.55 + 0.45 * rough(vec2(along / 2.0, 90.0 * own.x), salt + 4u));
         let on_sheet = c.axes * vec2(-axis.y, axis.x);
         let facing = dot(on_sheet, lamp.to_lamp);

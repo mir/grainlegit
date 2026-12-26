@@ -177,15 +177,19 @@ pub struct Params {
 }
 
 impl Params {
-    /// `size` is that of the picture, and `wide` its border.
+    /// `size` is that of the picture, and `wide` its border. `amount` is that of dust, hairs and
+    /// hairlines, 1 for the usual.
     pub fn new(
         dice: &mut Dice,
         size: [f64; 2],
         wide: f64,
         material: &Material,
+        amount: f64,
         ground: [f32; 4],
         core: [f32; 4],
     ) -> Self {
+        // More than 1 fills the places of a grid more than once.
+        let often = |usual: f64| (usual.min(1.0) * amount) as f32;
         let scale = size[0].max(size[1]) / USUAL_SIZE;
         // Beside the print on the left, a little above its middle.
         let (sin, cos) = (212.0 + dice.between(-9.0, 9.0)).to_radians().sin_cos();
@@ -235,9 +239,9 @@ impl Params {
             high: high as f32,
             closest: ((85.0 * scale).powi(2) + high * high) as f32,
             lift: (material.lift * dice.between(0.8, 1.2)) as f32,
-            dust: (material.dust * dice.between(0.7, 1.3)) as f32,
-            lint: (material.lint * dice.between(0.7, 1.2)) as f32,
-            hairlines: (material.hairlines * dice.between(0.7, 1.3)) as f32,
+            dust: often(material.dust * dice.between(0.7, 1.3)),
+            lint: often(material.lint * dice.between(0.7, 1.2)),
+            hairlines: often(material.hairlines * dice.between(0.7, 1.3)),
             scale: scale as f32,
             turn: dice.between(0.0, std::f64::consts::TAU) as f32,
             salt: dice.bits() as u32,
@@ -257,12 +261,17 @@ mod tests {
     use super::*;
 
     fn rolled(seed: u64, wide: f64, material: &Material) -> Params {
+        dusted(seed, wide, material, 1.0)
+    }
+
+    fn dusted(seed: u64, wide: f64, material: &Material, amount: f64) -> Params {
         let mut dice = Dice::new(seed, 0, 20);
         Params::new(
             &mut dice,
             [250.0, 167.0],
             wide,
             material,
+            amount,
             [0.0; 4],
             [0.0; 4],
         )
@@ -304,6 +313,23 @@ mod tests {
                 assert!(cloth.dust > 0.0 && cloth.lint > 0.0);
             }
             assert_eq!(bent(&rolled(seed, 0.0, &GLOSS)), 0, "no corner is seen");
+        }
+    }
+    #[test]
+    fn the_amount_of_dust_changes_nothing_else() {
+        let usual = rolled(3, 10.0, &GLOSS);
+        let none = dusted(3, 10.0, &GLOSS, 0.0);
+        let more = dusted(3, 10.0, &GLOSS, 3.0);
+        assert_eq!([none.dust, none.lint, none.hairlines], [0.0; 3]);
+        assert!(more.dust > 2.9 * usual.dust && more.hairlines > 2.9 * usual.hairlines);
+        for other in [none, more] {
+            let same = Params {
+                dust: usual.dust,
+                lint: usual.lint,
+                hairlines: usual.hairlines,
+                ..other
+            };
+            assert_eq!(same, usual);
         }
     }
 }
