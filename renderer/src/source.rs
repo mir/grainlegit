@@ -17,7 +17,7 @@ pub struct SourcePipeline {
 impl SourcePipeline {
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(wgpu::include_wgsl!("shaders/source.wgsl"));
+        let module = device.create_shader_module(crate::tune::shader!("source.wgsl"));
         let filtered = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let warp = Kernel::new(
             gpu,

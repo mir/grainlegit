@@ -1208,6 +1208,94 @@ fn an_export_matches_the_full_size_view() {
 }
 
 #[test]
+fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
+    let mut editor = Editor::new(chart([2400, 3200]));
+    let mut edit = printed();
+    edit.geometry.turns = 1;
+    edit.paper = PAPERS.iter().position(|paper| paper.id == "linen").unwrap() + 1;
+    editor.ui.state.commit(edit);
+    editor.press("Print");
+    editor.settle();
+    let plain = editor.screenshot("mount-none.ppm");
+    editor.press("Border");
+    let [from, to] = [0.05, 0.6].map(|share| editor.slider(share));
+    editor.drag(from, to);
+    editor.settle();
+    assert!(editor.ui.state.edit.get(Tool::Border) > 5.0);
+    assert!(editor.screenshot("mount-border.ppm") != plain);
+    editor.press("Folds");
+    editor.settle();
+    assert_eq!(editor.ui.state.sheet, Some(Sheet::Folds));
+    editor.screenshot("mount-folds.ppm");
+    editor.press("Quarter");
+    editor.settle();
+    assert_eq!(editor.ui.state.tool, Tool::FoldWear);
+    let folded = editor.screenshot("mount-quarter.ppm");
+    // The same fold again is another one.
+    editor.ui.state.fold(2);
+    editor.settle();
+    assert!(editor.screenshot("mount-again.ppm") != folded);
+    editor.press("Behind");
+    editor.settle();
+    editor.press("Dark");
+
+    // The left end of the sheet in full size.
+    editor.touch(Touch::Down, 1, [10.0, 800.0]);
+    editor.touch(Touch::Down, 2, [30.0, 800.0]);
+    editor.touch(Touch::Move, 1, [0.0, 800.0]);
+    editor.touch(Touch::Move, 2, [1079.0, 800.0]);
+    editor.touch(Touch::Up, 1, [0.0, 800.0]);
+    editor.touch(Touch::Up, 2, [1079.0, 800.0]);
+    let view = editor.settle().view;
+    assert_eq!(view.scale, 1.0);
+    let screen = editor.screenshot("mount-close.ppm");
+    let edit = editor.ui.state.edit.clone();
+    let (rgb, _) = export(&mut editor, &edit, "mount");
+    let [width, height] = edit.framed([3200, 2400]);
+    assert_eq!(rgb.len(), width as usize * height as usize * 3);
+    let [left, top] = [0, 1].map(|i| (view.center[i] - SIZE[i] as f32 / 2.0).round() as i32);
+    assert!(left < 100, "the border is not in view: {left}");
+    let mut worst = 0;
+    for y in 500..1300 {
+        for x in 0.max(-left)..SIZE[0] as i32 {
+            for channel in 0..3 {
+                let shown = screen[((y * SIZE[0] as i32 + x) * 4 + channel) as usize];
+                let at = ((top + y) * width as i32 + left + x) * 3 + channel;
+                worst = worst.max(shown.abs_diff(rgb[at as usize]));
+            }
+        }
+    }
+    assert!(worst <= 2, "{worst}");
+}
+
+#[test]
+fn a_border_of_zero_turns_its_simulation_off() {
+    let mut editor = Editor::new(chart([1500, 2000]));
+    let frame = [1500, 2000];
+    let mut edit = printed();
+    edit.paper = PAPERS.iter().position(|paper| paper.id == "linen").unwrap() + 1;
+    let (plain, _) = export(&mut editor, &edit, "off-plain");
+    // What belongs to the border changes nothing without one.
+    edit.mounted.exposed = true;
+    edit.mounted.placed = 5;
+    edit.mounted.ground = 2;
+    assert!(export(&mut editor, &edit, "off").0 == plain);
+    // A fold still shows, in a picture of the same size.
+    edit.mounted.folds = 1;
+    assert_eq!(edit.framed(frame), frame);
+    let (folded, _) = export(&mut editor, &edit, "off-folded");
+    assert_eq!(folded.len(), plain.len());
+    assert!(folded != plain);
+    let corner = |rgb: &[u8]| rgb[..30].to_vec();
+    let apart = corner(&folded).into_iter().zip(corner(&plain));
+    assert!(
+        apart.map(|(a, b)| a.abs_diff(b)).max() < Some(24),
+        "no edge"
+    );
+    assert_eq!(Tool::Border.display(0.0), "Off");
+}
+
+#[test]
 fn crops_may_reach_past_the_photo() {
     let mut editor = Editor::new(chart([1500, 2000]));
     let mut edit = printed();

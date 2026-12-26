@@ -226,7 +226,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 6;
+pub const FILM_MODEL: u32 = 7;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -341,6 +341,11 @@ impl Settings {
     /// Whether sheets are made as a paper mill does, and the enlarger has the spectra of real dyes.
     pub fn milled(&self) -> bool {
         self.film_model >= 6
+    }
+
+    /// Whether the faults of the lens are strong enough to see at a glance.
+    pub fn strong_lens(&self) -> bool {
+        self.film_model >= 7
     }
 
     /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.

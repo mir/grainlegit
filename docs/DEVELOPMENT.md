@@ -58,7 +58,56 @@ The app saves recent edits and their seeds locally and leaves the original intac
 
 `scripts/android release` signs with `release.p12` and `release.pass` from `${XDG_CONFIG_HOME:-$HOME/.config}/grainlegit`. Override the paths with `GRAINLEGIT_RELEASE_KEYSTORE` and `GRAINLEGIT_RELEASE_PASSWORD_FILE`. Raise `versionCode` and `versionName` in `app/AndroidManifest.xml` first.
 
-Use `scripts/android logs` for the adapter and frame intervals. The film times end at GPU completion. For the GPU time of each stage, run `adb shell setprop debug.grainlegit.stages 1` and start the app again. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `cargo test --locked --package grainlegit-renderer`.
+Use `scripts/android logs` for the adapter and frame intervals. The film times of moving frames are those of the CPU, which works a frame ahead of the GPU, unless the stages are measured too. For the GPU time of each stage, run `adb shell setprop debug.grainlegit.stages 1` and start the app again. Collect an Android FrameTimeline/Perfetto trace for input-to-display measurements. Run the WGSL direct-scan, optical-print, and tile parity checks on macOS with `cargo test --locked --package grainlegit-renderer`.
+
+### Where the time goes
+
+`scripts/perf` measures parts of the app, on the Mac and on the phone at once:
+
+```sh
+scripts/perf check                              # did anything get slower, or look different?
+scripts/perf check slider tile --on phone       # only these, only there
+scripts/perf where slider-chart                 # which part takes the time, and who waits for whom?
+scripts/perf where slider-chart --step          # the same, and one frame from start to end
+scripts/perf pass redevelop_negative            # why is this GPU pass slow? runs it alone
+scripts/perf overview                           # is the GPU the bottleneck, and what frame rate does it fit?
+scripts/perf snapshot before                    # keep the present code, also uncommitted...
+scripts/perf compare --since before --in slider # ...and later see how much faster the code became
+scripts/perf compare LANES=64,128 --in exact    # is a setting faster? add --passes to see where
+scripts/perf compare shaders=HEAD --in slider   # my shaders against those of a commit
+scripts/perf compare HEAD~1 --in tile           # my code against that of a commit, which needs a build
+scripts/perf app                                # record the test build on the phone while you use it
+scripts/perf history slider                     # earlier results
+scripts/perf list                               # scenarios and settings
+scripts/perf test                               # does the tool itself report what breaks?
+```
+
+The first `check` saves its times and pictures as the reference in `local/perf/`. Accept intended changes with `--accept`. A check fails if the middle step is over 5% slower (`--allow`), or on the phone if p90 is over twice that, in two processes. On the Mac the desktop draws with the same GPU, so its slow steps show but do not count.
+
+Results are distributions: every step if there are up to 6, quantiles and a small histogram from 20. `--show each`, `quantiles`, `histogram` or `5,50,95` changes that. Bursts repeat until the middle is known to `--error` percent (2), or for about `--seconds`. A burst does not count if a fixed job on the GPU ran slower after it, because then the device was busy or hot. `compare` runs all variants in turns. Two copies of the same app still differ by up to 3% on the phone and 1.5% on the Mac, which its errors include, so use `perf pass` for smaller gains of one pass.
+
+**To optimise something**, start with `overview`, take a `snapshot`, change one thing, and compare `--since` it. A snapshot is a commit without a branch, so nothing else in the repository changes. `snapshot NAME --of FOLDER` takes one of an experiment in another copy of the code. Git drops these commits after about two weeks.
+
+**Live frames overlap:** the CPU prepares one while the GPU draws the one before. So the time of a step is the pace of frames, not how late they are. `overview` and `where` have that as the delay from the start of a step to its picture. Scenarios with live frames need `live: true`, and the bench refuses steps that leave work on the GPU without it.
+
+Commits share a target folder. Cargo goes by the dates of files, so the script renews them before it builds a commit. If two commits still give the same program, `compare` says so.
+
+**A new scenario** is an entry in `ALL` in `app/examples/perf/scenarios.rs`: how to prepare, and one step to repeat. The same step has to do the same work each time.
+
+**A setting** is a `const` with a number in a shader, a `tune::number` in Rust, or an image format, such as `RGBA32FLOAT=rgba16float`. Changes of shaders and settings need no build. Only the Cargo feature `tune` has any of this, so the app itself is as compiled.
+
+**A failure** says what broke, why, in which file and line, during which step, and where to look: in the app, a setting, the device or the tool. Its exit code is 1 if something is slower or different, and 2 if it could not measure.
+
+`renderer/src/trace.rs` does the recording for `where`, `pass` and `app`. [Perfetto](https://ui.perfetto.dev) opens the `.json` beside a recording as a timeline. Wrap CPU work in `trace::span`, or `trace::span_of` if it moves bytes, and submit through `Gpu::submit`. A `Kernel` times its own passes. A span that only waits also belongs in `WAITS` in `scripts/recording.py`. `wgpu` cannot relate the clocks of the GPU and the CPU, so the script works out their offset: a pass starts after its submission and ends before a wait for it returns.
+
+How to read a report:
+
+- **While the GPU is idle** lists what each thread did meanwhile. Work there is worth doing earlier or on another thread.
+- **Work without a span** is time that the recording can't explain. If there is much of it, wrap the suspects in `trace::span`.
+- **`--step`** lists the parts of the step of middle length in order, and how much of each the GPU worked. A wait early in a step, followed by more work, means that the CPU and the GPU take turns.
+- **With perfect overlap** is how long the busier side takes alone. It is a limit, not a forecast.
+- **GB/s** of a pass counts every texture bound to it once. Near the bandwidth of the memory, smaller formats or fewer passes may help more than less arithmetic. It is a hint, as caches and compression are not in it.
+- Passes can overlap on the GPU, above all on a Mac, so their shares may add up to more than 100%.
 
 To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts/measure-renderer.py`. It renders a control chart through the same WGSL pipeline and saves the source chart, response diagrams, and CSV under `local/android-testing/`.
 
@@ -102,8 +151,17 @@ Cloth and leather have shaders of their own with the same output: `cloth.rs` wit
 - **Leather.** The number and size of the pores are those of calf in [JALCA 111](https://distantreader.org/stacks/journals-ojs/jalca/jalca-3700.pdf). Creases are the borders of random cells, rounded where they meet. The grain is tight in some parts and loose in others. Their sizes, and all the rest, were chosen by eye.
 - **Making.** `Making` in `settings.rs` has the controls of the sheets, each relative to an ordinary one. `Cloth::made`, `Hide::made` and, for paper, `mill::sheet` turn them into a recipe. `making` in the app's `edit.rs` lists which sheet offers which, and `sheet_title` what the shared ones are called there. A control has to change its close-up clearly. Cloudiness, uneven rollers and the width of the brush did not, and are not offered.
 - **No patterns that cloth does not have.** Check each material at pitches from 0.0175 to 0.235 mm, at both ends of its sliders. These gave false ones: a twill with as much weft as warp on top, whose steps look like zigzags; threads that all change at the same places, which makes square patches (each now starts elsewhere); shade around every thread that dives, which draws a maze (holes are now only where four threads meet); fibres with one length and one crimp; and random fields along the axes.
-- **Close-ups.** In the list of papers, each preview has a square with its sheet from close by. `Film::close_up` prints an even tone at 0.0175 mm to a pixel, with the settings of the sheet but not those of the photo, and with twice the relief, which would hardly show at that size. The squares share layers of the thumbnails that the papers leave free, since a larger texture slows the first render down. While a finger moves a slider that changes the sheet, a larger close-up shows above it and is printed again for every frame. `close_up_pitch` in `app/src/ui/layout.rs` says how large a piece of the sheet each slider needs, and Ink bleed and Surface also get a dark part. All of them show the same place of the same sheet, chosen because slubs, pills and scars are near it. Sliders that do not change the sheet have a chart instead: `Subject` in `film.rs` draws grey steps, colours, enlarged grain, lines, a wall, lamps or a window, and `chart` in `layout.rs` picks one for each slider. The upper half has the slider at its usual value, and the lower half as it is now. Both go through the real film and print, but without the other tone settings (`Edit::alone`), which could wash the chart out. A fault of the lens that is gone at the present aperture is shown at f/1.4. The tests called `sliders_of_the_…_have_charts` expect every slider to change its chart.
+- **Close-ups.** In the list of papers, each preview has a square with its sheet from close by. `Film::close_up` prints an even tone at 0.0175 mm to a pixel, with the settings of the sheet but not those of the photo, and with twice the relief, which would hardly show at that size. The squares share layers of the thumbnails that the papers leave free, since a larger texture slows the first render down. While a finger moves a slider that changes the sheet, a larger close-up shows above it and is printed again for every frame. `close_up_pitch` in `app/src/ui/layout.rs` says how large a piece of the sheet each slider needs, and Ink bleed and Surface also get a dark part. All of them show the same place of the same sheet, chosen because slubs, pills and scars are near it. Sliders that do not change the sheet have a chart instead: `Subject` in `film.rs` draws grey steps, colours, enlarged grain, lines, a wall, a mosaic, lamps or a window, and `chart` in `layout.rs` picks one for each slider. The upper half has the slider at its usual value, and the lower half as it is now. Both go through the real film and print, but without the other tone settings (`Edit::alone`), which could wash the chart out. A fault of the lens is always shown at f/1.4 and without the others, so its chart is clearer than the photo. The tests called `sliders_of_the_…_have_charts` expect every slider to change its chart.
 - **Sheen.** `Paper::combed` stretches the sheen of silk across its warp, and `Paper::shine` dims that of loose fibres.
+
+`mount.rs` has the border and the folds. A print with one of them takes another way:
+
+- **The film does not change.** It has the size of the picture, and the picture stays on its pixels, so its grain is never resampled. The sheet around it is what lies askew. `Edit::framed` is the size with the border, and `Edit::inset` the width of the border in pixels. `View`, tiles of an export and the UI count pixels with the border, and `DetailKey` counts them without it.
+- **The sheet is made for the whole region**, which `Edit::region` finds for each image. Its places can be negative, which is why the shaders of the sheets read `origin` as signed.
+- **`wear.wgsl` changes the sheet** before the picture is printed on it. It bends the slope, takes off the coating, and cuts threads, which it knows from `lay`. So the lamp, the sheen and the ink need nothing new. It also writes how much of the sheet is there, for the table and the shadow.
+- **`mounted.wgsl` replaces `flat.wgsl`** in `print.wgsl`. It exposes what is around the picture and adds the table. Prints without a mount never compile or run any of this.
+
+A new kind of wear belongs in `wear.wgsl` if it is about the sheet, and in `held` of `mounted.wgsl` if it is about the light.
 
 `print.wgsl` is compiled with `sheet.wgsl`, or with `early-sheet.wgsl` for film models 3 to 5.
 
@@ -117,7 +175,7 @@ For a photo whose pixels already contain an edit, use `Edit::plain()` with **Gra
 
 ### Film model versions
 
-`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 6. Versions 2 to 6 read `profiles/emulsions.json` and have the same film and lens, except that versions 5 and 6 have measured push development. Version 2 (up to 0.25) has papers that are only tone curves, and version 3 (0.26) prints platinum and cyanotype along the curve of a colour paper, and version 4 (0.27) has first guesses of their reversal and browns. Version 5 also has grades of silver paper and bleach bypass. `Settings::measured` is true from there on. Version 6 makes sheets as a paper mill does, and prints through the spectra of the film (`Settings::milled`). Versions 1 to 5 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 6 after a release needs a new version.
+`film_model` in an edit names the film and lens model it was made with. Version 1 is the model of 0.19 and earlier, which reads `profiles/negatives-0.19.json`. Edits and exports without the field are version 1. New edits use `FILM_MODEL` from `renderer/src/settings.rs`, which is version 7. Versions 2 to 7 read `profiles/emulsions.json` and have the same film, except that versions 5 to 7 have measured push development. Version 2 (up to 0.25) has papers that are only tone curves, and version 3 (0.26) prints platinum and cyanotype along the curve of a colour paper, and version 4 (0.27) has first guesses of their reversal and browns. Version 5 also has grades of silver paper and bleach bypass. `Settings::measured` is true from there on. Version 6 makes sheets as a paper mill does, and prints through the spectra of the film (`Settings::milled`). Version 7 has much stronger haze, softness, edge saturation and ghosts (`Settings::strong_lens`), and ghosts last until f/5.6 instead of f/2.8. A saved edit of version 6 with a closed lens looks the same in version 7, so it opens as that. Versions 1 to 6 must keep rendering the same bytes, so saved edits don't change. A change that alters the look of version 7 after a release needs a new version.
 
 `scripts/fit-film-model.py` writes the negatives of version 2 from the datasheets. See the [calibration notes](../profiles/grain-calibration.md).
 

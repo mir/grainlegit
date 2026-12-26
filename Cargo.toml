@@ -18,3 +18,9 @@ wgpu = { version = "31.0.1", default-features = false }
 [profile.release]
 lto = "thin"
 strip = true
+
+# For scripts/perf: as fast as a release, but errors can name lines.
+[profile.perf]
+inherits = "release"
+strip = false
+debug = "line-tables-only"

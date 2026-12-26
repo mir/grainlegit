@@ -9,6 +9,7 @@ struct Lens {
     saturation: f32,
     ghosts: f32,
     centre_softness: f32,
+    ghost_growth: f32,
     softness_radius: f32,
 }
 
@@ -169,10 +170,12 @@ fn frame_hash(p: vec2<u32>) -> f32 {
 // export tiles match the full frame exactly.
 fn softened(texel: vec2<i32>, frame_pixel: vec2<u32>, size: vec2<i32>, radius: f32, colour: vec3<f32>, is_linear: bool) -> vec3<f32> {
     let turn = 6.28318531 * frame_hash(frame_pixel);
+    // A wider disc needs more taps, or its noise shows.
+    let taps = u32(f32(SOFTNESS_TAPS) * clamp(lens.softness, 1.0, 2.5));
     var sum = colour;
     var weight = 1.0;
-    for (var i = 0u; i < SOFTNESS_TAPS; i++) {
-        let t = (f32(i) + 0.5) / f32(SOFTNESS_TAPS);
+    for (var i = 0u; i < taps; i++) {
+        let t = (f32(i) + 0.5) / f32(taps);
         let angle = turn + f32(i) * GOLDEN_ANGLE;
         let offset = vec2<i32>(round(radius * sqrt(t) * vec2(cos(angle), sin(angle))));
         let at = clamp(texel + offset, vec2(0), size - 1);
@@ -219,7 +222,7 @@ fn trace_lens(at: vec2<u32>, is_linear: bool) -> Traced {
     let warmth = lens.warmth * mix(1.0, -0.55, smoothstep(0.12, 1.0, radius));
     colour *= exp2(vec3(warmth, 0.0, -warmth));
     let grey = vec3(dot(colour, LUMA));
-    colour = mix(grey, colour, 1.0 + lens.saturation * smoothstep(0.40, 1.0, radius));
+    colour = mix(grey, colour, max(1.0 + lens.saturation * smoothstep(0.40, 1.0, radius), 0.0));
 
     // cos^4 falloff expressed in stops, normalized to one at the farthest corner.
     let falloff = 1.1 * clamp((radius - 0.40) / 0.60, 0.0, 1.0);
@@ -232,8 +235,8 @@ fn trace_lens(at: vec2<u32>, is_linear: bool) -> Traced {
     }
     if lens.ghosts > 0.0 {
         let source = (highlight.xy - 0.5) * aspect;
-        let near = ghost_disc(position, -0.42 * source, 0.024);
-        let far = ghost_disc(position, -0.84 * source, 0.045);
+        let near = ghost_disc(position, -0.42 * source, 0.024 * (1.0 + lens.ghost_growth));
+        let far = ghost_disc(position, -0.84 * source, 0.045 * (1.0 + lens.ghost_growth));
         colour += lens.ghosts * highlight.z *
             (near * vec3(0.07, 0.12, 0.08) + far * vec3(0.10, 0.065, 0.045));
     }

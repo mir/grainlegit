@@ -14,7 +14,8 @@ use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Explained, Item, Paint, Rect, Scene, Thumbnails};
 use crate::state::{Mode, Panel, Sheet};
 use grainlegit_renderer::{
-    CloseUp, FILM_MODEL, FILTERS, PAPERS, Process, Subject, negative_stocks,
+    BorderStyle, CloseUp, FILM_MODEL, FILTERS, FOLDS, GROUNDS, PAPERS, Process, Subject,
+    negative_stocks,
 };
 
 const ADJUST: [Tool; 14] = [
@@ -146,7 +147,11 @@ impl Ui {
         let thumbnails = self.thumbnails(&preview);
         self.targets = canvas.targets;
         Scene {
-            edit: preview.native(),
+            edit: if cropping {
+                preview.native().unmounted()
+            } else {
+                preview.native()
+            },
             geometry: if cropping {
                 Geometry::default()
             } else {
@@ -189,10 +194,16 @@ impl Ui {
         let mut before = None;
         if pitch.is_none() {
             edit = edit.alone(tool);
-            // A lens has most of its faults only while it is open.
-            let open = shows_until(tool).is_some_and(|stop| edit.get(Tool::LensAperture) >= stop);
-            if open {
-                edit.set(Tool::LensAperture, Tool::LensAperture.spec().min);
+            // A fault of the lens is clearest wide open, and without the others.
+            let widest = Tool::LensAperture.spec().min;
+            let open = FAULTS.contains(&tool) && edit.get(Tool::LensAperture) > widest;
+            if FAULTS.contains(&tool) {
+                edit.set(Tool::LensAperture, widest);
+                for other in FAULTS.into_iter().chain([Tool::LensGlow]) {
+                    if other != tool {
+                        edit.set(other, 0.0);
+                    }
+                }
             }
             let usual = match tool {
                 Tool::LookStrength => edit.with_look_strength(edit.initial(tool)),
@@ -240,7 +251,7 @@ impl Ui {
             let places = (0..count).map(|step| (first + step) % count);
             Thumbnails {
                 edits: places
-                    .map(|place| (place as u32, edit(place).native()))
+                    .map(|place| (place as u32, edit(place).native().unmounted()))
                     .collect(),
                 swatches: false,
             }
@@ -723,11 +734,13 @@ impl Ui {
 
         let mut chips = Vec::new();
         // Model 2 has the current film and lens, except for its development, but its papers were
-        // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets.
+        // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets. Up to
+        // model 6, the faults of the lens are weaker.
         let made = match (edit.film_model, self.state.panel) {
             (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
-            (2..FILM_MODEL, Panel::Print) if edit.paper > 0 => Some("Older paper"),
+            (2..6, Panel::Print) if edit.paper > 0 => Some("Older paper"),
             (2..5, Panel::Film) if edit.get(Tool::Development) != 0.0 => Some("Older development"),
+            (2..FILM_MODEL, Panel::Lens) => Some("Older lens"),
             _ => None,
         };
         if let Some(made) = made {
@@ -753,7 +766,7 @@ impl Ui {
             Panel::Film => {
                 chips.push(Chip {
                     icon: Some(Icon::Auto),
-                    selected: edit.auto_grain(self.frame()) == edit,
+                    selected: edit.auto_grain(self.picture()) == edit,
                     ..Chip::new("", Action::AutoGrain)
                 });
                 let strength = Tool::StockStrength;
@@ -831,6 +844,45 @@ impl Ui {
                 _ => chip.value(&entry.display(edit.get(entry))),
             }
         }));
+        if self.state.panel == Panel::Print && film.mounts() {
+            let slider = |entry: Tool| {
+                Chip {
+                    selected: entry == tool,
+                    ..Chip::new(chip_title(entry), Action::Tool(entry))
+                }
+                .value(&entry.display(edit.get(entry)))
+            };
+            let mounted = edit.mounted;
+            chips.push(slider(Tool::Border));
+            if edit.get(Tool::Border) > 0.0 {
+                if let Some(style) = film.border_style() {
+                    let shown = match (mounted.exposed, style) {
+                        (false, _) => "Plain",
+                        (true, BorderStyle::Carrier) => "Black",
+                        (true, BorderStyle::Brushed) => "Brushed",
+                    };
+                    chips.push(Chip::new("Border style", Action::BorderStyle).value(shown));
+                }
+                chips.push(Chip::new("Placement", Action::Place).value("Again"));
+            }
+            if film.creases() {
+                chips.push(Chip {
+                    chevron: true,
+                    ..Chip::new("Folds", Action::Show(Sheet::Folds))
+                        .value(FOLDS[mounted.folds as usize])
+                });
+                if mounted.folds > 0 {
+                    chips.extend([Tool::FoldThickness, Tool::FoldWear].map(slider));
+                }
+            }
+            if edit.get(Tool::Border) > 0.0 || film.creases() && mounted.folds > 0 {
+                chips.push(Chip {
+                    chevron: true,
+                    ..Chip::new("Behind", Action::Show(Sheet::Ground))
+                        .value(GROUNDS[mounted.ground as usize].0)
+                });
+            }
+        }
         let row = Rect::new(panel.x, y, panel.width, self.dp(48.0));
         self.lay_out_chips(
             canvas,
@@ -1192,27 +1244,25 @@ fn chart(tool: Tool) -> Option<Subject> {
         | CoarseFraction | RedCloudSize | GreenCloudSize | BlueCloudSize | PrintGrain
         | Enlargement | Aperture => Subject::Grain,
         Sharpen | EnlargerBlur | ScanBlur => Subject::Lines,
-        LensAperture | LensVignette | LensSoftness | LensWarmth | LensSaturation => Subject::Wall,
+        LensAperture | LensVignette | LensWarmth => Subject::Wall,
+        LensSoftness | LensSaturation => Subject::Mosaic,
         LensGlow | LensGhosts => Subject::Lamps,
         LensHaze => Subject::Window,
         PaperSize => Subject::Print,
-        Straighten | Horizontal | Vertical => return None,
+        Straighten | Horizontal | Vertical | Border | FoldThickness | FoldWear => return None,
         _ => Subject::Colours,
     })
 }
 
-/// The aperture from which on nothing of a fault of the lens is left.
-fn shows_until(tool: Tool) -> Option<f32> {
-    match tool {
-        Tool::LensVignette
-        | Tool::LensHaze
-        | Tool::LensSoftness
-        | Tool::LensWarmth
-        | Tool::LensSaturation => Some(5.6),
-        Tool::LensGhosts => Some(2.8),
-        _ => None,
-    }
-}
+/// The faults that a lens loses as it stops down.
+const FAULTS: [Tool; 6] = [
+    Tool::LensVignette,
+    Tool::LensHaze,
+    Tool::LensSoftness,
+    Tool::LensWarmth,
+    Tool::LensSaturation,
+    Tool::LensGhosts,
+];
 
 fn chip_title(tool: Tool) -> &'static str {
     match tool {

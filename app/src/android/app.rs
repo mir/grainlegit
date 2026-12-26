@@ -416,7 +416,7 @@ impl App {
                 seed,
                 serial: self.serial,
                 layer,
-                frame: Layout::new(photo.source.size(), &edit.geometry).output,
+                frame: edit.framed(Layout::new(photo.source.size(), &edit.geometry).output),
                 ready: false,
                 edit: edit.clone(),
             });

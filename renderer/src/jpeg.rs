@@ -11,11 +11,14 @@ pub const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 /// The error of an export that was cancelled.
 pub const CANCELLED: &str = "Export cancelled";
 
+/// Blocks until the file has a row, or says why it never will.
+pub type Wait<'a> = &'a dyn Fn(u32) -> Result<(), &'static str>;
+
 struct Rows<'a> {
     file: RefCell<BufReader<File>>,
     next_row: Cell<u16>,
     row: RefCell<Vec<u8>>,
-    cancelled: &'a dyn Fn() -> bool,
+    wait: Wait<'a>,
     failed: &'a Cell<Option<&'static str>>,
     width: u16,
     height: u16,
@@ -36,8 +39,8 @@ impl ImageBuffer for Rows<'_> {
         let mut row = self.row.borrow_mut();
         let mut file = self.file.borrow_mut();
         if self.failed.get().is_none() {
-            if y % 8 == 0 && (self.cancelled)() {
-                self.failed.set(Some(CANCELLED));
+            if let Err(error) = (self.wait)(y.into()) {
+                self.failed.set(Some(error));
             } else {
                 let offset = u64::from(y) * u64::from(self.width) * 3;
                 let positioned = if self.next_row.get() == y {
@@ -82,14 +85,14 @@ impl Write for ExportWriter<'_> {
     }
 }
 
-/// Encodes the RGB rows in the file `raw`. `xmp` is stored as the photo's metadata.
+/// Encodes the RGB rows in the file `raw`, which may still grow; see [Wait]. `xmp` is stored as the photo's metadata.
 pub fn encode(
     raw: &Path,
     path: &Path,
     width: u32,
     height: u32,
     xmp: Option<&str>,
-    cancelled: &dyn Fn() -> bool,
+    wait: Wait,
 ) -> Result<(), String> {
     let width = u16::try_from(width).map_err(|_| "JPEG width is out of range")?;
     let height = u16::try_from(height).map_err(|_| "JPEG height is out of range")?;
@@ -114,7 +117,7 @@ pub fn encode(
         file: RefCell::new(BufReader::new(file)),
         next_row: Cell::new(0),
         row: RefCell::new(vec![0; usize::from(width) * 3]),
-        cancelled,
+        wait,
         failed: &failed,
         width,
         height,

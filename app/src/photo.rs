@@ -1,11 +1,13 @@
 //! Where a photo's pixels come from, and which of them a view needs.
 
 use crate::geometry::{Geometry, Layout, Matrix};
+use grainlegit_renderer::trace::span_of;
 use grainlegit_renderer::{Gain, Pixels, Sample, white_balance};
 use std::sync::{Arc, Mutex};
 
-/// Longest side of the image that the preview develops.
-pub const PREVIEW_EDGE: u32 = 1536;
+/// Longest side of the image that the preview develops. At 1600 pixels, an upright 3:4 photo fills a screen that is 1200 pixels
+/// wide without being enlarged, which would soften its grain.
+pub const PREVIEW_EDGE: u32 = 1600;
 
 pub trait Source: Send + Sync {
     /// Size of the upright photo.
@@ -120,6 +122,8 @@ pub fn load_detail(source: &dyn Source, key: DetailKey) -> Result<Detail, String
         });
     };
     let extent = [region[2] - region[0], region[3] - region[1]];
+    let bytes = u64::from(extent[0]) * u64::from(extent[1]) * 4;
+    let _span = span_of("read photo", bytes);
     Ok(Detail {
         key,
         extent,

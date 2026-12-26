@@ -8,7 +8,9 @@ use crate::gpu::{
 };
 use crate::memo::Memo;
 use crate::mill::{self, Recipe};
+use crate::mount::{self, Mounting};
 use crate::paper::PAPERS;
+use crate::tune::shader;
 use crate::{cloth, hide};
 use bytemuck::{Pod, Zeroable};
 use std::cell::{OnceCell, RefCell};
@@ -19,6 +21,8 @@ use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 const SHEET: u32 = 9;
 const SPECTRA: u32 = 10;
 const LAY: u32 = 11;
+/// From wear.wgsl, for sheets with a border or folds.
+const STATE: u32 = 12;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -59,6 +63,11 @@ pub struct Printer {
     threads: OnceCell<Kernels>,
     /// For film models before 6, once there is such an edit.
     early: OnceCell<Kernels>,
+    /// The same as `current` and `threads`, for sheets that are larger than their picture.
+    mounted: [OnceCell<Kernels>; 2],
+    wear: OnceCell<Kernel>,
+    /// The last worn sheet and its state, which stay the same while other sliders move.
+    worn: RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>,
     make: Kernel,
     /// For cloth and leather, once there is such a print.
     weave: OnceCell<Kernel>,
@@ -73,38 +82,35 @@ pub struct Printer {
 }
 
 impl Kernels {
-    fn new(gpu: &Gpu, kind: Kind) -> Self {
+    fn new(gpu: &Gpu, kind: Kind, mounted: bool) -> Self {
         let source = match kind {
-            Kind::Early => concat!(
-                include_str!("shaders/print.wgsl"),
-                include_str!("shaders/early-sheet.wgsl"),
-                include_str!("shaders/solid.wgsl")
+            Kind::Solid if mounted => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "solid.wgsl",
+                "rough.wgsl",
+                "mounted.wgsl"
             ),
-            Kind::Solid => concat!(
-                include_str!("shaders/print.wgsl"),
-                include_str!("shaders/sheet.wgsl"),
-                include_str!("shaders/solid.wgsl")
+            Kind::Threads if mounted => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "threads.wgsl",
+                "rough.wgsl",
+                "mounted.wgsl"
             ),
-            Kind::Threads => concat!(
-                include_str!("shaders/print.wgsl"),
-                include_str!("shaders/sheet.wgsl"),
-                include_str!("shaders/threads.wgsl")
-            ),
+            Kind::Early => shader!("print.wgsl", "early-sheet.wgsl", "solid.wgsl", "flat.wgsl"),
+            Kind::Solid => shader!("print.wgsl", "sheet.wgsl", "solid.wgsl", "flat.wgsl"),
+            Kind::Threads => shader!("print.wgsl", "sheet.wgsl", "threads.wgsl", "flat.wgsl"),
         };
-        let module = gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("print"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
+        let module = gpu.device.create_shader_module(source);
         let kernel = |entry, bindings: &[_]| {
             // Only the current sheets have textures of their own, and only cloth has threads.
-            let end = match kind {
-                Kind::Early => SHEET,
-                Kind::Solid => LAY,
-                Kind::Threads => LAY + 1,
+            let own = |&(binding, _): &(u32, _)| match binding {
+                SHEET | SPECTRA => !matches!(kind, Kind::Early),
+                LAY => matches!(kind, Kind::Threads),
+                STATE => mounted,
+                _ => true,
             };
-            let own = |&(binding, _): &(u32, _)| binding < end;
             let bindings: Vec<_> = bindings.iter().copied().filter(own).collect();
             Kernel::new(gpu, &module, entry, &bindings)
         };
@@ -121,13 +127,14 @@ impl Kernels {
         let [dyes, between, spectra] = [(5, dyes), (6, between), (SPECTRA, dyes)];
         let sheet = (SHEET, sample(false));
         let lay = (LAY, sample(false));
+        let state = (STATE, sample(false));
         let output = (7, write(LINEAR));
         let rgb = (8, write(COLOR));
         Self {
             direct: kernel(
                 "direct",
                 &[
-                    negative, info, curves, dyes, between, rgb, sheet, spectra, lay,
+                    negative, info, curves, dyes, between, rgb, sheet, spectra, lay, state,
                 ],
             ),
             expose: kernel("expose", &[negative, info, between, output, spectra]),
@@ -140,7 +147,7 @@ impl Kernels {
                     output,
                 ],
             ),
-            develop: kernel("develop", &[light, info, curves, output, sheet, lay]),
+            develop: kernel("develop", &[light, info, curves, output, sheet, lay, state]),
             look: kernel(
                 "look",
                 &[
@@ -153,6 +160,7 @@ impl Kernels {
                     rgb,
                     sheet,
                     lay,
+                    state,
                 ],
             ),
         }
@@ -199,17 +207,18 @@ impl Kernels {
 
 impl Printer {
     pub fn new(gpu: &Gpu) -> Self {
-        let module = gpu
-            .device
-            .create_shader_module(wgpu::include_wgsl!("shaders/mill.wgsl"));
+        let module = gpu.device.create_shader_module(shader!("mill.wgsl"));
         let bindings = [
             (0, uniform(size_of::<mill::Params>(), false)),
             (1, write(LINEAR)),
         ];
         Self {
-            current: Kernels::new(gpu, Kind::Solid),
+            current: Kernels::new(gpu, Kind::Solid, false),
             threads: OnceCell::new(),
             early: OnceCell::new(),
+            mounted: Default::default(),
+            wear: OnceCell::new(),
+            worn: RefCell::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
             weave: OnceCell::new(),
             tan: OnceCell::new(),
@@ -248,10 +257,7 @@ impl Printer {
         recipe: &Recipe,
         sheet: &wgpu::TextureView,
     ) -> Light {
-        let kernel = |source: &'static str, entry, size| {
-            let source = wgpu::ShaderSource::Wgsl(source.into());
-            let label = Some(entry);
-            let module = wgpu::ShaderModuleDescriptor { label, source };
+        let kernel = |module, entry, size| {
             let module = gpu.device.create_shader_module(module);
             let bindings = [
                 (0, uniform(size, false)),
@@ -263,19 +269,23 @@ impl Printer {
         let (make, info) = match recipe {
             Recipe::Paper(params) => (&self.make, gpu.params(params)),
             Recipe::Cloth(params) => {
-                let source = concat!(
-                    include_str!("shaders/random.wgsl"),
-                    include_str!("shaders/cloth.wgsl")
-                );
-                let weave = || kernel(source, "weave", size_of::<cloth::Params>());
+                let weave = || {
+                    kernel(
+                        shader!("random.wgsl", "cloth.wgsl"),
+                        "weave",
+                        size_of::<cloth::Params>(),
+                    )
+                };
                 (self.weave.get_or_init(weave), gpu.params(params))
             }
             Recipe::Hide(params) => {
-                let source = concat!(
-                    include_str!("shaders/random.wgsl"),
-                    include_str!("shaders/hide.wgsl")
-                );
-                let tan = || kernel(source, "make", size_of::<hide::Params>());
+                let tan = || {
+                    kernel(
+                        shader!("random.wgsl", "hide.wgsl"),
+                        "make",
+                        size_of::<hide::Params>(),
+                    )
+                };
                 (self.tan.get_or_init(tan), gpu.params(params))
             }
         };
@@ -293,8 +303,52 @@ impl Printer {
         lay
     }
 
+    /// Bends and wears a sheet. The second plate says what is left of it.
+    fn wear(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        params: &mount::Params,
+        recipe: Recipe,
+        [sheet, lay]: &[Light; 2],
+    ) -> [Light; 2] {
+        let mut last = self.worn.borrow_mut();
+        let key = (recipe, *params, extent);
+        if let Some(plates) = last.find(&key) {
+            return plates.clone();
+        }
+        let wear = self.wear.get_or_init(|| {
+            let module =
+                gpu.device
+                    .create_shader_module(shader!("random.wgsl", "rough.wgsl", "wear.wgsl"));
+            let bindings = [
+                (0, uniform(size_of::<mount::Params>(), false)),
+                (1, sample(false)),
+                (2, sample(false)),
+                (3, write(LINEAR)),
+                (4, write(COLOR)),
+            ];
+            Kernel::new(gpu, &module, "wear", &bindings)
+        });
+        let info = gpu.params(params);
+        let [worn, state] = [gpu.linear(extent), gpu.color(extent)];
+        let entries = [
+            entry(0, info.as_entire_binding()),
+            entry(1, Resource::TextureView(sheet)),
+            entry(2, Resource::TextureView(lay)),
+            entry(3, Resource::TextureView(&worn)),
+            entry(4, Resource::TextureView(&state)),
+        ];
+        wear.run(gpu, encoder, extent, &entries);
+        gpu.mark(encoder, "wear");
+        let plates = [worn, state];
+        last.keep(key, plates.clone());
+        plates
+    }
+
     /// Prints a negative, given as density above its fog. `paper` is as in the settings, and
-    /// `origin` the place of the image in its frame.
+    /// `origin` the place of the image in its frame. With a mounting, `extent` is that of its region.
     #[allow(clippy::too_many_arguments)]
     pub fn print(
         &self,
@@ -306,12 +360,16 @@ impl Printer {
         negative: &Light,
         paper: u32,
         print: &Print,
+        mounting: Option<&Mounting>,
         output: &wgpu::TextureView,
     ) {
         let seed = seed ^ PRINT_SEED_MASK;
         let mut params = print.params;
         params.origin = origin;
         params.seed = [seed as u32, (seed >> 32) as u32];
+        if let Some(mounting) = mounting {
+            mounting.print(&mut params, origin);
+        }
         let info = gpu.params(&params);
         let curves = gpu.table("paper curves", &print.curves);
         let mut papers = self.dyes.borrow_mut();
@@ -326,14 +384,34 @@ impl Printer {
                 colour_table(gpu, &table, DYE_NODES)
             });
         let sheet = print.sheet.map(|recipe| {
-            let recipe = recipe.at(origin, params.seed);
-            self.sheet(gpu, encoder, extent, recipe)
+            let recipe = recipe.at(params.origin, params.seed);
+            (recipe, self.sheet(gpu, encoder, extent, recipe))
         });
+        let (sheet, state) = match (sheet, mounting) {
+            (Some((recipe, made)), Some(mounting)) => {
+                let [worn, state] =
+                    self.wear(gpu, encoder, extent, &mounting.params, recipe, &made);
+                let [_, lay] = made;
+                (Some([worn, lay]), Some(state))
+            }
+            (sheet, _) => (sheet.map(|(_, made)| made), None),
+        };
+        let state = state
+            .as_ref()
+            .map(|state| entry(STATE, Resource::TextureView(state)));
         let kernels = if sheet.is_none() {
-            self.early.get_or_init(|| Kernels::new(gpu, Kind::Early))
+            self.early
+                .get_or_init(|| Kernels::new(gpu, Kind::Early, false))
+        } else if mounting.is_some() {
+            let kind = if print.stained() {
+                Kind::Threads
+            } else {
+                Kind::Solid
+            };
+            self.mounted[usize::from(print.stained())].get_or_init(|| Kernels::new(gpu, kind, true))
         } else if print.stained() {
             self.threads
-                .get_or_init(|| Kernels::new(gpu, Kind::Threads))
+                .get_or_init(|| Kernels::new(gpu, Kind::Threads, false))
         } else {
             &self.current
         };
@@ -361,7 +439,7 @@ impl Printer {
         let rgb = entry(8, Resource::TextureView(output));
         if print.spreads == [0.0; 2] {
             let mut entries = vec![negative, info, curves, dyes, between, rgb];
-            entries.extend(sheet.into_iter().chain(spectra));
+            entries.extend(sheet.into_iter().chain(spectra).chain(state));
             kernels.direct.run(gpu, encoder, extent, &entries);
             return;
         }
@@ -377,13 +455,13 @@ impl Printer {
         let light = entry(1, Resource::TextureView(&exposed));
         let target = entry(7, Resource::TextureView(&passed));
         let mut entries = vec![light, info.clone(), curves, target];
-        entries.extend(sheet.clone());
+        entries.extend(sheet.clone().into_iter().chain(state.clone()));
         kernels.develop.run(gpu, encoder, extent, &entries);
         let scattered = kernels.blur(gpu, encoder, extent, passed.clone(), in_paper);
         let light = entry(1, Resource::TextureView(&passed));
         let scattered = entry(2, Resource::TextureView(&scattered));
         let mut entries = vec![negative, light, scattered, info, dyes, between, rgb];
-        entries.extend(sheet);
+        entries.extend(sheet.into_iter().chain(state));
         kernels.look.run(gpu, encoder, extent, &entries);
     }
 }

@@ -1,0 +1,1483 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Measure the app on this Mac and on the phone, as coarsely or as closely as a question needs.
+
+  perf check [SCENARIO...]              did anything get slower, or look different?
+  perf where SCENARIO                   which part takes the time, and who waits for whom?
+  perf pass PASS [SETTING...]           why is one GPU pass slow? Runs it alone.
+  perf overview [SCENARIO...]           is the GPU the bottleneck, and what frame rate does it fit?
+  perf compare SETTING... [--in S]      is a setting, or another commit, faster?
+  perf snapshot NAME                    keep the present code, also uncommitted, to compare with
+  perf compare --since NAME             how much faster is the code now?
+  perf app                              record the installed test app while you use it
+  perf report FILE.jsonl                report on a recording again
+  perf history [SCENARIO...]            earlier results
+  perf list                             scenarios and settings
+  perf test                             check this tool itself
+  perf clean                            remove what it left on the phone
+
+A SETTING is NAME=VALUE, NAME=A,B to compare values, NAME=1+OTHER=2 for two at once,
+shaders=COMMIT for the shaders of a commit, or a COMMIT, or the NAME of a snapshot.
+Everything runs on each connected device, or on the one in --on. Results go to local/perf/.
+Exit codes: 0 fine, 1 slower or different, 2 it could not measure.
+"""
+import argparse
+import contextlib
+import difflib
+import fcntl
+import hashlib
+import io
+import json
+import math
+import os
+import queue
+import random
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from datetime import datetime
+from pathlib import Path
+from statistics import median
+
+import recording as recordings
+from recording import distribution, quantile
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "local/perf"
+REMOTE = "/data/local/tmp/grainlegit-perf"
+NDK = "29.0.14206865"
+# The step whose picture is compared.
+PICTURE = 7
+# 97.5% quantiles of Student's t distribution, for 1, 2, 3... degrees of freedom.
+T = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13]
+# How much longer the fixed job may take before a measurement does not count.
+THROTTLED = 1.15
+
+
+class Failure(Exception):
+    """Something that needs a fix, with everything that helps to find it."""
+
+    def __init__(self, what, why="", where="", doing="", trail=(), look="", next="", log=None):
+        super().__init__(what)
+        self.what, self.why, self.where, self.doing = what, why, where, doing
+        self.trail, self.look, self.next, self.log = trail, look, next, log
+
+    def show(self, say):
+        say(f"\nFAILED  {self.what}")
+        rows = [("why", self.why), ("where", self.where), ("while", self.doing),
+                ("called by", "\n".join(self.trail)), ("look at", self.look), ("next", self.next),
+                ("log", self.log and shown(self.log))]
+        for label, text in rows:
+            if text:
+                lines = str(text).strip().splitlines()
+                say(f"  {label + ':':11}{lines[0]}")
+                for line in lines[1:]:
+                    say(f"  {'':11}{line}")
+
+
+def shown(path):
+    path = Path(path)
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+
+
+def run(command, what, **options):
+    """Runs a program, and explains itself if that fails."""
+    done = subprocess.run([str(part) for part in command], capture_output=True, text=True, **options)
+    if done.returncode:
+        text = (done.stderr.strip() or done.stdout.strip() or f"exit code {done.returncode}")
+        raise Failure(what, why="\n".join(text.splitlines()[-40:]), doing=" ".join(map(str, command))[:300])
+    return done.stdout
+
+
+def git(*arguments):
+    return run(["git", *arguments], "Git failed", cwd=ROOT)
+
+
+# ---- Devices
+
+class Mac:
+    name = "mac"
+    # The desktop draws with the same GPU, so single steps are slow for no reason of ours.
+    steady = False
+    # How much two copies of the same app differ, however long one measures.
+    copies = 0.015
+
+    def __init__(self):
+        self.key = "mac"
+
+    def install(self, binary):
+        return str(binary)
+
+    def folder(self, path):
+        return str(path)
+
+    def command(self, binary, arguments):
+        return [binary, *arguments]
+
+    def file(self, name):
+        return str(OUTPUT / name)
+
+    def fetch(self, name):
+        return OUTPUT / name
+
+    def give(self, path):
+        pass  # It is there already.
+
+    def forget(self, name):
+        (OUTPUT / name).unlink(missing_ok=True)
+
+    def state(self):
+        return ""
+
+    def crash(self):
+        return ""
+
+
+class Phone:
+    name = "phone"
+    steady = True
+    copies = 0.03
+
+    def __init__(self):
+        sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "Library/Android/sdk"
+        self.sdk = Path(sdk)
+        self.adb = self.sdk / "platform-tools/adb"
+        if not self.adb.exists():
+            raise Failure("No phone", why=f"There is no adb at {self.adb}", next="scripts/android setup, or --on mac")
+        listed = run([self.adb, "devices", "-l"], "adb failed").strip().splitlines()[1:]
+        ready = [line for line in listed if line.split()[1:2] == ["device"]]
+        serial = os.environ.get("ANDROID_SERIAL")
+        if serial:
+            ready = [line for line in ready if line.split()[0] == serial]
+        if len(ready) != 1:
+            why = "adb sees no phone that is ready" if not ready else "adb sees more than one phone"
+            raise Failure("No phone", why="\n".join([why, *listed]),
+                          next="Connect it and accept the prompt on it, or use --on mac. "
+                               "ANDROID_SERIAL chooses one of several.")
+        self.serial = ready[0].split()[0]
+        self.key = self.shell("getprop ro.product.model").strip() or "phone"
+        self.key = re.sub(r"[^A-Za-z0-9-]+", "-", self.key)
+        self.pushed = set(self.shell(f"mkdir -p {REMOTE}; ls {REMOTE}").split())
+
+    def shell(self, text):
+        return run([self.adb, "-s", self.serial, "shell", text], "The phone refused a command")
+
+    def push(self, source, name):
+        """Copies it unless the phone has it. The name depends on the content."""
+        if name not in self.pushed:
+            # Under its name only once it is complete.
+            run([self.adb, "-s", self.serial, "push", source, f"{REMOTE}/{name}.part"], "Could not copy to the phone")
+            self.shell(f"mv {REMOTE}/{name}.part {REMOTE}/{name}")
+            self.pushed.add(name)
+        return f"{REMOTE}/{name}"
+
+    def install(self, binary):
+        key = hashlib.sha256(Path(binary).read_bytes()).hexdigest()[:12]
+        old = [name for name in self.pushed if re.fullmatch(r"bench-[0-9a-f]{12}", name)]
+        if len(old) > 3 and f"bench-{key}" not in old:
+            self.shell("rm -f " + " ".join(f"{REMOTE}/{name}" for name in old))
+            self.pushed -= set(old)
+        path = self.push(binary, f"bench-{key}")
+        self.shell(f"chmod +x {path}")
+        return path
+
+    def folder(self, path):
+        return self.push(path, Path(path).name)
+
+    def command(self, binary, arguments):
+        # The bench ends with its input, also if the connection breaks.
+        return [self.adb, "-s", self.serial, "shell", f"TMPDIR=/data/local/tmp {binary} {' '.join(arguments)}"]
+
+    def file(self, name):
+        return f"{REMOTE}/{name}"
+
+    def fetch(self, name):
+        run([self.adb, "-s", self.serial, "pull", f"{REMOTE}/{name}", OUTPUT / name], "Could not copy from the phone")
+        self.forget(name)
+        return OUTPUT / name
+
+    def give(self, path):
+        run([self.adb, "-s", self.serial, "push", path, f"{REMOTE}/{path.name}"], "Could not copy to the phone")
+        path.unlink()
+
+    def forget(self, name):
+        self.shell(f"rm -f {REMOTE}/{name}")
+
+    def state(self):
+        said = self.shell("dumpsys battery | grep -m1 temperature; dumpsys thermalservice | grep -m1 'Thermal Status'; "
+                          "echo low $(settings get global low_power)")
+        heat = re.search(r"temperature: (\d+)", said)
+        status = re.search(r"Thermal Status: (\d+)", said)
+        parts = [f"battery {int(heat[1]) / 10:.0f} °C"] if heat else []
+        if status and status[1] != "0":
+            parts.append(f"Android reports thermal status {status[1]} of 6")
+        if "low 1" in said:
+            parts.append("battery saver is ON, which slows it down")
+        return ", ".join(parts)
+
+    def crash(self):
+        """What Android wrote about the last crash."""
+        with contextlib.suppress(Failure):
+            lines = self.shell("logcat -d -b crash -t 60 -v brief").splitlines()
+            return "\n".join(line for line in lines if "bench-" in line or "signal" in line or "#0" in line)[-3000:]
+        return ""
+
+
+# ---- Builds
+
+def fingerprint(tree):
+    """Of everything that is compiled, except the shaders, which the bench loads."""
+    if (tree / ".git").exists():
+        listed = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "app", "renderer", "Cargo.toml",
+                                 "Cargo.lock", "rust-toolchain.toml"], cwd=tree, capture_output=True, text=True).stdout.split("\n")
+        files = [tree / name for name in listed if name and "/tests/" not in name and "/res/" not in name]
+    else:
+        files = [path for path in tree.rglob("*") if path.is_file()]
+    # The number changes when builds of an older version of this script can't be trusted.
+    digest = hashlib.sha256(b"2")
+    for path in sorted(files):
+        # The probe is no shader of the app, and has no copy in the folder.
+        if path.is_file() and (path.suffix != ".wgsl" or path.name == "probe.wgsl"):
+            digest.update(str(path.relative_to(tree)).encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()[:16]
+
+
+@contextlib.contextmanager
+def alone(target):
+    """Keeps other builds away from a target folder until the result is copied."""
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    with open(OUTPUT / f"{target.name}.lock", "w") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        yield
+
+
+def build(device, tree=ROOT):
+    """Compiles the bench, unless only shaders changed."""
+    own = tree == ROOT
+    target = ROOT / "target" if own else ROOT / "target/perf-commits"
+    key = fingerprint(tree)
+    # Commits share a target folder, so each keeps its result.
+    kept = OUTPUT / "builds" / f"{device.name}-{key}"
+    if kept.exists():
+        os.utime(kept)
+        return kept
+    if not (tree / "app/examples/perf/main.rs").exists():
+        raise Failure("That commit has no bench", why="It is older than app/examples/perf, which scripts/perf runs",
+                      next="Compare with a later commit, or compare only its shaders with shaders=COMMIT")
+    with alone(target):
+        # Somebody else may have built it meanwhile.
+        if not kept.exists():
+            if not own:
+                # Cargo goes by dates. Files of a commit are as old as it is, so without this it takes the
+                # last commit that it built for this one.
+                for path in tree.rglob("*"):
+                    if path.is_file():
+                        os.utime(path)
+            compile_bench(device, tree, target, kept)
+    return kept
+
+
+def compile_bench(device, tree, target, kept):
+    print(f"Building the bench for the {device.name}...", file=sys.stderr)
+    command = ["cargo", "build", "--quiet", "--locked", "--profile", "perf", "--package", "grainlegit-app",
+               "--features", "tune", "--example", "perf", "--target-dir", target]
+    environment, folder = dict(os.environ), target
+    if device.name == "phone":
+        linkers = list((device.sdk / f"ndk/{NDK}/toolchains/llvm/prebuilt").glob("*/bin/aarch64-linux-android35-clang"))
+        if not linkers:
+            raise Failure("Could not build for the phone", why=f"NDK {NDK} is missing in {device.sdk}", next="scripts/android setup")
+        environment["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = str(linkers[0])
+        command += ["--target", "aarch64-linux-android"]
+        folder = target / "aarch64-linux-android"
+    done = subprocess.run([str(part) for part in command], cwd=tree, env=environment, capture_output=True, text=True)
+    if done.returncode:
+        raise Failure("The bench does not compile", why="\n".join(done.stderr.strip().splitlines()[:60]),
+                      doing=f"building for the {device.name}")
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    others = sorted(kept.parent.glob(f"{device.name}-*"), key=lambda path: path.stat().st_mtime)
+    for old in others[:-5]:
+        # A comparison of many commits still needs those that it built first.
+        if time.time() - old.stat().st_mtime > 3600:
+            old.unlink()
+    part = kept.with_suffix(".part")
+    shutil.copy2(folder / "perf/examples/perf", part)
+    os.utime(part)
+    part.replace(kept)
+
+
+def shaders(commit=None):
+    """A folder with all shaders of the app, now or in a commit."""
+    places = ["renderer/src/shaders", "app/src"]
+    found = {}
+    if commit is None:
+        for place in places:
+            found.update({path.name: path.read_text() for path in (ROOT / place).glob("*.wgsl")})
+    else:
+        for name in git("ls-tree", "--name-only", commit, *(place + "/" for place in places)).split():
+            if name.endswith(".wgsl"):
+                found[Path(name).name] = git("show", f"{commit}:{name}")
+    digest = hashlib.sha256(json.dumps(sorted(found.items())).encode()).hexdigest()[:12]
+    folder = OUTPUT / "shaders" / f"shaders-{digest}"
+    if not folder.exists():
+        part = folder.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        part.mkdir(parents=True)
+        for name, text in found.items():
+            (part / name).write_text(text)
+        try:
+            part.rename(folder)
+        except OSError:  # Another device did the same.
+            shutil.rmtree(part)
+    return folder
+
+
+def snapshots():
+    path = OUTPUT / "snapshots.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def snapshot(options):
+    """Keeps the files of a folder as a commit that no branch has. Nothing else in the repository changes."""
+    name, folder = options.name, options.of.resolve()
+    if not re.fullmatch(r"[A-Za-z][\w.-]*", name) or re.fullmatch(r"[0-9a-f]{4,40}", name):
+        raise Failure(f"A snapshot can't be called {name!r}", next="Use letters, digits, dots and dashes, unlike a hash")
+    if not (folder / "app/examples/perf/main.rs").exists():
+        raise Failure(f"{folder} is no copy of this repository")
+    kept = snapshots()
+    if name not in kept and commit_of(name):
+        raise Failure(f"{name!r} is already a branch, tag or commit")
+    if name in kept and not options.force:
+        raise Failure(f"There is a snapshot {name!r} from {kept[name]['time']}", next="Use another name, or --force to replace it")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    index = OUTPUT / f"index-{os.getpid()}"
+    own = {"cwd": ROOT, "env": {**os.environ, "GIT_INDEX_FILE": str(index)}}
+    failed = "Could not take the snapshot"
+    try:
+        run(["git", "read-tree", "HEAD"], failed, **own)
+        run(["git", f"--work-tree={folder}", "add", "-A", "."], failed, **own)
+        tree = run(["git", "write-tree"], failed, **own).strip()
+        commit = run(["git", "commit-tree", tree, "-p", "HEAD", "-m", f"perf snapshot {name}"], failed, **own).strip()
+    finally:
+        index.unlink(missing_ok=True)
+    kept[name] = {"commit": commit, "time": f"{datetime.now():%F %T}"}
+    part = OUTPUT / "snapshots.part"
+    part.write_text(json.dumps(kept, indent=1))
+    part.replace(OUTPUT / "snapshots.json")
+    # Git may drop a commit without a branch after two weeks, but not these files.
+    checked_out(commit)
+    print(f"Kept as {name}. Compare with it: perf compare --since {name}")
+
+
+def commit_of(name):
+    kept = snapshots().get(name)
+    if kept:
+        name = kept["commit"]
+    done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"], cwd=ROOT,
+                          capture_output=True, text=True)
+    if kept and not done.stdout.strip():
+        raise Failure("Git has dropped that snapshot", why="It keeps commits without a branch for about two weeks",
+                      next="Take a new one, or keep the code on a branch")
+    return done.stdout.strip() or None
+
+
+def short(name):
+    """A name that fits into a table."""
+    return name[:9] if re.fullmatch(r"[0-9a-f]{10,40}", name) else name
+
+
+def checked_out(commit):
+    """The files of a commit, beside the working tree."""
+    tree = OUTPUT / "commits" / commit[:12]
+    if not tree.exists():
+        part = tree.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        part.mkdir(parents=True)
+        archive = subprocess.Popen(["git", "archive", commit], cwd=ROOT, stdout=subprocess.PIPE)
+        run(["tar", "-x", "-C", part], "Could not unpack the commit", stdin=archive.stdout)
+        archive.wait()
+        try:
+            part.rename(tree)
+        except OSError:
+            shutil.rmtree(part)
+    return tree
+
+
+# ---- The bench
+
+class Bench:
+    """A running app/examples/perf."""
+
+    def __init__(self, device, binary=None, records=False):
+        self.device, self.records = device, records
+        binary = device.install(binary or build(device))
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        self.log = OUTPUT / f"{device.name}.log"
+        self.errors = open(self.log, "a")
+        self.errors.write(f"\n==== {datetime.now():%F %T}\n")
+        self.errors.flush()
+        self.process = subprocess.Popen(device.command(binary, ["--record"] if records else []), text=True,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors)
+        self.lines = queue.Queue()
+        threading.Thread(target=self.listen, daemon=True).start()
+        self.best_probe = None
+        self.opened = 0
+        self.scenarios = {}
+        said = self.send("list")
+        self.gpu = said["gpu"]
+        self.scenarios = {scenario["name"]: scenario for scenario in said["scenarios"]}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        with contextlib.suppress(OSError):
+            self.process.stdin.close()
+        try:
+            self.process.wait(5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+        self.errors.close()
+
+    def listen(self):
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def send(self, do, limit=30, **rest):
+        what = " ".join([do, *(str(rest[key]) for key in ("scenario", "pass") if key in rest)])
+        try:
+            self.process.stdin.write(json.dumps({"do": do, "limit": limit, **rest}) + "\n")
+            self.process.stdin.flush()
+        except OSError:
+            raise self.died(what) from None
+        while True:
+            try:
+                # The bench itself notices a hang first, unless it cannot run at all.
+                line = self.lines.get(timeout=limit + 10)
+            except queue.Empty:
+                raise Failure(f"The bench on the {self.device.name} does not answer", doing=what, log=self.log,
+                              look="the connection to the phone" if self.device.name == "phone" else "",
+                              why=f"There was nothing for {limit + 10} s, not even from its watchdog") from None
+            if line is None:
+                raise self.died(what)
+            try:
+                said = json.loads(line)
+                break
+            except ValueError:  # Drivers sometimes print.
+                self.errors.write(line)
+        if said["ok"]:
+            return said
+        raise self.explained(said)
+
+    def explained(self, said):
+        error, where, look, after = said["error"], said.get("at") or "", "", ""
+        shader = re.match(r"([a-z-]+\.wgsl):(\d+):(\d+): ", error)
+        if shader:
+            path = "app/src" if shader[1] in ("ui.wgsl", "blur.wgsl") else "renderer/src/shaders"
+            where, error, look = f"{path}/{shader[1]}:{shader[2]}:{shader[3]}", error[shader.end():], "the shader, not the bench"
+        elif error.startswith(("the setting", "no image format")):
+            look = "the NAME=VALUE that was asked for"
+        elif " in Rust, but " in error:
+            look = "that constant in both places. For the shaders of another commit, choose it as well: shaders=COMMIT+NAME=VALUE"
+        elif "It needs `live: true`" in error or "The frame has" in error or "There is no scenario" in error:
+            look = "the scenario in app/examples/perf/scenarios.rs"
+        elif where.startswith("app/examples/") or said["doing"] in ("reading a command",):
+            look = "the bench in app/examples/perf, not the app"
+        elif "Limits::" in error:
+            look = "the setting or the shader: the GPU limits what the app asks for"
+        elif said["kind"] == "hang":
+            look = "what it was doing then; if it was only slow, use fewer steps"
+        elif where:
+            look = "the app's code at that place"
+        what = {"panic": "panicked", "hang": "hung", "error": "returned an error"}[said["kind"]]
+        return Failure(f"The bench on the {self.device.name} {what}", why=error, where=where, doing=said["doing"],
+                       trail=said.get("trail") or (), look=look, next=after, log=self.log)
+
+    def died(self, what):
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self.process.wait(5)
+        code = self.process.returncode
+        number = -code if code and code < 0 else code - 128 if code and code > 128 else 0
+        name = signal.Signals(number).name if number in {s.value for s in signal.Signals} else f"exit code {code}"
+        self.errors.flush()
+        last = Path(self.log).read_text().rsplit("\n==== ", 1)[-1].splitlines()[1:]
+        why = [f"The process ended with {name}", *last[-15:], self.device.crash()]
+        look = "the connection to the phone" if code in (1, 255) and self.device.name == "phone" else \
+            "unchecked shader code and the GPU driver: Rust itself would have reported a panic"
+        return Failure(f"The bench on the {self.device.name} crashed", why="\n".join(filter(None, why)), doing=what, look=look, log=self.log)
+
+    def known(self, name):
+        if name not in self.scenarios:
+            close = difflib.get_close_matches(name, self.scenarios, 1)
+            raise Failure(f"There is no scenario {name!r}", why=f"Did you mean {close[0]!r}?" if close else "",
+                          next="perf list")
+        return self.scenarios[name]
+
+    def open(self, values=None, folder=None):
+        """The app with some settings. Returns its number."""
+        self.opened += 1
+        self.send("open", variant=self.opened, values=values or {}, shaders=self.device.folder(folder or shaders()))
+        return self.opened
+
+    def probe(self, variant):
+        return self.send("probe", variant=variant)["time"]
+
+
+class Variant:
+    def __init__(self, label, bench, number):
+        self.label, self.bench, self.number = label, bench, number
+
+    def send(self, do, **rest):
+        said = self.bench.send(do, variant=self.number, **rest)
+        if said.get("unused"):
+            known = self.bench.send("settings", variant=self.number)["known"]
+            name = said["unused"][0]
+            close = difflib.get_close_matches(name, known, 1)
+            raise Failure(f"Nothing used the setting {name}",
+                          why=f"Did you mean {close[0]}?" if close else
+                              "Either no code has it, or this scenario does not run that code",
+                          next="perf list shows the settings, and --in chooses another scenario")
+        return said
+
+
+# ---- Measuring
+
+def spread(values):
+    """The median, and how far off it may be with about 95% confidence. One odd value changes neither much."""
+    if len(values) < 2:
+        return values[0], math.inf
+    t = T[len(values) - 2] if len(values) - 2 < len(T) else 2.0
+    middle = median(values)
+    # What the standard deviation would be without outliers, and how much less exact a median is than a mean.
+    deviation = 1.4826 * median(abs(value - middle) for value in values)
+    return middle, 1.25 * t * deviation / math.sqrt(len(values))
+
+
+def doubt(rounds, share):
+    """The relative error of a quantile: how much it moves if other rounds had come up."""
+    chance = random.Random(1)
+    draws = []
+    for _ in range(200):
+        drawn = [value for _ in rounds for value in chance.choice(rounds)]
+        draws.append(quantile(drawn, share))
+    return (quantile(draws, 0.975) - quantile(draws, 0.025)) / 2 / quantile(draws, 0.5)
+
+
+class Samples:
+    """Milliseconds of each step, in rounds of steps that ran one after the other."""
+
+    def __init__(self, rounds, apart=0.0):
+        self.rounds, self.apart = rounds, apart
+        self.all = [value for times in rounds for value in times]
+        self.p50 = quantile(self.all, 0.5)
+        self.p90 = quantile(self.all, 0.9)
+        # The slow end needs enough steps to exist.
+        self.tailed = len(self.all) >= 20
+
+    def error(self):
+        """Of the middle one."""
+        return max(self.apart, math.expm1(min(10, spread([math.log(median(times)) for times in self.rounds])[1])))
+
+    def stored(self):
+        return {"rounds": [[round(value, 4) for value in times] for times in self.rounds], "apart": self.apart}
+
+    def against(self, before, allow, tail=True):
+        """The changes in words, and those of them that are too slow. The `tail` may not count."""
+        words, slow = [], []
+        points = [("p50", self.p50 / before.p50 - 1, self.error() + before.error(), allow)]
+        if self.tailed and before.tailed:
+            # A few slow frames come and go, so this has to be clearer.
+            unsure = doubt(self.rounds, 0.9) + doubt(before.rounds, 0.9) + self.apart + before.apart
+            points.append(("p90", self.p90 / before.p90 - 1, unsure, 2 * allow))
+        for name, change, unsure, limit in points:
+            words.append(f"{name} {change:+.1%}")
+            if change > limit and change > unsure and (name == "p50" or tail):
+                slow.append(name)
+        return "  ".join(words), slow
+
+
+class Result:
+    """Rounds of bursts, with a list of times for each variant."""
+
+    def __init__(self, rounds, dropped):
+        self.rounds, self.dropped = rounds, dropped
+
+    def samples(self, index=0):
+        return Samples([times[index] for times in self.rounds])
+
+    def ratio(self, index):
+        """The time of a variant as a share of the first one's, and the error of that.
+
+        The same steps do the same work, so each is compared with itself.
+        """
+        pairs = [median(math.log(b / a) for a, b in zip(times[0], times[index])) for times in self.rounds]
+        middle, error = spread(pairs)
+        return math.exp(middle), math.expm1(min(error, 10))
+
+    def tail(self, index):
+        """The same for the p90 of all steps, or nothing if they are too few."""
+        first, other = self.samples(), self.samples(index)
+        if not first.tailed:
+            return None
+        return other.p90 / first.p90, doubt(first.rounds, 0.9) + doubt(other.rounds, 0.9)
+
+
+def measure(variants, name, error=0.02, seconds=1.0):
+    """Alternates short bursts until the result is as exact as wanted, or the time is over."""
+    benches = list({id(v.bench): v.bench for v in variants}.values())
+    paced = benches[0].known(name)["paced"]
+    for bench in benches[1:]:
+        bench.known(name)
+    for variant in variants:
+        variant.send("prepare", scenario=name)
+    # Raises the clocks, fills the caches, and tells how long a step takes.
+    slowest = max(median(v.send("burst", scenario=name, first=0, steps=3)["times"][1:]) if not paced else 8.33 for v in variants)
+    steps = 1 if slowest > 100 else max(3, min(30, round(35 / slowest)))
+    enough = 3 if steps == 1 else 5
+    rounds, dropped = [], 0
+    start = time.monotonic()
+    while True:
+        times = [None] * len(variants)
+        order = range(len(variants)) if len(rounds) % 2 == 0 else reversed(range(len(variants)))
+        for index in order:
+            times[index] = variants[index].send("burst", scenario=name, first=0, steps=steps)["times"]
+        # A slower fixed job means a lower clock or other work on the GPU.
+        slow = False
+        # Longer steps have much work without the GPU, whose clock then drops as it should.
+        for bench in benches if steps > 1 else []:
+            probe = bench.probe(next(v.number for v in variants if v.bench is bench))
+            bench.best_probe = min(bench.best_probe or probe, probe)
+            slow |= probe > THROTTLED * bench.best_probe
+            slower = probe / bench.best_probe
+        if slow:
+            dropped += 1
+            if dropped > 8:
+                device = benches[0].device
+                raise Failure(f"The {device.name} is too busy or too hot to measure", doing=name,
+                              why=f"A fixed job took {slower:.2f}× its best time, "
+                                  f"{dropped} times. {device.state()}",
+                              look="other apps that use the GPU, and the heat; the code is not the reason",
+                              next="Let it rest for a minute")
+            for variant in variants:
+                variant.send("rest")
+            time.sleep(0.4)
+            continue
+        rounds.append(times)
+        result = Result(rounds, dropped)
+        spent = time.monotonic() - start
+        if len(rounds) >= enough:
+            worst = result.samples().error() if len(variants) == 1 else max(result.ratio(i)[1] for i in range(1, len(variants)))
+            if worst <= error or spent > seconds and (worst < 0.1 or spent > 3 * seconds):
+                return result
+
+
+def record(device, binary, wanted, seconds=0.4):
+    """Records some steps of each (label, scenario, values, shaders). Returns the recording and the steps."""
+    file = f"{device.name}-{os.getpid()}.jsonl"
+    device.forget(file)
+    steps = {}
+    with Bench(device, binary, records=True) as bench:
+        for label, name, values, folder in wanted:
+            bench.known(name)
+            variant = Variant(label, bench, bench.open(values, folder))
+            variant.send("prepare", scenario=name)
+            warm = variant.send("burst", scenario=name, mark="warm-up", first=0, steps=3)["times"]
+            steps[label] = max(1, min(120, round(seconds * 1000 / median(warm))))
+            variant.send("burst", scenario=name, mark=label, first=0, steps=steps[label])
+            variant.send("save", file=device.file(file))
+    fetched = device.fetch(file)
+    kept = OUTPUT / f"{device.name}.jsonl"
+    fetched.replace(kept)
+    return recordings.Recording(kept), steps, kept
+
+
+def profile(device, binary, names):
+    """What each scenario spends its time on, in milliseconds of a step."""
+    recording, steps, _ = record(device, binary, [(name, name, None, None) for name in names], 0.25)
+    return {name: recordings.costs(recording, name, steps[name]) for name in names}
+
+
+def show_changes(before, after, say, count=6):
+    """The parts that changed most."""
+    parts = sorted({*before, *after}, key=lambda part: -abs(after.get(part, 0) - before.get(part, 0)))
+    for part in parts[:count]:
+        a, b = before.get(part, 0), after.get(part, 0)
+        if abs(b - a) > 0.02:
+            say(f"      {b - a:+7.2f} ms  {part}: {a:.2f} -> {b:.2f}" + ("  (new)" if not a else "  (gone)" if not b else ""))
+
+
+# ---- Pictures
+
+def write_png(path, rgb, width):
+    row = width * 3
+    rows = b"".join(b"\0" + rgb[at:at + row] for at in range(0, len(rgb), row))
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    header = struct.pack(">IIBBBBB", width, len(rgb) // row, 8, 2, 0, 0, 0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", header) + part(b"IDAT", zlib.compress(rows, 1)) + part(b"IEND", b""))
+
+
+def read_png(path):
+    """Of a picture that write_png made."""
+    data, at, rows = path.read_bytes(), 8, b""
+    width = struct.unpack(">I", data[16:20])[0]
+    while at < len(data):
+        size, kind = struct.unpack(">I4s", data[at:at + 8])
+        rows += data[at + 8:at + 8 + size] if kind == b"IDAT" else b""
+        at += size + 12
+    rows, step = zlib.decompress(rows), width * 3 + 1
+    return b"".join(rows[start + 1:start + step] for start in range(0, len(rows), step))
+
+
+def described(difference, size):
+    """In words, what app/examples/perf/difference.rs found."""
+    if "rows" in difference:
+        before, after = difference["rows"]
+        return f"The size changed: {before} rows as wide as the new picture, and now {after}"
+    (left, top), (right, bottom) = difference["area"]
+    x, y = difference["at"]
+    return (f"{difference['share']:.2%} of the pixels differ, by {difference['mean']:.1f} of 255 on average\n"
+            f"The largest difference is {difference['largest']}, at x {x}, y {y}: {difference['before']} -> {difference['after']}\n"
+            f"All of them are in x {left}–{right}, y {top}–{bottom} of {size[0]}×{size[1]}")
+
+
+class Pictures:
+    """Raw pictures on a device, which the bench compares there."""
+
+    def __init__(self, device):
+        self.device, self.prefix, self.names = device, f"{device.name}-{os.getpid()}-", set()
+        self.folder = OUTPUT / "pictures" / device.key
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for name in self.names:
+            with contextlib.suppress(Failure):
+                self.device.forget(name)
+
+    def file(self, name):
+        self.names.add(f"{self.prefix}{name}.raw")
+        return self.device.file(f"{self.prefix}{name}.raw")
+
+    def keep(self, name, path, width):
+        """Saves one as a PNG here."""
+        raw = self.device.fetch(f"{self.prefix}{name}.raw")
+        rgb = raw.read_bytes()
+        raw.unlink()
+        if rgb:
+            write_png(path, rgb, width)
+
+    def send(self, name, path):
+        """Puts a PNG from here there."""
+        raw = OUTPUT / f"{self.prefix}{name}.raw"
+        raw.write_bytes(read_png(path))
+        self.names.add(raw.name)
+        self.device.give(raw)
+        return self.device.file(raw.name)
+
+    def take(self, variant, scenario, **files):
+        return variant.send("picture", scenario=scenario, first=PICTURE, **files)
+
+    def explain(self, variant, scenario, against, label):
+        """How the picture differs from a file. Returns words, and where to see it."""
+        said = self.take(variant, scenario, against=against, file=self.file("now"), drawn=self.file("drawn"))
+        if not said["difference"]:
+            return None, None
+        now, drawn = (self.folder / f"{label}-{part}.png" for part in ("now", "difference"))
+        self.keep("now", now, said["size"][0])
+        if "rows" in said["difference"]:
+            return described(said["difference"], said["size"]), now
+        self.keep("drawn", drawn, said["size"][0])
+        return described(said["difference"], said["size"]), drawn
+
+
+# ---- Commands
+
+def chosen(options, bench):
+    names = options.scenarios or [s["name"] for s in bench.scenarios.values() if s["usual"]]
+    for name in names:
+        bench.known(name)
+    return names
+
+
+def state_of_tree():
+    commit = git("rev-parse", "--short", "HEAD").strip()
+    return commit + ("+changes" if git("status", "--porcelain").strip() else "")
+
+
+def remember(device, results):
+    with open(OUTPUT / "history.jsonl", "a") as file:
+        for name, result in results.items():
+            file.write(json.dumps({"time": f"{datetime.now():%F %T}", "commit": state_of_tree(), "device": device.key,
+                                   "scenario": name, "hash": result["hash"], **result["samples"].stored()}) + "\n")
+
+
+def check(device, options, say):
+    path = OUTPUT / f"reference-{device.key}.json"
+    reference = json.loads(path.read_text()) if path.exists() else {"scenarios": {}}
+    binary = build(device)
+    start = time.monotonic()
+    results, failures, slower = {}, [], []
+    with Bench(device, binary) as bench, Pictures(device) as pictures:
+        names = chosen(options, bench)
+        say(f"== {device.name}: {bench.gpu}, milliseconds of a step")
+        variant = Variant("now", bench, bench.open())
+        for name in names:
+            before = reference["scenarios"].get(name)
+            try:
+                result = measure([variant], name, options.error, options.seconds)
+                # A reference has to stay after this, and the bench only sends what is new.
+                new = options.accept or not before
+                said = pictures.take(variant, name, **({"file": pictures.file(name)} if new else {}))
+                if new:
+                    pictures.keep(name, pictures.folder / f"{name}.png", said["size"][0])
+            except Failure as failure:
+                # The others may still work, in a new process if this one is gone.
+                failures.append(failure)
+                say(f"   {name:14} FAILED, see below")
+                if bench.process.poll() is not None:
+                    say("   The bench is gone, so the rest did not run")
+                    break
+                continue
+            samples = result.samples()
+            results[name] = {"samples": samples, "hash": said["hash"], "pixels": said["pixels"], "commit": state_of_tree()}
+            text = f"   {name:14} {distribution(samples.all, options.show)}"
+            if before and not options.accept:
+                words, slow = samples.against(Samples(**before["samples"]), options.allow, device.steady)
+                text += f"   {words} (±{samples.error():.1%})"
+                if slow:
+                    slower.append(name)
+                    text += f"  {' and '.join(slow)} slower?"
+                same = said["hash"] == before["hash"]
+                text += "  same picture" if same else "  DIFFERENT PICTURE"
+                if not same:
+                    failures.append(different(name, before, said, variant, pictures))
+            if result.dropped:
+                text += f"  ({result.dropped} bursts dropped: the {device.name} was slower then)"
+            say(text)
+        probe = bench.best_probe
+    if slower:
+        failures += really_slower(device, binary, slower, reference, results, options, say)
+    heat = device.state()
+    if heat:
+        say(f"   {heat}")
+    if reference.get("probe") and probe and probe > THROTTLED * reference["probe"]:
+        say(f"   NOTE: the {device.name} itself is {probe / reference['probe'] - 1:.0%} slower than for the reference")
+    new = [name for name in results if options.accept or name not in reference["scenarios"]]
+    if new:
+        # One process may be lucky with its clocks and memory, and would make all later ones look slow.
+        with Bench(device, binary) as bench:
+            variant = Variant("now", bench, bench.open())
+            for name in new:
+                first = results[name]["samples"]
+                second = measure([variant], name, options.error, options.seconds).samples()
+                apart = abs(math.log(second.p50 / first.p50)) / 2
+                results[name]["samples"] = Samples(first.rounds + second.rounds, apart)
+    if results:
+        remember(device, results)
+    if new:
+        costs = profile(device, binary, new)
+        for name in new:
+            reference["scenarios"][name] = {**results[name], "samples": results[name]["samples"].stored(), "costs": costs[name]}
+        reference["probe"] = min(probe, reference.get("probe") or probe)
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(reference, indent=1))
+        part.replace(path)
+        say(f"   Saved as the reference: {', '.join(new)}")
+    say(f"   Took {time.monotonic() - start:.1f} s")
+    return failures
+
+
+def different(name, before, said, variant, pictures):
+    device = pictures.device
+    what = f"{name} on the {device.name} looks different"
+    if before["pixels"] == said["pixels"]:
+        return Failure(f"{name} on the {device.name} saves another file", why="The pixels are the same, but the JPEG is not",
+                       look="renderer/src/jpeg.rs and the metadata in app/src/export.rs")
+    old = pictures.folder / f"{name}.png"
+    if not old.exists():
+        return Failure(what, why=f"Its reference picture {shown(old)} is missing", next=f"perf check {name} --accept")
+    text, drawn = pictures.explain(variant, name, pictures.send("before", old), name)
+    return Failure(what, why=text or "Only the transparency differs",
+                   look=f"{shown(drawn)}, beside {name}.png and {name}-now.png" if drawn else "",
+                   next=f"If that is intended: perf check {name} --accept --on {device.name}\n"
+                        f"To see whether a shader did it: perf compare shaders=HEAD --in {name} --on {device.name}")
+
+
+def really_slower(device, binary, names, reference, results, options, say):
+    """Measures again in a new process, and then says which part became slower."""
+    confirmed = []
+    with Bench(device, binary) as bench:
+        variant = Variant("now", bench, bench.open())
+        for name in names:
+            again = measure([variant], name, options.error, 3 * options.seconds).samples()
+            words, slow = again.against(Samples(**reference["scenarios"][name]["samples"]), options.allow, device.steady)
+            # Only what is slow in both processes counts.
+            if slow:
+                confirmed.append(name)
+            else:
+                say(f"   {name:14} {distribution(again.all, options.show)}   {words} the second time: fine")
+            if again.p50 < results[name]["samples"].p50 or slow:
+                results[name]["samples"] = again
+    if not confirmed:
+        return []
+    failures, now = [], profile(device, binary, confirmed)
+    for name in confirmed:
+        before = reference["scenarios"][name]
+        then, today = Samples(**before["samples"]), results[name]["samples"]
+        lines = [f"{today.against(then, options.allow)[0]}, in two processes",
+                 f"before: {distribution(then.all, options.show)}", f"now:    {distribution(today.all, options.show)}",
+                 "Per step, these changed most:"]
+        show_changes(before.get("costs", {}), now[name], lines.append)
+        failures.append(Failure(f"{name} on the {device.name} became slower", why="\n".join(lines),
+                                look=f"what changed since {before['commit']}",
+                                next=f"perf where {name} --on {device.name}\n"
+                                     f"If that is intended: perf check {name} --accept --on {device.name}"))
+    return failures
+
+
+def where(device, options, say):
+    name = options.scenario
+    recording, steps, path = record(device, build(device), [(name, name, None, None)], options.seconds)
+    say(f"== {device.name}: {steps[name]} steps")
+    recordings.report(recording, say, options.show, options.step)
+    if not options.step:
+        say(f"\n   One step from start to end: perf where {name} --step --on {device.name}")
+    recording.timeline(path.with_suffix(".json"))
+    say(f"\n   Timeline for https://ui.perfetto.dev: {shown(path.with_suffix('.json'))}")
+    return []
+
+
+def overview(device, options, say):
+    """One line for each scenario: whether the GPU limits it, or something waits."""
+    binary = build(device)
+    with Bench(device, binary) as bench:
+        names, paced = chosen(options, bench), {s["name"] for s in bench.scenarios.values() if s["paced"]}
+        live = {s["name"] for s in bench.scenarios.values() if s["live"]}
+    recording, _, _ = record(device, binary, [(name, name, None, None) for name in names], options.seconds)
+    say(f"== {device.name}: milliseconds of a step")
+    if recording.broken:
+        say(f"   WARNING: left out {recording.broken} passes with impossible times; see Passes::collect in renderer/src/trace.rs")
+    say(f"   {'':14} {'step':>7} {'GPU':>7} {'GPU busy':>9} {'delay':>7}")
+    for name in names:
+        found = recordings.summary(recording, name)
+        text = f"   {name:14} {found['step']:7.2f} {found['gpu']:7.2f} {found['busy']:9.0%} "
+        text += f"{median(found['delays']):7.2f}" if found["delays"] else f"{'':7}"
+        if name in live and name not in paced:
+            fits = next((rate for rate in (120, 60) if found["step"] <= 1000 / rate), None)
+            text += f"  fits {fits} Hz" if fits else f"  MISSES 60 Hz by {found['step'] - 1000 / 60:.1f} ms"
+        if found["busy"] < 0.85 and name not in paced:
+            text += f"  the GPU waits, most of all during {found['blame']}"
+        say(text)
+    say("   delay: from the start of a step until the GPU has drawn it, which grows if frames queue up")
+    return []
+
+
+def variants_of(texts):
+    """Pairs of a label and what it changes: values, shaders and commit."""
+    found = []
+    for text in texts:
+        if "=" not in text:
+            commit = commit_of(text)
+            if not commit:
+                raise Failure(f"{text!r} is neither a setting nor a commit", next="Write NAME=VALUE, or a branch, tag or commit")
+            found.append((short(text), {}, None, commit))
+            continue
+        parts = [part.partition("=") for part in text.split("+")]
+        lists = [(name, value.split(",")) for name, _, value in parts]
+        if any(not name or not all(values) for name, values in lists):
+            raise Failure(f"{text!r} is not a setting", next="Write NAME=VALUE")
+        if len(lists) > 1 and any(len(values) > 1 for _, values in lists):
+            raise Failure(f"{text!r} has several values and several settings", next="Write each combination: A=1+B=2 A=2+B=2")
+        for index in range(len(lists[0][1])):
+            values = {name: options[index if len(options) > 1 else 0] for name, options in lists}
+            folder = None
+            if "shaders" in values:
+                name = values.pop("shaders")
+                commit = commit_of(name)
+                if not commit:
+                    raise Failure(f"There is no commit {name!r}", doing=text)
+                folder = shaders(commit)
+            label = "+".join(f"{name}={short(options[index if len(options) > 1 else 0])}" for name, options in lists)
+            found.append((label, values, folder, None))
+    return found
+
+
+def verdict(ratio, error, allow, device):
+    """In words, for a ratio of times."""
+    change, error = ratio - 1, error + device.copies
+    if error > max(allow, abs(change)):
+        return f"can't tell (±{error:.1%})"
+    if abs(change) <= max(error, 0.005):
+        return f"no difference (±{error:.1%})"
+    return f"{abs(change):.1%} {'slower' if change > 0 else 'faster'} (±{error:.1%})"
+
+
+def compare(device, options, say):
+    wanted = variants_of(options.settings)
+    now = ("as it is", {}, None, None)
+    if options.since:
+        # The old code comes first, so that the words are about the new one.
+        wanted = [*variants_of([options.since]), now, *wanted]
+    elif not (len(options.settings) == 1 and len(wanted) > 1):
+        # A list of values is complete by itself. Otherwise the app as it is comes first.
+        wanted.insert(0, now)
+    with contextlib.ExitStack() as stack, Pictures(device) as pictures:
+        benches, variants, binaries = {}, [], []
+        for label, values, folder, commit in wanted:
+            if commit not in benches:
+                binary = build(device, checked_out(commit) if commit else ROOT)
+                benches[commit] = binary, stack.enter_context(Bench(device, binary))
+            binary, bench = benches[commit]
+            try:
+                number = bench.open(values, folder or (shaders(commit) if commit else None))
+            except Failure as failure:
+                failure.what = f"{label}: {failure.what}"
+                raise
+            variants.append(Variant(label, bench, number))
+            binaries.append(binary)
+        failures, programs = [], {}
+        for (label, _, _, commit), binary in zip(wanted, binaries):
+            program = hashlib.sha256(binary.read_bytes()).digest(), shaders(commit)
+            twin, other = programs.setdefault(program, (label, commit))
+            if other != commit:
+                say(f"NOTE: {label} and {twin} are the same program on the {device.name}, so they can't differ")
+        for name in options.scenarios or ["exact"]:
+            result = measure(variants, name, options.error, options.seconds)
+            say(f"== {device.name}, {name}: {len(result.rounds)} rounds of {len(result.rounds[0][0])} steps"
+                + (f", {result.dropped} dropped" if result.dropped else ""))
+            first = pictures.take(variants[0], name, file=pictures.file("first"))
+            for index, variant in enumerate(variants):
+                text = f"   {variant.label:28} {distribution(result.samples(index).all, options.show)}"
+                if index:
+                    text += f"\n   {'':28} {verdict(*result.ratio(index), options.error, device)}"
+                    tail = result.tail(index)
+                    if tail:
+                        text += f"; slow steps (p90): {verdict(*tail, options.error, device)}"
+                    if pictures.take(variant, name)["hash"] == first["hash"]:
+                        text += "  same picture"
+                    else:
+                        words, drawn = pictures.explain(variant, name, pictures.file("first"), f"{name}-compare{index}")
+                        text += "  same pixels, another file" if words is None else "  picture differs:"
+                        if words:
+                            text += "\n      " + "\n      ".join([*words.splitlines(), f"See {shown(drawn)}" if drawn else ""])
+                say(text.rstrip())
+    if options.passes:
+        if any(commit for *_, commit in wanted):
+            groups = [(binary, wanted[i]) for i, binary in enumerate(binaries)]
+        else:
+            groups = [(binaries[0], None)]
+        for name in options.scenarios or ["exact"]:
+            costs = {}
+            for binary, one in groups:
+                some = [one] if one else wanted
+                recording, steps, _ = record(device, binary, [
+                    (label, name, values, folder or (shaders(commit) if commit else None)) for label, values, folder, commit in some])
+                for label, *_ in some:
+                    costs[label] = recordings.costs(recording, label, steps[label])
+            for label, *_ in wanted[1:]:
+                say(f"   {name}, a step with {label}, against {wanted[0][0]}:")
+                show_changes(costs[wanted[0][0]], costs[label], say, 10)
+    return failures
+
+
+def one_pass(device, options, say):
+    """Runs a pass alone with less work and with smaller images, which shows what limits it."""
+    name = options.name
+    binary = build(device)
+    file = f"{device.name}-{os.getpid()}.jsonl"
+    device.forget(file)
+    wanted = [("as it is", {}, None, None), *variants_of(options.settings)]
+    halved = ("16-bit images", {"RGBA32FLOAT": "rgba16float"}, None, None)
+    failures, labels = [], []
+    if any(commit for *_, commit in wanted):
+        raise Failure("perf pass can't run another commit", next="perf compare COMMIT --in SCENARIO --passes")
+    with Bench(device, binary, records=True) as bench:
+        base = Variant("as it is", bench, bench.open())
+        found = None
+        # The exact frame first, because it gives most passes the most work.
+        usual = [s["name"] for s in bench.scenarios.values() if s["usual"] and s["name"] != "save"]
+        names = [options.scenario] if options.scenario else sorted(usual, key=lambda scenario: scenario != "exact")
+        for scenario in names:
+            bench.known(scenario)
+            try:
+                base.send("replay", scenario=scenario, first=PICTURE, steps=1, mark=f"try {scenario}", **{"pass": name})
+                found = scenario
+                break
+            except Failure as failure:
+                if "Nothing ran the chosen pass" not in failure.why:
+                    raise
+        if not found:
+            base.send("save", file=device.file(file))
+            seen = sorted({what for _, what, *_ in recordings.Recording(device.fetch(file)).gpu})
+            (OUTPUT / file).unlink()
+            close = difflib.get_close_matches(name, seen, 1)
+            why = f"Did you mean {close[0]}?" if close and close[0] != name else \
+                "It draws instead of computing, and only compute passes can run alone. perf where has its time" if name in seen else ""
+            raise Failure(f"No scenario ran a pass {name!r}", why=why, look=f"These ran in {', '.join(names)}:\n" + ", ".join(seen))
+        for label, values, folder, _ in [*wanted, halved]:
+            try:
+                variant = base if label == "as it is" else Variant(label, bench, bench.open(values, folder))
+                variant.send("replay", scenario=found, first=PICTURE, steps=3, mark="warm-up", **{"pass": name})
+                variant.send("replay", scenario=found, first=PICTURE, steps=options.repeat, mark=label, **{"pass": name})
+                # Each has a recorder of its own.
+                variant.send("save", file=device.file(file))
+                labels.append(label)
+            except Failure as failure:
+                failure.what = f"{label}: {failure.what}"
+                failures.append(failure)
+                if bench.process.poll() is not None:
+                    raise failure
+    path = OUTPUT / f"{device.name}-pass.jsonl"
+    device.fetch(file).replace(path)
+    recording = recordings.Recording(path)
+    say(f"== {device.name}: {name} as in {found}, {options.repeat} times alone")
+    say(f"   {'':28} {'all (p50)':>9} {'half':>8} {'quarter':>8} {'fixed':>8} {'images':>9} {'speed':>10}")
+    table = {}
+    for label in labels:
+        times = recordings.passes(recording, label)
+        whole, half, quarter = ([ms for ms, _ in times[f"{name} 1/{share}"]] for share in (1, 2, 4))
+        size = times[f"{name} 1/1"][0][1]
+        all_rows, part = median(whole), median(half)
+        table[label] = all_rows, size
+        # What does not shrink with the rows.
+        fixed = max(0.0, 2 * part - all_rows)
+        say(f"   {label:28} {all_rows:6.3f} ms {part:8.3f} {median(quarter):8.3f} {fixed:8.3f} {size / 1e6:6.1f} MB "
+            f"{size / 1e6 / all_rows:5.1f} GB/s" + (f"  {all_rows / table['as it is'][0] - 1:+.1%}" if label != "as it is" else ""))
+        say(f"   {'':28} all rows: {distribution(whole, options.show)}")
+    if halved[0] in table:
+        (before, size), (after, smaller) = table["as it is"], table[halved[0]]
+        if smaller == size:
+            say("   It has no 32-bit images, so this can't tell whether memory limits it")
+        else:
+            gain = (1 - after / before) / (1 - smaller / size)
+            limit = "Memory" if gain > 0.6 else "Mostly arithmetic or buffers, not images," if gain < 0.2 else "Partly memory, partly arithmetic"
+            say(f"   {limit} limits it: with {1 - smaller / size:.0%} fewer bytes of images it takes {1 - after / before:.0%} less time")
+    return failures
+
+
+def listing(device, options, say):
+    with Bench(device) as bench:
+        variant = Variant("", bench, bench.open())
+        for scenario in bench.scenarios.values():
+            say(f"   {scenario['name']:14} {scenario['about']}{'' if scenario['usual'] else ' (only if named)'}")
+            if scenario["usual"]:
+                variant.send("prepare", scenario=scenario["name"])
+                variant.send("burst", scenario=scenario["name"], first=0, steps=1)
+        known = bench.send("settings", variant=variant.number)["known"]
+        say("\n   Settings and their usual values:")
+        for name, value in known.items():
+            say(f"   {name:28} {value}")
+    return []
+
+
+def record_app(device, options, say):
+    package = options.app_id
+    if device.name != "phone":
+        raise Failure("Only the phone has the app")
+    if package not in device.shell(f"pm list packages {package}"):
+        raise Failure(f"{package} is not installed", next="scripts/android run")
+    device.shell("setprop debug.grainlegit.trace 1")
+    source = f"/sdcard/Android/data/{package}/files/trace.jsonl"
+    try:
+        device.shell(f"am force-stop {package}")
+        device.shell(f"rm -f {source}")
+        device.shell(f"am start -W -n {package}/dev.grainlegit.editor.MainActivity")
+        if options.seconds:
+            time.sleep(options.seconds)
+        else:
+            input("Use the app, then leave it alone for a second and press Enter: ")
+    finally:
+        device.shell("setprop debug.grainlegit.trace 0")
+    if not device.shell(f"ls {source} 2>/dev/null || true").strip():
+        raise Failure("The app recorded nothing", look="the installed build: an older one can't record",
+                      why="It saves after half a second without work, so it may also have been busy, or still starting",
+                      next="Record for longer, or install the present build with scripts/android run")
+    path = OUTPUT / "app.jsonl"
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    run([device.adb, "-s", device.serial, "pull", source, path], "Could not copy the recording")
+    report(path, say, options.show)
+    return []
+
+
+def report(path, say, show="auto"):
+    try:
+        recording = recordings.Recording(path)
+    except recordings.Idle as error:
+        raise Failure("The recording has no film work", why=str(error),
+                      next="Open a photo and move a slider while it records") from error
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        raise Failure(f"Could not read the recording {path}", why=f"{type(error).__name__}: {error}",
+                      look="scripts/recording.py and renderer/src/trace.rs, which have to agree") from error
+    recordings.report(recording, say, show)
+    recording.timeline(Path(path).with_suffix(".json"))
+    say(f"\nTimeline for https://ui.perfetto.dev: {Path(path).with_suffix('.json')}")
+
+
+def history(options):
+    path = OUTPUT / "history.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    groups = {}
+    for row in rows:
+        if not options.scenarios or row["scenario"] in options.scenarios:
+            groups.setdefault((row["device"], row["scenario"]), []).append(row)
+    if not groups:
+        print("No results yet")
+    for (device, scenario), found in groups.items():
+        print(f"== {scenario} on {device}")
+        last = None
+        for row in found[-options.last:]:
+            samples = Samples(row["rounds"], row["apart"])
+            change = samples.against(Samples(last["rounds"], last["apart"]), 0)[0] if last else ""
+            look = "  new picture" if last and last["hash"] != row["hash"] else ""
+            print(f"   {row['time']}  {row['commit']:16} {distribution(samples.all, options.show)}   {change}{look}")
+            last = row
+
+
+def test(device, options, say):
+    """Breaks things on purpose, and checks that the report says so."""
+    problems = []
+
+    def expect(what, words, action):
+        try:
+            action()
+            problems.append(Failure(f"{what} on the {device.name} went unnoticed", look="scripts/perf"))
+        except Failure as failure:
+            lines = []
+            failure.show(lines.append)
+            missing = [word for word in words if word not in "\n".join(lines)]
+            if missing:
+                problems.append(Failure(f"The report of {what} on the {device.name} lacks {missing}",
+                                        why="\n".join(lines), look="scripts/perf"))
+            else:
+                say(f"   {device.name}: {what} is reported")
+
+    binary = build(device)
+    with Bench(device, binary) as bench:
+        one = Variant("one", bench, bench.open())
+        broken = OUTPUT / "shaders" / "shaders-broken"
+        shutil.rmtree(broken, ignore_errors=True)
+        shutil.copytree(shaders(), broken)
+        text = (broken / "sheet.wgsl").read_text()
+        (broken / "sheet.wgsl").write_text("fn broken() -> f32 { return missing; }\n" + text)
+        if device.name == "phone":
+            device.pushed.discard(broken.name)
+            device.shell(f"rm -rf {REMOTE}/{broken.name}")
+        expect("a broken shader", ["renderer/src/shaders/sheet.wgsl:1:29", "missing"], lambda: bench.open({}, broken))
+        expect("a value that is no number", ["LANES", "many", "NAME=VALUE"], lambda: bench.open({"LANES": "many"}))
+        expect("too much workgroup memory", ["form_rows", "16384", "GPU limits"], lambda: bench.open({"LANES": "3000"}))
+        expect("a misspelt setting", ["Did you mean LANES?"], lambda: measure([Variant("", bench, bench.open({"LANS": "64"}))], "slider"))
+        expect("a misspelt scenario", ["Did you mean 'slider'?"], lambda: bench.known("slidr"))
+        expect("a panic", ["on purpose", "app/examples/perf/main.rs"], lambda: one.send("fail", how="panic"))
+        expect("an error", ["an error on purpose"], lambda: one.send("fail", how="error"))
+        # It has to go on after all of that.
+        two = Variant("two", bench, bench.open())
+        result = measure([one, two], "slider", 0.02, 3)
+        ratio, error = result.ratio(1)
+        words = verdict(ratio, error, 0.02, device)
+        say(f"   {device.name}: the app against itself: {words}")
+        if abs(ratio - 1) > error + device.copies:
+            problems.append(Failure(f"The app differs from itself on the {device.name}", why=words, look="measure() in scripts/perf"))
+        with Pictures(device) as pictures:
+            pictures.take(one, "slider", file=pictures.file("first"))
+            pictures.keep("first", pictures.folder / "test.png", 1200)
+            against = pictures.send("before", pictures.folder / "test.png")
+            if pictures.explain(one, "slider", against, "test")[0]:
+                problems.append(Failure("A picture differs from itself", look="Pictures in scripts/perf"))
+            if "of the pixels differ" not in (pictures.explain(one, "paper-slider", against, "test")[0] or ""):
+                problems.append(Failure("Another picture goes unnoticed", look="Pictures in scripts/perf"))
+            else:
+                say(f"   {device.name}: another picture is noticed")
+        # The bench must see all work of the GPU, or short bursts look faster than they are.
+        one.send("prepare", scenario="slider")
+        steady = [median(one.send("burst", scenario="slider", first=0, steps=steps)["times"]) for steps in (3, 30) for _ in range(5)]
+        few, many = median(steady[:5]), median(steady[5:])
+        say(f"   {device.name}: a live frame takes {few:.2f} ms in bursts of 3 and {many:.2f} ms in bursts of 30")
+        if abs(few / many - 1) > 0.25:
+            problems.append(Failure(f"The length of a burst changes its times on the {device.name}", why=f"{few:.2f} and {many:.2f} ms",
+                                    look="Stage::burst in app/examples/perf/stage.rs"))
+        expect("a hang", ["hung", "hanging on purpose"], lambda: one.send("fail", how="hang", limit=1))
+    with Bench(device, binary) as bench:
+        one = Variant("one", bench, bench.open())
+        expect("a crash", ["crashed", "SIGABRT"], lambda: one.send("fail", how="crash"))
+    if device.name == "mac" or len(devices(None, lambda *_: None)) == 1:
+        # Two versions of the code have to become two programs, also if the files of both are old.
+        with tempfile.TemporaryDirectory(dir=OUTPUT) as folder:
+            programs = []
+            for text in ("a panic on purpose", "a panic, on purpose"):
+                tree = Path(folder) / "tree"
+                shutil.rmtree(tree, ignore_errors=True)
+                shutil.copytree(checked_out(git("rev-parse", "HEAD").strip()), tree)
+                for part in ("app", "renderer"):
+                    shutil.rmtree(tree / part)
+                    shutil.copytree(ROOT / part, tree / part)
+                for name in ("Cargo.toml", "Cargo.lock"):
+                    shutil.copy(ROOT / name, tree / name)
+                main = tree / "app/examples/perf/main.rs"
+                main.write_text(main.read_text().replace("a panic on purpose", text))
+                for path in tree.rglob("*"):
+                    if path.is_file():
+                        os.utime(path, (1.7e9, 1.7e9))
+                built = build(device, tree)
+                programs.append(built.read_bytes())
+                built.unlink()
+        if programs[0] == programs[1]:
+            problems.append(Failure("Another version of the code gives the same program", look="build() in scripts/perf"))
+        else:
+            say(f"   {device.name}: another version of the code gives another program")
+    return problems
+
+
+def clean(device, options, say):
+    if device.name == "phone":
+        device.shell(f"rm -rf {REMOTE}")
+        say(f"Removed {REMOTE} from the phone")
+    return []
+
+
+# ---- The command line
+
+def devices(names, say):
+    if names:
+        return [{"mac": Mac, "phone": Phone}[name]() for name in names.split(",")]
+    found = [Mac()] if sys.platform == "darwin" else []
+    try:
+        found.append(Phone())
+    except Failure as failure:
+        if not found:
+            raise
+        say(f"Only on the Mac: {failure.why.splitlines()[0]}")
+    return found
+
+
+def everywhere(action, options):
+    """Runs it on all devices at once, and shows one report after the other."""
+    usual = {listing: "mac", record_app: "phone", clean: "phone"}.get(action)
+    found = devices(getattr(options, "on", None) or usual, print)
+    # Cargo would make them wait for each other anyway, and errors in the code show only once.
+    if action not in (record_app, clean):
+        # Commits too, since compiling for one device would slow down a measurement on the other.
+        wanted = variants_of([*options.settings, *filter(None, [options.since])]) if action is compare else []
+        for commit in dict.fromkeys([None, *(commit for *_, commit in wanted)]):
+            for device in found:
+                build(device, checked_out(commit) if commit else ROOT)
+    outcomes = {}
+
+    def work(device):
+        text = io.StringIO()
+        say = (lambda line="": print(line, flush=True)) if len(found) == 1 else (lambda line="": print(line, file=text))
+        try:
+            failures = action(device, options, say)
+        except Failure as failure:
+            failures = [failure]
+        except Exception as error:  # A mistake in this script must not hide behind a thread.
+            import traceback
+            failures = [Failure(f"scripts/perf itself broke on the {device.name}", why=f"{type(error).__name__}: {error}",
+                                trail=traceback.format_exc().strip().splitlines()[-9:-1], look="scripts/perf")]
+        outcomes[device.name] = text.getvalue(), failures
+
+    threads = [threading.Thread(target=work, args=(device,)) for device in found]
+    for thread in threads:
+        thread.start()
+    for device, thread in zip(found, threads):
+        thread.join()
+        print(outcomes[device.name][0], end="", flush=True)
+    failures = [failure for _, found in outcomes.values() for failure in found]
+    for failure in failures:
+        failure.show(print)
+    if not failures:
+        return 0
+    return 1 if all("slower" in f.what or "different" in f.what or "another file" in f.what for f in failures) else 2
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="perf", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    everything = argparse.ArgumentParser(add_help=False)
+    everything.add_argument("--on", metavar="mac|phone", help="only there; otherwise on every connected device")
+
+    def command(name, action, *parents, **options):
+        made = commands.add_parser(name, parents=[*parents], **options)
+        made.set_defaults(action=action)
+        return made
+
+    looks = argparse.ArgumentParser(add_help=False)
+    looks.add_argument("--show", default="auto", metavar="HOW",
+                       help="auto (every time if there are up to 6, quantiles from 20), each, quantiles, histogram, "
+                            "or percentages such as 5,50,95")
+
+    exactness = argparse.ArgumentParser(add_help=False)
+    exactness.add_argument("--error", type=float, default=2, help="stop when the result is this exact, in percent (2)")
+    exactness.add_argument("--seconds", type=float, help="or after this long for each scenario")
+
+    made = command("check", check, everything, exactness, looks)
+    made.add_argument("scenarios", nargs="*")
+    made.add_argument("--allow", type=float, default=5, help="percent that a scenario may become slower (5)")
+    made.add_argument("--accept", action="store_true", help="make these results and pictures the reference")
+    made = command("where", where, everything, looks)
+    made.add_argument("scenario")
+    made.add_argument("--seconds", type=float, default=0.5, help="how long to record (0.5)")
+    made.add_argument("--step", action="store_true", help="also show one typical step from start to end")
+    made = command("pass", one_pass, everything, looks)
+    made.add_argument("name")
+    made.add_argument("settings", nargs="*")
+    made.add_argument("--in", dest="scenario", help="where to take its images from")
+    made.add_argument("--repeat", type=int, default=20)
+    made = command("compare", compare, everything, exactness, looks)
+    made.add_argument("settings", nargs="*")
+    made.add_argument("--since", metavar="COMMIT", help="say how the code differs from this commit or snapshot")
+    made.add_argument("--in", dest="scenarios", action="append", help="a scenario (exact); may be repeated")
+    made.add_argument("--passes", action="store_true", help="also show which passes changed")
+    made = command("overview", overview, everything)
+    made.add_argument("scenarios", nargs="*")
+    made.add_argument("--seconds", type=float, default=0.4, help="how long to record each (0.4)")
+    made = command("snapshot", None)
+    made.add_argument("name")
+    made.add_argument("--of", type=Path, default=ROOT, metavar="FOLDER", help="another copy of the code, such as an experiment")
+    made.add_argument("--force", action="store_true", help="replace the snapshot of that name")
+    made = command("app", record_app, looks)
+    made.add_argument("--app-id", default="dev.grainlegit.test")
+    made.add_argument("--seconds", type=float, help="how long to record, instead of asking")
+    made = command("report", None, looks)
+    made.add_argument("file", type=Path)
+    made = command("history", None, looks)
+    made.add_argument("scenarios", nargs="*")
+    made.add_argument("--last", type=int, default=12)
+    command("list", listing, everything)
+    command("test", test, everything)
+    command("clean", clean)
+    options = parser.parse_args()
+    show = getattr(options, "show", "auto")
+    if show not in ("auto", "each", "quantiles", "histogram") and not re.fullmatch(r"\d+(\.\d+)?(,\d+(\.\d+)?)*", show):
+        parser.error(f"--show can't be {show!r}: use auto, each, quantiles, histogram, or percentages such as 5,50,95")
+    for name in ("error", "allow"):
+        if hasattr(options, name):
+            setattr(options, name, getattr(options, name) / 100)
+    if options.command in ("check", "compare") and options.seconds is None:
+        options.seconds = 0.5 if options.command == "check" else 4.0
+    try:
+        if options.command == "snapshot":
+            return snapshot(options)
+        if options.command == "compare" and not (options.settings or options.since):
+            parser.error("compare needs a SETTING or --since COMMIT")
+        if options.command == "history":
+            return history(options)
+        if options.command == "report":
+            return report(options.file, print, options.show)
+        return everywhere(options.action, options)
+    except Failure as failure:
+        failure.show(print)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

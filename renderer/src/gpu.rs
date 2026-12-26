@@ -2,6 +2,8 @@
 
 use crate::compiled::Compiled;
 use crate::timer::{self, Timer};
+use crate::trace::{self, Passes, span, span_of};
+use crate::tune;
 use bytemuck::Pod;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
@@ -45,7 +47,14 @@ pub type Light = Rc<wgpu::TextureView>;
 /// An 8-bit colour texture written by one stage and read by the next.
 pub type Target = (wgpu::Texture, wgpu::TextureView);
 
+/// Work that the GPU has, and the number that a recording knows it by.
+pub struct Submission {
+    index: wgpu::SubmissionIndex,
+    number: u64,
+}
+
 pub struct Kernel {
+    name: &'static str,
     pub layout: wgpu::BindGroupLayout,
     pub pipeline: wgpu::ComputePipeline,
 }
@@ -88,7 +97,11 @@ impl Kernel {
             },
             cache: gpu.cache(),
         });
-        Self { layout, pipeline }
+        Self {
+            name: entry,
+            layout,
+            pipeline,
+        }
     }
 
     pub fn run(
@@ -103,15 +116,89 @@ impl Kernel {
             layout: &self.layout,
             entries,
         });
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bindings, &[]);
-        pass.dispatch_workgroups(
+        let groups = [
             extent.width.div_ceil(8),
             extent.height.div_ceil(8),
             extent.depth_or_array_layers,
-        );
+        ];
+        self.dispatch(gpu, encoder, &bindings, &[], groups, &|| {
+            let bytes = |entry: &wgpu::BindGroupEntry| match &entry.resource {
+                Resource::TextureView(view) => texture_bytes(view.texture()),
+                _ => 0,
+            };
+            entries.iter().map(bytes).sum()
+        });
     }
+
+    /// Records a pass that reads and writes this many `bytes` of images.
+    pub fn dispatch(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &wgpu::BindGroup,
+        offsets: &[u32],
+        groups: [u32; 3],
+        bytes: &dyn Fn() -> u64,
+    ) {
+        let work = Work {
+            name: self.name,
+            pipeline: self.pipeline.clone(),
+            bindings: bindings.clone(),
+            offsets: offsets.to_vec(),
+            groups,
+            bytes: if trace::on() { bytes() } else { 0 },
+        };
+        work.record(gpu, encoder, work.name, 1);
+        if tune::captures(self.name) {
+            // The largest one, because the others are for charts or the end of a photo.
+            let mut captured = gpu.captured.borrow_mut();
+            let size = |work: &Work| work.groups.iter().map(|&n| u64::from(n)).product::<u64>();
+            if captured
+                .as_ref()
+                .is_none_or(|last| size(&work) > size(last))
+            {
+                *captured = Some(work);
+            }
+        }
+    }
+}
+
+/// A pass with everything it needs.
+pub struct Work {
+    name: &'static str,
+    pipeline: wgpu::ComputePipeline,
+    bindings: wgpu::BindGroup,
+    offsets: Vec<u32>,
+    groups: [u32; 3],
+    bytes: u64,
+}
+
+impl Work {
+    /// Records it, or only a `share` of its rows.
+    fn record(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        name: &'static str,
+        share: u32,
+    ) {
+        let marks = gpu.passes.pass(name, || self.bytes / u64::from(share));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(name),
+            timestamp_writes: marks.as_ref().map(trace::Marks::compute),
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bindings, &self.offsets);
+        let [x, y, z] = self.groups;
+        pass.dispatch_workgroups(x, y.div_ceil(share), z);
+    }
+}
+
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let size = texture.size();
+    let texels =
+        u64::from(size.width) * u64::from(size.height) * u64::from(size.depth_or_array_layers);
+    texels * u64::from(texture.format().block_copy_size(None).unwrap_or(0))
 }
 
 pub struct Gpu {
@@ -125,7 +212,12 @@ pub struct Gpu {
     timer: Option<Timer>,
     pub timed: Cell<bool>,
     compiled: Option<Compiled>,
-    previous_stage: Cell<Option<wgpu::SubmissionIndex>>,
+    pub passes: Rc<Passes>,
+    /// The pass that [tune::captures] chose.
+    captured: RefCell<Option<Work>>,
+    previous_stage: Cell<Option<Submission>>,
+    /// Whether [Self::flush] does nothing, because the work is small.
+    pub whole: Cell<bool>,
     /// Every plate in use or waiting for reuse, the most recently used last. Allocating these
     /// large textures for each frame took longer than the film simulation itself.
     lights: RefCell<Vec<(wgpu::Extent3d, TextureFormat, Light)>>,
@@ -177,6 +269,7 @@ impl Gpu {
         });
         let timer = Timer::new(&device, &queue);
         let compiled = compiled.and_then(|path| Compiled::open(&device, path));
+        let passes = Rc::new(Passes::new(&device, &queue));
         Ok(Self {
             device,
             queue,
@@ -185,7 +278,10 @@ impl Gpu {
             timer,
             timed: Cell::new(false),
             compiled,
+            passes,
+            captured: RefCell::default(),
             previous_stage: Cell::new(None),
+            whole: Cell::new(false),
             lights: RefCell::default(),
             #[cfg(target_os = "android")]
             clock,
@@ -209,17 +305,20 @@ impl Gpu {
         label: &str,
         usage: Usage,
     ) -> wgpu::Texture {
-        self.device.create_texture(&wgpu::TextureDescriptor {
+        let mut span = span("allocate texture");
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: extent,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            format: tune::format(format),
             usage: Usage::TEXTURE_BINDING | usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
-        })
+        });
+        span.bytes(texture_bytes(&texture));
+        texture
     }
 
     pub fn image_extent(&self, [width, height]: [u32; 2]) -> Result<wgpu::Extent3d, String> {
@@ -252,6 +351,7 @@ impl Gpu {
             "source pixels",
             Usage::COPY_DST | Usage::COPY_SRC,
         );
+        let _span = span_of("upload pixels", rgba.len() as u64);
         self.queue.write_texture(
             source.as_image_copy(),
             rgba,
@@ -287,12 +387,15 @@ impl Gpu {
             return Err("Invalid readback region".into());
         }
         let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let bytes = u64::from(stride) * u64::from(height);
+        let allocating = span_of("allocate readback", bytes);
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("photo readback"),
-            size: u64::from(stride) * u64::from(height),
+            size: bytes,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        drop(allocating);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -316,16 +419,15 @@ impl Gpu {
                 depth_or_array_layers: 1,
             },
         );
-        let submission = self.queue.submit([encoder.finish()]).ok_or(SUBMIT_FAILED)?;
+        let submission = self.submit(encoder).ok_or(SUBMIT_FAILED)?;
         let (send, receive) = std::sync::mpsc::channel();
         readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = send.send(result);
             });
-        self.device
-            .poll(wait_for(submission))
-            .map_err(|error| format!("{error:?}"))?;
+        self.wait(submission)?;
+        self.passes.collect_if_full();
         receive
             .recv()
             .map_err(|error| error.to_string())?
@@ -334,6 +436,7 @@ impl Gpu {
             .slice(..)
             .get_mapped_range()
             .map_err(|error| error.to_string())?;
+        let _span = span_of("read back pixels", bytes);
         let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
         for row in rgba.chunks_exact(stride as usize) {
             for pixel in row[..width as usize * 4].chunks_exact(4) {
@@ -343,6 +446,25 @@ impl Gpu {
         Ok(pixels)
     }
 
+    /// Hands everything recorded in an encoder to the GPU.
+    pub fn submit(&self, encoder: wgpu::CommandEncoder) -> Option<Submission> {
+        let _span = span("submit");
+        let commands = encoder.finish();
+        let number = self.passes.submit();
+        let index = self.queue.submit([commands])?;
+        Some(Submission { index, number })
+    }
+
+    /// Blocks until the GPU has finished a submission.
+    pub fn wait(&self, submission: Submission) -> Result<(), String> {
+        let _span = span("wait for GPU");
+        self.device
+            .poll(wait_for(submission.index))
+            .map_err(|error| format!("GPU completion failed {error:?}"))?;
+        self.passes.done(submission.number);
+        Ok(())
+    }
+
     pub fn color_target(&self, extent: wgpu::Extent3d) -> Target {
         let usage = Usage::STORAGE_BINDING | Usage::COPY_SRC;
         let texture = self.texture(extent, COLOR, "graded source", usage);
@@ -350,13 +472,37 @@ impl Gpu {
         (texture, view)
     }
 
+    /// Runs the captured pass alone, whole and with a half and a quarter of its rows. A recording
+    /// then has the times.
+    #[cfg(feature = "tune")]
+    pub fn replay(&self, count: u32) -> Result<(), String> {
+        let captured = self.captured.borrow();
+        let work = captured.as_ref().ok_or("Nothing ran the chosen pass")?;
+        let parts = [1, 2, 4].map(|share| {
+            // A bench ends soon, and there are few of these.
+            let name: &'static str = format!("{} 1/{share}", work.name).leak();
+            (name, share)
+        });
+        for (name, share) in (0..count).flat_map(|_| parts) {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            work.record(self, &mut encoder, name, share);
+            self.finish(encoder)?;
+        }
+        Ok(())
+    }
+
     /// Submits the last work of a render, and waits until the GPU has done it.
     pub fn finish(&self, encoder: wgpu::CommandEncoder) -> Result<(), String> {
-        let submission = self.queue.submit([encoder.finish()]).ok_or(SUBMIT_FAILED)?;
-        self.device
-            .poll(wait_for(submission))
-            .map(|_| ())
-            .map_err(|error| format!("GPU completion failed {error:?}"))
+        let submission = self.submit(encoder).ok_or(SUBMIT_FAILED)?;
+        self.wait(submission)?;
+        self.passes.collect_if_full();
+        Ok(())
+    }
+
+    /// Submits the work recorded so far, so that the GPU can begin with it.
+    pub fn send(&self, encoder: &mut wgpu::CommandEncoder) {
+        let next = self.device.create_command_encoder(&Default::default());
+        self.submit(std::mem::replace(encoder, next));
     }
 
     /// Submits the work recorded so far and waits for the stage before it. An exact preview takes
@@ -364,16 +510,17 @@ impl Gpu {
     /// UI can only draw between stages that are not yet submitted. Keeping one stage queued stops
     /// the GPU from idling, and dropping its clock, between stages.
     pub fn flush(&self, encoder: &mut wgpu::CommandEncoder) {
+        if self.whole.get() {
+            return;
+        }
         let label = Some("film stage");
         let next = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
-        let submitted = self
-            .queue
-            .submit([std::mem::replace(encoder, next).finish()]);
+        let submitted = self.submit(std::mem::replace(encoder, next));
         // A failed wait surfaces again at the final completion wait of the frame.
         if let Some(previous) = self.previous_stage.replace(submitted) {
-            let _ = self.device.poll(wait_for(previous));
+            let _ = self.wait(previous);
         }
     }
 
@@ -402,6 +549,11 @@ impl Gpu {
         self.pooled(extent, LINEAR)
     }
 
+    /// For shares from 0 to 1.
+    pub fn color(&self, extent: wgpu::Extent3d) -> Light {
+        self.pooled(extent, COLOR)
+    }
+
     /// For how the threads of a cloth lie.
     pub fn signed(&self, extent: wgpu::Extent3d) -> Light {
         self.pooled(extent, SIGNED)
@@ -412,7 +564,8 @@ impl Gpu {
         let spare = |(size, kind, light): &(wgpu::Extent3d, TextureFormat, Light)| {
             *size == extent && *kind == format && Rc::strong_count(light) == 1
         };
-        let item = if let Some(index) = lights.iter().position(spare) {
+        let found = lights.iter().position(spare);
+        let item = if let Some(index) = found.filter(|_| !tune::capturing()) {
             lights.remove(index)
         } else {
             let usage = Usage::STORAGE_BINDING;
@@ -473,6 +626,7 @@ impl Gpu {
     }
 
     pub fn buffer(&self, label: &str, usage: wgpu::BufferUsages, contents: &[u8]) -> wgpu::Buffer {
+        let _span = span_of("upload buffer", contents.len() as u64);
         self.device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -490,7 +644,12 @@ fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     } else {
         wgpu::Features::empty()
     };
-    timer | features & wgpu::Features::PIPELINE_CACHE
+    let passes = if trace::on() {
+        features & wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::empty()
+    };
+    timer | passes | features & wgpu::Features::PIPELINE_CACHE
 }
 
 pub fn sample(filterable: bool) -> wgpu::BindingType {
@@ -504,7 +663,7 @@ pub fn sample(filterable: bool) -> wgpu::BindingType {
 pub fn write(format: TextureFormat) -> wgpu::BindingType {
     wgpu::BindingType::StorageTexture {
         access: wgpu::StorageTextureAccess::WriteOnly,
-        format,
+        format: tune::format(format),
         view_dimension: wgpu::TextureViewDimension::D2,
     }
 }

@@ -16,7 +16,7 @@ struct LensUniform {
     frame_size: [u32; 2],
     effects: LensEffects,
     radius: f32,
-    unused: [f32; 3],
+    unused: [f32; 2],
 }
 
 pub struct LensLight {
@@ -41,7 +41,7 @@ pub struct LensPipeline {
 impl LensPipeline {
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/lens.wgsl"));
+        let shader = device.create_shader_module(crate::tune::shader!("lens.wgsl"));
         let sampler_type = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let map = [(0, sample(true)), (5, write(MAP_FORMAT)), (7, sampler_type)];
         Self {
@@ -220,7 +220,7 @@ impl LensPipeline {
             frame_size,
             effects,
             radius: softness_radius(frame_size),
-            unused: [0.0; 3],
+            unused: [0.0; 2],
         });
         let (glow, highlight) = light.map_or((source, &self.empty_highlight), |light| {
             (&light.glow, &light.highlight)
@@ -259,7 +259,7 @@ impl LensPipeline {
             frame_size,
             effects,
             radius: softness_radius(frame_size),
-            unused: [0.0; 3],
+            unused: [0.0; 2],
         });
         let (glow, highlight) = light.map_or((source, &self.empty_highlight), |light| {
             (&light.glow, &light.highlight)

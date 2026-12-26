@@ -51,7 +51,7 @@ impl Ui {
                 self.crop_hold.jump(0.0);
             }
             Action::AutoGrain => {
-                let frame = self.frame();
+                let frame = self.picture();
                 let state = &mut self.state;
                 state.commit(state.edit.auto_grain(frame));
                 state.tool = Tool::GrainSize;
@@ -90,6 +90,29 @@ impl Ui {
             Action::Format(format) => {
                 let mut edit = state.edit.clone();
                 edit.format = format;
+                state.commit(edit);
+                state.sheet = None;
+            }
+            Action::BorderStyle => {
+                let mut edit = state.edit.clone();
+                edit.mounted.exposed ^= true;
+                state.commit(edit);
+            }
+            Action::Place => {
+                let mut edit = state.edit.clone();
+                edit.mounted.placed += 1;
+                state.commit(edit);
+            }
+            Action::Fold(folds) => {
+                state.fold(folds);
+                if folds > 0 {
+                    // The slider for the wear is close to the end. The layout stops there.
+                    self.rows[Panel::Print as usize].offset = f32::MAX;
+                }
+            }
+            Action::Ground(ground) => {
+                let mut edit = state.edit.clone();
+                edit.mounted.ground = ground;
                 state.commit(edit);
                 state.sheet = None;
             }
@@ -176,9 +199,11 @@ impl Ui {
         true
     }
 
+    /// `at` is a pixel of the picture, without its border.
     pub fn set_sample(&mut self, at: [u32; 2], measured: Result<Sample, String>) {
+        let inset = self.inset();
         if let Some(Mode::Balance { point, sample }) = &mut self.state.mode
-            && *point == Some(at)
+            && *point == Some(at.map(|v| v + inset))
         {
             match measured {
                 Ok(measured) => {

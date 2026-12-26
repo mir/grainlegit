@@ -8,16 +8,19 @@ use crate::geometry::Geometry;
 use crate::photo::{self, Detail, DetailKey, Nearby, Photo, Read};
 use crate::scene::Scene;
 use android_activity::ndk::native_window::NativeWindow;
+use grainlegit_renderer::trace::span;
 use grainlegit_renderer::{Edit, Export, interrupt};
 use raw_window_handle::{AndroidDisplayHandle, AndroidNdkWindowHandle};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long the picture rests before the exact grain replaces the approximate one.
 const REFINE_DELAY: Duration = Duration::from_millis(120);
+/// How long nothing happens before a recording is saved, which would disturb it.
+const SAVE_TRACE_DELAY: Duration = Duration::from_millis(500);
 
 pub enum Message {
     Window(NativeWindow),
@@ -93,6 +96,8 @@ pub struct Renderer {
     unavailable: Option<DetailKey>,
     /// The file for compiled shaders.
     compiled: PathBuf,
+    /// The file for a recording of the CPU and the GPU, if there is one.
+    recording: Option<PathBuf>,
     screen: Option<Screen>,
     gpu: Option<Gpu>,
     photo: Option<Photo>,
@@ -110,6 +115,7 @@ impl Renderer {
         sender: Sender<Message>,
         tell: Arc<dyn Fn(News) + Send + Sync>,
         compiled: PathBuf,
+        recording: Option<PathBuf>,
     ) -> Self {
         Self {
             tell,
@@ -122,6 +128,7 @@ impl Renderer {
             requested: None,
             unavailable: None,
             compiled,
+            recording,
             screen: None,
             gpu: None,
             photo: None,
@@ -146,11 +153,16 @@ impl Renderer {
             {
                 engine.lower_clock();
             }
+            let waiting = span("wait for work");
             let first = match refine {
                 Some(at) => receiver.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None if thumbnails || waits => receiver.recv_timeout(Duration::ZERO),
-                None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                None => self
+                    .quiet(receiver)
+                    .unwrap_or_else(|| receiver.recv())
+                    .map_err(|_| RecvTimeoutError::Disconnected),
             };
+            drop(waiting);
             let changed = match first {
                 Ok(message) => {
                     interrupt(false);
@@ -211,6 +223,22 @@ impl Renderer {
                 .is_some_and(|scene| scene.thumbnails.is_some());
             thumbnails = sheet && (changed || thumbnails);
         }
+    }
+
+    /// Saves the recording if no message comes for a while, or returns the message.
+    fn quiet(&self, receiver: &Receiver<Message>) -> Option<Result<Message, RecvError>> {
+        let (Some(path), Some(Gpu { engine, .. })) = (&self.recording, &self.gpu) else {
+            return None;
+        };
+        match receiver.recv_timeout(SAVE_TRACE_DELAY) {
+            Ok(message) => return Some(Ok(message)),
+            Err(RecvTimeoutError::Disconnected) => return Some(Err(RecvError)),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if let Err(error) = engine.save_trace(path) {
+            log(&format!("Recording failed: {error}"));
+        }
+        None
     }
 
     /// Renders one more thumbnail, and returns whether there was one.
@@ -440,6 +468,7 @@ impl Renderer {
         let film = start.elapsed();
         if grain != Grain::Stopped {
             use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Suboptimal, Success};
+            let waiting = span("wait for screen");
             let texture = match screen.surface.get_current_texture() {
                 Outdated | Lost => {
                     screen.surface.configure(engine.device(), &screen.config);
@@ -447,11 +476,13 @@ impl Renderer {
                 }
                 texture => texture,
             };
+            drop(waiting);
             let texture = match texture {
                 Success(texture) | Suboptimal(texture) => texture,
                 status => return Err(format!("no surface texture: {status:?}")),
             };
             engine.paint(scene, &texture.texture.create_view(&Default::default()));
+            let _span = span("present");
             engine.queue().present(texture);
         }
         self.timing

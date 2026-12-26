@@ -2,12 +2,15 @@
 
 use crate::edit::{Adjust, Edit, Lens};
 use crate::gain::{Gain, StoredGain};
-use crate::gpu::INTERRUPTED;
+use crate::gpu::{INTERRUPTED, SUBMIT_FAILED, Submission};
 use crate::lens::LensLight;
-use crate::memo::Memo;
+use crate::memo::{Memo, Recent};
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
+use crate::trace::Passes;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 /// The even tone that a close-up prints: pale enough for the sheet to show, and dark enough for the
 /// dye on it. And that of its darker part, if it has one.
@@ -37,6 +40,8 @@ pub enum Subject {
     Lines,
     /// A whole frame with an evenly lit wall of tiles.
     Wall,
+    /// The same with strong colours and pale joints.
+    Mosaic,
     /// A whole frame with lamps in the dark.
     Lamps,
     /// A whole frame with a bright window in a dark room.
@@ -67,7 +72,7 @@ const GRAIN_FRAME: u32 = 14000;
 impl Subject {
     /// Whether it is a frame, and not a piece of one.
     fn whole(self) -> bool {
-        matches!(self, Self::Wall | Self::Lamps | Self::Window)
+        matches!(self, Self::Wall | Self::Mosaic | Self::Lamps | Self::Window)
     }
 
     fn colour(self, [x, y]: [u32; 2], [width, height]: [u32; 2]) -> [u8; 3] {
@@ -108,6 +113,13 @@ impl Subject {
                     5 => [132, 158, 178],
                     _ => grey(176),
                 }
+            }
+            Self::Mosaic => {
+                let tile = height / 8;
+                if x % tile < 3 || y % tile < 3 {
+                    return grey(236);
+                }
+                COLOURS[((x / tile + y / tile * 2) % 6) as usize]
             }
             Self::Window => {
                 let [across, down] = [100 * x / width, 100 * y / height];
@@ -153,10 +165,6 @@ impl Subject {
         if !self.whole() {
             own.lens = Lens::default();
         }
-        if self == Self::Window {
-            // Haze is easiest to see where nothing else darkens the room.
-            own.lens.vignette = 0.0;
-        }
         if self == Self::Grain {
             own.film.paper_texture = 0.0;
         }
@@ -177,9 +185,11 @@ pub struct Pixels<'a> {
 pub struct Tile<'a> {
     /// Nothing where the frame reaches past the photo.
     pub pixels: Option<Pixels<'a>>,
-    /// Left, top, width and height of the pixels to read.
+    /// Left, top, width and height of the pixels to read, in the frame with its border; see
+    /// [Edit::framed].
     pub area: [u32; 4],
-    /// The same for the pixels to develop, which reach further by [Edit::padding].
+    /// The same for the pixels to develop, in the frame without its border. They reach further by
+    /// [Edit::padding].
     pub outer: [u32; 4],
     /// From pixels of `outer` to `pixels`.
     pub matrix: [f32; 9],
@@ -217,6 +227,13 @@ pub struct Film {
     base: Option<Base>,
     photo: Option<Photo>,
     stages: Vec<(&'static str, f64)>,
+    /// The pictures of the last charts, before their edit.
+    charts: RefCell<Recent<(Subject, [u32; 2], [u32; 2]), Image, 3>>,
+    /// Charts that the GPU gets together with the next live frame. Each submission to an idle GPU
+    /// takes a while to start.
+    recorded: Option<wgpu::CommandEncoder>,
+    /// The last live frame, which the GPU may still work on.
+    ahead: Option<Submission>,
 }
 
 impl Film {
@@ -235,6 +252,9 @@ impl Film {
             base: None,
             photo: None,
             stages: Vec::new(),
+            charts: RefCell::default(),
+            recorded: None,
+            ahead: None,
         })
     }
 
@@ -323,7 +343,7 @@ impl Film {
             extent,
             matrix,
         )?;
-        self.pipeline.gpu.queue.submit([encoder.finish()]);
+        self.pipeline.gpu.submit(encoder);
         let mut image = self.pipeline.image(texture, origin);
         image.interactive = true;
         if let Some(gain) = &base.gain {
@@ -343,10 +363,12 @@ impl Film {
     ) -> Result<(), String> {
         self.photo = None;
         let base = self.base.as_ref().ok_or("No photo is open")?;
+        let mut fit = self.warp(base, extent, matrix, [0, 0])?;
+        fit.roomy = true;
         self.photo = Some(Photo {
             size,
             seed: base.seed,
-            fit: self.warp(base, extent, matrix, [0, 0])?,
+            fit,
             detail: None,
             lens_light: Memo::default(),
         });
@@ -396,15 +418,62 @@ impl Film {
         )
     }
 
-    /// Renders a close-up with `extent` pixels.
+    fn encoder(&self) -> wgpu::CommandEncoder {
+        self.device().create_command_encoder(&Default::default())
+    }
+
+    /// Records a close-up like [Self::close_up], for [Self::develop] or [Self::send].
+    pub fn chart(
+        &mut self,
+        target: wgpu::TexelCopyTextureInfo,
+        close_up: &CloseUp,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        let mut encoder = self.recorded.take().unwrap_or_else(|| self.encoder());
+        self.pipeline.gpu.whole.set(true);
+        let result = self.record_close_up(&mut encoder, target, close_up, extent);
+        self.pipeline.gpu.whole.set(false);
+        self.recorded = Some(encoder);
+        result
+    }
+
+    /// Hands recorded charts to the GPU, if no frame follows that would.
+    pub fn send(&mut self) {
+        if let Some(encoder) = self.recorded.take() {
+            self.pipeline.gpu.submit(encoder);
+        }
+    }
+
+    /// Waits until the GPU has done all live frames, and returns whether there were any.
+    pub fn settle(&mut self) -> Result<bool, String> {
+        let Some(ahead) = self.ahead.take() else {
+            return Ok(false);
+        };
+        self.pipeline.gpu.wait(ahead)?;
+        Ok(true)
+    }
+
+    /// Renders a close-up with `extent` pixels, and waits for the GPU.
     pub fn close_up(
         &self,
         target: wgpu::TexelCopyTextureInfo,
         close_up: &CloseUp,
         extent: [u32; 2],
     ) -> Result<(), String> {
+        let mut encoder = self.encoder();
+        self.record_close_up(&mut encoder, target, close_up, extent)?;
+        self.pipeline.gpu.finish(encoder)
+    }
+
+    fn record_close_up(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: wgpu::TexelCopyTextureInfo,
+        close_up: &CloseUp,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
         let subject = close_up.subject;
-        let edit = subject.edit(&close_up.edit);
+        let edit = subject.edit(&close_up.edit).unmounted();
         let whole = subject.whole();
         let (frame, origin) = match subject {
             Subject::Sheet { pitch, .. } => {
@@ -427,27 +496,32 @@ impl Film {
                 ([frame; 2], extent.map(|side| (frame - side) / 2))
             }
         };
+        let mut charts = self.charts.borrow_mut();
+        let image = charts.get_or_make((subject, extent, origin), || {
+            Ok::<_, String>(self.pipeline.image(self.picture(subject, extent)?, origin))
+        })?;
+        let light = whole.then(|| self.light(encoder, image, &edit)).flatten();
+        let light = light.as_ref();
+        self.pipeline
+            .render_to(encoder, target, image, &edit, frame, CLOSE_UP_SEED, light)
+    }
+
+    /// Draws what a close-up shows.
+    fn picture(&self, subject: Subject, extent: [u32; 2]) -> Result<wgpu::Texture, String> {
         let [width, height] = extent;
+        let drawing = crate::trace::span("draw chart");
         let rgba: Vec<u8> = (0..width * height)
             .flat_map(|i| {
                 let [r, g, b] = subject.colour([i % width, i / width], extent);
                 [r, g, b, 255]
             })
             .collect();
-        let texture = self.upload(&Pixels {
+        drop(drawing);
+        self.upload(&Pixels {
             extent,
             rgba: &rgba,
             region: [0, 0, width, height],
-        })?;
-        let mut image = self.pipeline.image(texture, origin);
-        let light = if whole {
-            self.light(&image, &edit)
-        } else {
-            None
-        };
-        let light = light.as_ref();
-        self.pipeline
-            .render_to(target, &mut image, &edit, frame, CLOSE_UP_SEED, light)
+        })
     }
 
     /// Renders a photo that is not open like [Self::frame] and [Self::develop] would.
@@ -475,26 +549,23 @@ impl Film {
         matrix: [f32; 9],
     ) -> Result<(), String> {
         let mut image = self.warp(base, extent, matrix, [0, 0])?;
-        let light = self.light(&image, edit);
+        let mut encoder = self.encoder();
+        let light = self.light(&mut encoder, &image, edit);
+        let (seed, light) = (base.seed, light.as_ref());
         self.pipeline
-            .render_to(target, &mut image, edit, extent, base.seed, light.as_ref())
+            .render_to(&mut encoder, target, &mut image, edit, extent, seed, light)?;
+        self.pipeline.gpu.finish(encoder)
     }
 
-    fn light(&self, frame: &Image, edit: &Edit) -> Option<LensLight> {
+    fn light(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Image,
+        edit: &Edit,
+    ) -> Option<LensLight> {
         edit.needs_light().then(|| {
-            let mut encoder = self
-                .pipeline
-                .gpu
-                .device
-                .create_command_encoder(&Default::default());
-            let light = self.pipeline.prepare_lens_light(
-                &mut encoder,
-                frame,
-                &edit.adjust,
-                edit.film.film_model,
-            );
-            self.pipeline.gpu.queue.submit([encoder.finish()]);
-            light
+            self.pipeline
+                .prepare_lens_light(encoder, frame, &edit.adjust, edit.film.film_model)
         })
     }
 
@@ -508,12 +579,16 @@ impl Film {
         matrix: [f32; 9],
     ) -> Result<Export, String> {
         let base = self.base.as_ref().ok_or("No photo is open")?;
+        let frame = self.warp(base, extent, matrix, [0, 0])?;
+        let mut encoder = self.encoder();
+        let light = self.light(&mut encoder, &frame, &edit);
+        self.pipeline.gpu.submit(encoder);
         Ok(Export {
             edit,
             size,
             seed: base.seed,
             gain: base.gain.clone(),
-            light: self.light(&self.warp(base, extent, matrix, [0, 0])?, &edit),
+            light,
         })
     }
 
@@ -537,35 +612,43 @@ impl Film {
             [outer_width, outer_height],
             tile.matrix,
         )?;
-        self.pipeline.gpu.queue.submit([encoder.finish()]);
+        self.pipeline.gpu.submit(encoder);
         let mut image = self.pipeline.image(texture, [outer_left, outer_top]);
         if let (Some(gain), Some(pixels)) = (&export.gain, &tile.pixels) {
             image.gain = Some(gain.place(tile.matrix, pixels.extent, pixels.region)?);
         }
         let [left, top, width, height] = tile.area;
+        let inset = export.edit.inset(export.size) as i32;
+        let extent = [outer_width, outer_height];
+        let corner = export
+            .edit
+            .region(image.origin, extent, export.size, image.roomy)
+            .map_or(image.origin.map(|v| v as i32), |region| region.origin);
+        let [left, top] = [(left, 0), (top, 1)].map(|(at, i)| at as i32 - inset - corner[i]);
         self.pipeline.read_rgb(
             &mut image,
             &export.edit,
             export.size,
             export.seed,
-            [left - outer_left, top - outer_top, width, height],
+            [left as u32, top as u32, width, height],
             export.light.as_ref(),
         )
     }
 
-    /// Develops the photo and waits for the GPU. A live render follows a moving slider.
+    /// Develops the photo. A live render follows a moving slider: it waits only for the one before
+    /// it, so that the CPU can prepare a frame while the GPU works on another. After an exact one
+    /// the GPU is done.
     pub fn develop(&mut self, edit: Edit, view: &View, live: bool) -> Result<Developed, String> {
-        let mut encoder =
-            self.pipeline
-                .gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("film"),
-                });
+        if !live {
+            // An exact render may stop and drop what it recorded.
+            self.send();
+        }
+        let mut encoder = self.recorded.take().unwrap_or_else(|| self.encoder());
         if let Some(timer) = self.pipeline.gpu.timer() {
             timer.begin(&mut encoder);
         }
         self.pipeline.gpu.interruptible.set(!live);
+        let recording = crate::trace::span("record film");
         let prepared = self.presenter.prepare(
             &self.pipeline,
             &mut encoder,
@@ -574,16 +657,35 @@ impl Film {
             view,
             live,
         );
+        drop(recording);
         self.pipeline.gpu.interruptible.set(false);
         let prepared = match prepared {
-            Err(error) if error == INTERRUPTED => return Ok(Developed::Stopped),
-            prepared => prepared?,
+            Err(error) if error == INTERRUPTED => {
+                self.pipeline.gpu.passes.abandon();
+                return Ok(Developed::Stopped);
+            }
+            Err(error) => {
+                // It may have a chart, which would not come again.
+                self.pipeline.gpu.submit(encoder);
+                return Err(error);
+            }
+            Ok(prepared) => prepared,
         };
         if let Some(timer) = self.pipeline.gpu.timer() {
             timer.end(&mut encoder);
         }
-        self.pipeline.gpu.finish(encoder)?;
-        if let Some(timer) = self.pipeline.gpu.timer() {
+        let gpu = &self.pipeline.gpu;
+        // The times of a frame can only be read once it is done.
+        if live && gpu.timer().is_none() {
+            let before = self.ahead.take();
+            before.map_or(Ok(()), |before| gpu.wait(before))?;
+            self.ahead = Some(gpu.submit(encoder).ok_or(SUBMIT_FAILED)?);
+            gpu.passes.collect_if_full();
+        } else {
+            gpu.finish(encoder)?;
+            self.ahead = None;
+        }
+        if let Some(timer) = gpu.timer() {
             self.stages = timer.read(self.device());
         }
         Ok(if prepared.live {
@@ -599,7 +701,24 @@ impl Film {
         target: &wgpu::TextureView,
         photo: Option<&wgpu::BindGroup>,
     ) {
-        self.presenter.draw(encoder, target, photo);
+        let marks = self.passes().pass("present photo", || 0);
+        self.presenter.draw(encoder, target, photo, marks.as_ref());
+    }
+
+    /// Hands work of the app to the GPU.
+    pub fn submit(&self, encoder: wgpu::CommandEncoder) {
+        self.pipeline.gpu.submit(encoder);
+    }
+
+    /// Runs the captured pass alone; see [crate::tune].
+    #[cfg(feature = "tune")]
+    pub fn replay(&self, count: u32) -> Result<(), String> {
+        self.pipeline.gpu.replay(count)
+    }
+
+    /// Times the passes of the app.
+    pub fn passes(&self) -> &Rc<Passes> {
+        &self.pipeline.gpu.passes
     }
 
     /// Every render raises the GPU's clock. This lowers it again, once no other follows soon.

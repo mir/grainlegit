@@ -24,7 +24,8 @@ struct ViewUniform {
 pub struct View {
     /// Size of the render target.
     pub viewport: [u32; 2],
-    /// Source pixel in the middle of the target.
+    /// Pixel in the middle of the target, of the frame with its border; see [Edit::framed]. While
+    /// cropping, there is no border.
     pub center: [f32; 2],
     /// Target pixels per source pixel.
     pub scale: f32,
@@ -56,12 +57,14 @@ impl Photo {
         let Ok(pad) = edit.padding(self.size) else {
             return false;
         };
+        let inset = edit.inset(self.size) as f32;
         (0..2).all(|axis| {
             let half = view.viewport[axis] as f32 / (2.0 * view.scale);
-            let left = (view.center[axis] - half).floor().max(0.0);
-            let right = (view.center[axis] + half)
-                .ceil()
-                .min(self.size[axis] as f32);
+            // The pixels of the picture, of which a border needs at least the closest.
+            let most = self.size[axis] as f32;
+            let center = view.center[axis] - inset;
+            let left = (center - half).floor().clamp(0.0, most - 1.0);
+            let right = (center + half).ceil().clamp(1.0, most);
             let origin = image.origin[axis];
             let end = origin + extent[axis];
             let safe_left = if origin == 0 { 0 } else { origin + pad };
@@ -107,7 +110,7 @@ impl Presenter {
             bind_group_layouts: &[Some(&labels)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/present.wgsl"));
+        let shader = device.create_shader_module(crate::tune::shader!("present.wgsl"));
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("photo presentation"),
             layout: Some(&layout),
@@ -171,13 +174,14 @@ impl Presenter {
                     .detail
                     .as_ref()
                     .is_some_and(|image| photo.covers_viewport(image, edit, view));
-            let (image, span, frame_size) = if detail {
-                let image = photo.detail.as_mut().unwrap();
-                let span = [image.extent.width, image.extent.height];
-                (image, span, photo.size)
+            let inset = edit.inset(photo.size) as f32;
+            // Pixels of the frame for each of the image.
+            let (image, step, frame_size) = if detail {
+                (photo.detail.as_mut().unwrap(), [1.0; 2], photo.size)
             } else {
-                let extent = photo.fit.extent;
-                (&mut photo.fit, photo.size, [extent.width, extent.height])
+                let extent = [photo.fit.extent.width, photo.fit.extent.height];
+                let step = [0, 1].map(|i| photo.size[i] as f32 / extent[i] as f32);
+                (&mut photo.fit, step, extent)
             };
             if !original {
                 let light = photo.lens_light.value();
@@ -190,12 +194,28 @@ impl Presenter {
             let [a, b, c, d, e, f, g, h, i] = view
                 .warp
                 .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+            // The photo without its edit has no border.
+            let (corner, shown, inset) = if original {
+                (image.origin.map(|v| v as i32), image.extent, 0.0)
+            } else {
+                (image.corner(), image.shown(), inset)
+            };
+            let full_size = if original {
+                photo.size
+            } else {
+                edit.framed(photo.size)
+            };
+            let aside = if original {
+                edit.inset(photo.size) as f32
+            } else {
+                0.0
+            };
             let uniform = ViewUniform {
                 viewport_center: view.viewport.map(|v| v as f32 * 0.5),
-                image_center: view.center,
-                full_size: photo.size.map(|v| v as f32),
-                texture_origin: image.origin.map(|v| v as f32),
-                texture_span: span.map(|v| v as f32),
+                image_center: view.center.map(|v| v - aside),
+                full_size: full_size.map(|v| v as f32),
+                texture_origin: [0, 1].map(|i| corner[i] as f32 * step[i] + inset),
+                texture_span: [shown.width as f32 * step[0], shown.height as f32 * step[1]],
                 scale: view.scale,
                 srgb_surface: u32::from(self.srgb),
                 preview_to_source: [[a, b, c, 0.0], [d, e, f, 0.0], [g, h, i, 0.0]],
@@ -231,6 +251,7 @@ impl Presenter {
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         bindings: Option<&wgpu::BindGroup>,
+        marks: Option<&crate::trace::Marks>,
     ) {
         // Match the #101010 editor background where the photo does not fill the viewport.
         let grey: f64 = 16.0 / 255.0;
@@ -255,6 +276,7 @@ impl Presenter {
                     store: wgpu::StoreOp::Store,
                 },
             })],
+            timestamp_writes: marks.map(crate::trace::Marks::render),
             ..Default::default()
         });
         if let Some(bindings) = bindings {

@@ -444,7 +444,7 @@ pub struct Params {
     film: f32,
     film_start: f32,
     film_scale: f32,
-    relief: f32,
+    pub relief: f32,
     glow: f32,
     /// How much wider the sheen is across the warp than along it. Zero for sheets without threads.
     combed: f32,
@@ -452,6 +452,15 @@ pub struct Params {
     /// How far ink runs along a thread, and to its middle for each thread of the warp and the weft
     /// that it is away from there, in pixels. Then the density of the colour of the threads.
     wick: [f32; 4],
+    pub inset: [i32; 2],
+    /// What is exposed around the picture: nothing, 1 for a filed carrier, or 2 for all of it.
+    pub exposed: u32,
+    /// Millimetres in a pixel, and in the picture.
+    pitch: f32,
+    pub size: [f32; 2],
+    unused_too: [f32; 2],
+    pub ground: [f32; 4],
+    pub core: [f32; 4],
 }
 
 pub struct Print {
@@ -475,6 +484,11 @@ impl Print {
     pub fn stained(&self) -> bool {
         self.params.wick[3] > 0.0
     }
+}
+
+/// Millimetres of the print in a pixel of a frame whose longer side has `edge` pixels.
+pub fn pitch_mm(edge: u32, settings: &Settings) -> f64 {
+    pitch(edge, settings) / 1000.0
 }
 
 /// Micrometres of the print in a pixel.
@@ -539,6 +553,7 @@ pub fn padding(edge: u32, settings: &Settings) -> u32 {
 /// that were made before papers were simulated.
 pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
     let paper = &paper(settings)?;
+    let _span = crate::trace::span("print tables");
     let mill = |settings: &Settings| {
         let pitch = pitch(edge, settings) / 1000.0;
         mill::sheet(
@@ -711,6 +726,13 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             combed: paper.combed as f32,
             unused: 0.0,
             wick: wick(edge, settings, paper).map(|value| value as f32),
+            inset: [0; 2],
+            exposed: 0,
+            pitch: (pitch / 1000.0) as f32,
+            size: [0.0; 2],
+            unused_too: [0.0; 2],
+            ground: [0.0; 4],
+            core: [0.0; 4],
         },
         uneven: sheet
             .as_ref()
@@ -1360,5 +1382,33 @@ mod tests {
             assert_eq!(padding(8160, &settings), reach as u32);
         }
         assert_eq!(padding(8160, &Settings::default()), 0);
+    }
+
+    /// The pipeline keeps prints while the exposure of the film changes.
+    #[test]
+    fn prints_do_not_depend_on_the_exposure_of_the_film() {
+        for film_model in 3..=crate::settings::FILM_MODEL {
+            for paper in 1..=PAPERS.len() as u32 {
+                let [usual, bright] = [0.0, 1.5].map(|exposure| {
+                    let settings = Settings {
+                        film_model,
+                        paper,
+                        paper_strength: 1.0,
+                        exposure,
+                        ..Settings::default()
+                    };
+                    let print = print(1600, &settings).expect("a print");
+                    let params = bytemuck::bytes_of(&print.params).to_vec();
+                    (
+                        params,
+                        print.curves,
+                        print.sheet,
+                        print.uneven,
+                        print.spreads,
+                    )
+                });
+                assert!(usual == bright, "paper {paper} of film model {film_model}");
+            }
+        }
     }
 }

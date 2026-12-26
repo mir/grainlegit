@@ -3,8 +3,8 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    Adjust, Edit as Native, FILM_MODEL, FILTERS, Lens, Making, PAPERS, Settings, auto_grain_size,
-    negative_stocks,
+    Adjust, Edit as Native, FILM_MODEL, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, PAPERS,
+    Settings, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -113,6 +113,9 @@ tools! {
     PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
     PaperPress "Press" -1.0 1.0 0.0 40 "" false;
     PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
+    Border "Border" 0.0 20.0 0.0 40 " mm" false;
+    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true;
+    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false;
     ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true;
     ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false;
     ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false;
@@ -190,10 +193,16 @@ impl Tool {
             Tool::PaperPress if value < -0.005 => format!("Hot {}%", round(-value * 100.0)),
             Tool::PaperPress if value > 0.005 => format!("Rough {}%", round(value * 100.0)),
             Tool::PaperPress => "As made".into(),
+            Tool::Border if value == 0.0 => "Off".into(),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
             _ => format!("{}%", round(value * 100.0) + 0.0),
         }
+    }
+
+    /// Whether it is about the border and the folds, which stay when the look changes.
+    pub fn mounts(self) -> bool {
+        matches!(self, Tool::Border | Tool::FoldThickness | Tool::FoldWear)
     }
 
     /// Whether it corrects the photo, whatever film it is on.
@@ -257,6 +266,16 @@ impl Tool {
     }
 }
 
+/// How a print was mounted, besides what has a slider. The numbers are as in [Mount].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mounted {
+    pub exposed: bool,
+    pub placed: u32,
+    pub folds: u32,
+    pub folded: u32,
+    pub ground: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     /// Only values that differ from their default.
@@ -275,6 +294,7 @@ pub struct Edit {
     /// RGB, red, green and blue, each at five fixed points.
     pub curves: [[f32; 5]; 4],
     pub geometry: Geometry,
+    pub mounted: Mounted,
     pub stock_grain_mix: bool,
     pub film_model: u32,
 }
@@ -395,9 +415,15 @@ impl Edit {
             balance: [1.0; 3],
             curves: [NEUTRAL_CURVE; 4],
             geometry: Geometry::default(),
+            mounted: Mounted::default(),
             stock_grain_mix: true,
             film_model: FILM_MODEL,
         }
+    }
+
+    /// Whether the lens is open, and has the weaker faults from before film model 7.
+    pub fn has_older_lens(&self) -> bool {
+        self.film_model < 7 && self.get(Tool::LensAperture) < Tool::LensAperture.spec().max
     }
 
     /// The same settings in the current film model.
@@ -520,6 +546,14 @@ impl Edit {
         edit.set(Tool::GrainSize, Tool::GrainSize.spec().initial);
         let size = auto_grain_size(photo, &edit.native().film);
         edit.with(Tool::GrainSize, size as f32)
+    }
+
+    /// Size of the finished picture for a frame, with its border.
+    pub fn framed(&self, frame: [u32; 2]) -> [u32; 2] {
+        if self.get(Tool::Border) == 0.0 {
+            return frame;
+        }
+        self.native().framed(frame)
     }
 
     pub fn native(&self) -> Native {
@@ -648,7 +682,23 @@ impl Edit {
         } else {
             Lens::default()
         };
-        Native { film, adjust, lens }
+        let mounted = self.mounted;
+        let mount = Mount {
+            border: wide(Tool::Border),
+            exposed: mounted.exposed,
+            placed: mounted.placed,
+            folds: mounted.folds,
+            folded: mounted.folded,
+            thickness: wide(Tool::FoldThickness),
+            wear: wide(Tool::FoldWear),
+            ground: mounted.ground,
+        };
+        Native {
+            film,
+            adjust,
+            lens,
+            mount,
+        }
     }
 
     pub fn save(&self) -> Value {
@@ -668,6 +718,13 @@ impl Edit {
             "balance": self.balance.map(f64::from),
             "curves": self.curves.map(|curve| curve.map(f64::from)),
             "geometry": self.geometry.save(),
+            "mounted": {
+                "exposed": self.mounted.exposed,
+                "placed": self.mounted.placed,
+                "folds": self.mounted.folds,
+                "folded": self.mounted.folded,
+                "ground": self.mounted.ground,
+            },
             "useCoarseProfile": self.stock_grain_mix,
             "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
             "filmModel": self.film_model,
@@ -709,6 +766,17 @@ impl Edit {
                 .try_into()
                 .ok()?,
             geometry: Geometry::restore(&saved["geometry"])?,
+            // Edits from before there were borders have none.
+            mounted: {
+                let number = |name: &str| saved["mounted"][name].as_u64().unwrap_or(0) as u32;
+                Mounted {
+                    exposed: saved["mounted"]["exposed"].as_bool().unwrap_or(false),
+                    placed: number("placed"),
+                    folds: number("folds").min(FOLDS.len() as u32 - 1),
+                    folded: number("folded"),
+                    ground: number("ground").min(GROUNDS.len() as u32 - 1),
+                }
+            },
             stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
             // Edits from 0.19 and earlier keep the look they were saved with.
             film_model: saved["filmModel"].as_u64().unwrap_or(1) as u32,
@@ -720,6 +788,10 @@ impl Edit {
             && default != edit.initial(Tool::StockStrength)
         {
             edit.values.insert(Tool::StockStrength, default);
+        }
+        // Only an open lens tells model 6 from 7, so the others get the current lens.
+        if edit.film_model == 6 && !edit.has_older_lens() {
+            edit.film_model = 7;
         }
         Some(edit)
     }
@@ -764,6 +836,15 @@ mod tests {
         let mut saved = Edit::default().save();
         saved.as_object_mut().unwrap().remove("filmModel");
         assert_eq!(Edit::restore(&saved).unwrap().film_model, 1);
+    }
+
+    #[test]
+    fn edits_keep_their_lens_if_it_is_open() {
+        for (aperture, model) in [(5.6, 7), (2.0, 6)] {
+            let mut saved = Edit::default().with(Tool::LensAperture, aperture).save();
+            saved["filmModel"] = json!(6);
+            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
+        }
     }
 
     #[test]
@@ -844,6 +925,30 @@ mod tests {
             }
         }
         assert_eq!(tools.len(), 27);
+    }
+
+    #[test]
+    fn a_border_and_folds_are_saved_and_outlive_a_look() {
+        let mut edit = Edit::plain()
+            .with_look(1)
+            .with(Tool::Border, 12.0)
+            .with(Tool::FoldWear, 0.8);
+        edit.mounted = Mounted {
+            exposed: true,
+            placed: 3,
+            folds: 2,
+            folded: 7,
+            ground: 1,
+        };
+        assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
+        let other = edit.with_look(2);
+        assert_eq!(other.native().mount, edit.native().mount);
+        let mut old = edit.save();
+        old.as_object_mut().unwrap().remove("mounted");
+        assert_eq!(Edit::restore(&old).unwrap().mounted, Mounted::default());
+        let frame = [4000, 3000];
+        assert_eq!(Edit::default().framed(frame), frame);
+        assert!(edit.framed(frame)[0] > 4000);
     }
 
     #[test]

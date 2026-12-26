@@ -380,7 +380,7 @@ fn knots_at(place: vec2<f32>) -> vec3<f32> {
 @compute @workgroup_size(8, 8)
 fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(sheet)) { return; }
-    let place = (vec2<f32>(at.xy + info.origin) + 0.5) * info.pitch;
+    let place = (vec2<f32>(vec2<i32>(at.xy + info.origin)) + 0.5) * info.pitch;
     // Never quite straight. The loom and the finishing leave the cloth askew, its weft in a bow, and
     // some parts more stretched than others. Its threads also wander together.
     let askew = info.strain * (three(site(vec2(0, 0), 91u)).xy - 0.5);

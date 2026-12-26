@@ -31,6 +31,8 @@ pub enum Sheet {
     Format,
     Filter,
     Paper,
+    Folds,
+    Ground,
     Ratio,
     Save,
 }
@@ -121,16 +123,37 @@ impl State {
 
     pub fn select_paper(&mut self, paper: usize) {
         let mut edit = self.edit.clone();
-        // Since model 3, only papers and development have changed, and since model 5 only papers, so
-        // a new sheet can be a current one if that leaves the film alone.
+        // Since model 3, only papers, development and the lens have changed, and since model 5 only
+        // papers and the lens, so a new sheet can be a current one if that leaves the film alone.
         let same_film =
             edit.film_model >= 5 || edit.film_model >= 3 && edit.get(Tool::Development) == 0.0;
         if same_film && edit.paper != paper {
+            // The last model with the older lens has the current papers.
+            let older = edit.has_older_lens();
             edit = edit.updated();
+            if older {
+                edit.film_model = 6;
+            }
         }
         edit.paper = paper;
         self.commit(edit);
         self.select_panel(Panel::Print);
+        self.sheet = None;
+    }
+
+    /// Folds the print. The same fold again misses in another way.
+    pub fn fold(&mut self, folds: u32) {
+        let mut edit = self.edit.clone();
+        if folds > 0 {
+            edit.mounted.folded += 1;
+        }
+        edit.mounted.folds = folds;
+        self.commit(edit);
+        self.tool = if folds > 0 {
+            Tool::FoldWear
+        } else {
+            Tool::Border
+        };
         self.sheet = None;
     }
 

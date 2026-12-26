@@ -547,14 +547,18 @@ impl Ui {
             }
             Gesture::Photo { tap: true } => {
                 let at = self.to_frame(finger.at);
-                let frame = self.frame();
-                let inside = (0..2).all(|i| (0.0..frame[i] as f32).contains(&at[i]));
+                let (picture, inset) = (self.picture(), self.inset() as f32);
+                let inside = (0..2).all(|i| {
+                    let end = inset + picture[i] as f32;
+                    (inset..end).contains(&at[i])
+                });
                 if let Some(Mode::Balance { point, .. }) = &mut self.state.mode
                     && inside
                 {
                     let at = at.map(|v| v as u32);
                     *point = Some(at);
                     let geometry = self.state.edit.geometry;
+                    let at = at.map(|v| v - inset as u32);
                     self.requests.push(Request::Sample(geometry, at));
                 }
             }
