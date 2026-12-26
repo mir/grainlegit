@@ -3,7 +3,6 @@
 use super::sheet::{LOOK_WIDTH, PICTURE_GAP};
 use super::{Action, PICTURE_ROW, Request, Ui};
 use crate::edit::Tool;
-use crate::gallery::Tab;
 use crate::geometry::Geometry;
 use crate::motion::Scroll;
 use crate::state::{Mode, Panel, Sheet};
@@ -131,11 +130,6 @@ impl Ui {
                 }
             }
             Action::ResetCurve => state.reset_curve(),
-            Action::Home(tab) if self.gallery.tab == tab => {
-                let far = 2.0 * self.size[1];
-                self.gallery.scroll().rise(far);
-            }
-            Action::Home(tab) => self.gallery.tab = tab,
             Action::Open(id) => self.requests.push(Request::Open(id)),
             Action::Pick(id) => self.gallery.pick(id),
             Action::PickDay(day) => self.gallery.pick_day(day),
@@ -175,7 +169,7 @@ impl Ui {
         }
     }
 
-    /// Leaves the open sheet, tool, photo or tab. Returns false if there is none.
+    /// Leaves the open sheet, tool or photo, or stops picking. Returns false if there is none.
     pub fn back(&mut self) -> bool {
         self.release();
         if self.state.sheet.is_some() {
@@ -186,8 +180,6 @@ impl Ui {
             self.browse();
         } else if self.gallery.picking() {
             self.gallery.stop_picking();
-        } else if self.gallery.tab != Tab::Photos {
-            self.gallery.tab = Tab::Photos;
         } else {
             return false;
         }

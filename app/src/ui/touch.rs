@@ -4,7 +4,6 @@ use super::{
     Action, DOUBLE_TAP, Finger, Gesture, LONG_PRESS, Request, Ruler, SLOP, Target, Touch, Ui,
 };
 use crate::edit::Tool;
-use crate::gallery::Tab;
 use crate::geometry::{Geometry, Reframe};
 use crate::haptics::{Haptic, cross_lines};
 use crate::motion::Scroll;
@@ -680,7 +679,6 @@ impl Ui {
     fn waits_for_long_press(&self) -> bool {
         let photo = |action| matches!(action, Action::Open(_) | Action::Pick(_));
         self.browsing()
-            && self.gallery.tab == Tab::Photos
             && matches!(self.gesture, Gesture::Press { action: Some(action), .. } if photo(action))
     }
 

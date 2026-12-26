@@ -7,7 +7,7 @@ use super::media::{self, Android};
 use super::{Job, log, worker};
 use crate::edit::{Edit, Tool};
 use crate::export::{Buffered, Job as ExportJob};
-use crate::gallery::{Access, Shot, Tab, Wanted};
+use crate::gallery::{Access, Shot, Wanted};
 use crate::geometry::Layout;
 use crate::painter::PAGES;
 use crate::photo::{self, Photo, Reader, Source};
@@ -126,9 +126,8 @@ pub struct App {
     saved: Saved,
     pub session: Option<Session>,
     sessions: u64,
-    /// The photos that a swipe moves through, and whether they are the edited ones.
+    /// The photos that a swipe moves through.
     album: Vec<i64>,
-    edited: bool,
     /// 1 after swiping forward, -1 after swiping back.
     heading: i32,
     /// The open photo and its neighbours. None for one that cannot be read.
@@ -175,7 +174,6 @@ impl App {
             session: None,
             sessions: 0,
             album: Vec::new(),
-            edited: false,
             heading: 1,
             decoded: HashMap::new(),
             decoding: None,
@@ -521,10 +519,8 @@ impl App {
                     self.check_edited(&photos);
                 }
                 self.ui.gallery.set_photos(access, photos, today);
-                if !self.edited {
-                    self.album = self.ui.gallery.ids(Tab::Photos);
-                    self.arrange();
-                }
+                self.album = self.ui.gallery.ids();
+                self.arrange();
             }
             News::Library(_, Err(error)) => log(&error),
             News::Lost(ids) => {
@@ -630,8 +626,7 @@ impl App {
             }
             Request::Allow => self.android.ask_for_access()?,
             Request::Open(id) => {
-                self.edited = self.ui.gallery.tab == Tab::Edited;
-                self.album = self.ui.gallery.ids(self.ui.gallery.tab);
+                self.album = self.ui.gallery.ids();
                 self.heading = 1;
                 self.show(id, false);
             }
