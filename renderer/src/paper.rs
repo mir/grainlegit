@@ -4,7 +4,7 @@
 //! and how the controls of the print still change a scan without paper: a curve for each channel
 //! from the black of the paper to its white.
 
-use crate::cloth::{Cloth, Detail, Knots, Nap, PLAIN, SATIN, TWILL, Threads};
+use crate::cloth::{Cloth, Detail, Knots, Nap, PLAIN, TWILL, Threads};
 use crate::hide::{Hide, Net};
 use crate::iron::Process;
 use crate::mill::{Make, Pattern};
@@ -61,8 +61,6 @@ pub struct Paper {
     pub(crate) granularity: f64,
     /// Since film model 6, in place of `cells` and `slope`.
     pub(crate) make: Make,
-    /// How much wider the sheen is across the warp than along it. Zero if it has no direction.
-    pub(crate) combed: f64,
     /// How much of the lamp it mirrors, next to an even surface. Loose fibres shade each other.
     pub(crate) shine: f64,
 }
@@ -73,7 +71,7 @@ const fn pattern(spacing: f64, height: f64) -> Pattern {
 
 /// The papers to choose from. Settings hold the place in this list plus one, so only append.
 /// The tones, tints and surfaces were chosen by eye and are not measurements of real papers.
-pub static PAPERS: [Paper; 15] = [
+pub static PAPERS: [Paper; 14] = [
     Paper {
         id: "soft",
         name: "Soft",
@@ -94,7 +92,6 @@ pub static PAPERS: [Paper; 15] = [
         scatter: 14.0,
         granularity: 0.008,
         make: Make::Plastic(pattern(0.28, 4.0)),
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -117,7 +114,6 @@ pub static PAPERS: [Paper; 15] = [
         scatter: 14.0,
         granularity: 0.008,
         make: Make::Plastic(pattern(0.36, 5.0)),
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -140,7 +136,6 @@ pub static PAPERS: [Paper; 15] = [
         scatter: 14.0,
         granularity: 0.008,
         make: Make::Plastic(pattern(1.2, 0.5)),
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -163,7 +158,6 @@ pub static PAPERS: [Paper; 15] = [
         scatter: 25.0,
         granularity: 0.01,
         make: Make::Plastic(pattern(0.13, 2.5)),
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -186,7 +180,6 @@ pub static PAPERS: [Paper; 15] = [
         scatter: 14.0,
         granularity: 0.008,
         make: Make::Plastic(pattern(0.28, 3.4)),
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -209,7 +202,6 @@ pub static PAPERS: [Paper; 15] = [
         scatter: 14.0,
         granularity: 0.012,
         make: Make::Plastic(pattern(0.24, 3.0)),
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -235,7 +227,6 @@ pub static PAPERS: [Paper; 15] = [
             ripple: pattern(0.9, 5.0),
             grain: pattern(0.14, 1.2),
         },
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -261,7 +252,6 @@ pub static PAPERS: [Paper; 15] = [
             ripple: pattern(1.1, 7.0),
             grain: pattern(0.16, 1.7),
         },
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -287,7 +277,6 @@ pub static PAPERS: [Paper; 15] = [
             felt: pattern(0.8, 8.0),
             press: 0.6,
         },
-        combed: 0.0,
         shine: 1.0,
     },
     Paper {
@@ -313,72 +302,7 @@ pub static PAPERS: [Paper; 15] = [
             felt: pattern(1.0, 12.0),
             press: 0.45,
         },
-        combed: 0.0,
         shine: 1.0,
-    },
-    Paper {
-        id: "silk",
-        name: "Silk",
-        black_code: [26.0, 25.0, 25.0],
-        white: [244.0, 240.0, 230.0],
-        contrast: 2.4,
-        saturation: 1.0,
-        image: Image::Dyes,
-        process: None,
-        coated: false,
-        black: 2.1,
-        grade: 0.62,
-        grey: 0.24,
-        purity: 0.97,
-        roughness: 0.26,
-        cells: 2.8,
-        slope: 0.04,
-        scatter: 30.0,
-        granularity: 0.0,
-        make: Make::Cloth(Cloth {
-            weave: SATIN,
-            edge: 0.2,
-            warp: Threads {
-                spacing: 0.07,
-                width: 0.34,
-                height: 5.0,
-                vary: 0.04,
-                tone: 0.05,
-                slubs: 0.0,
-                slub: 0.0,
-            },
-            weft: Threads {
-                spacing: 0.29,
-                width: 0.32,
-                height: 20.0,
-                vary: 0.05,
-                tone: 0.03,
-                slubs: 0.05,
-                slub: 1.1,
-            },
-            wander: 0.11,
-            strain: 0.028,
-            roam: 0.15,
-            tight: 0.14,
-            pucker: 0.012,
-            coat: 0.18,
-            gap: 0.1,
-            bands: [0.012, 0.006],
-            knots: None,
-            nap: None,
-            detail: Some(Detail {
-                wick: 0.05,
-                fibre: 0.0,
-                fibre_light: 0.0,
-                fibre_stain: 0.0,
-                stain: 0.006,
-                flecks: 0.0,
-                deep: 0.0,
-                cast: 0.0,
-            }),
-        }),
-        combed: 2.2,
-        shine: 0.9,
     },
     Paper {
         id: "cotton",
@@ -446,7 +370,6 @@ pub static PAPERS: [Paper; 15] = [
                 cast: 0.08,
             }),
         }),
-        combed: 0.0,
         shine: 0.4,
     },
     Paper {
@@ -510,7 +433,6 @@ pub static PAPERS: [Paper; 15] = [
                 cast: 0.15,
             }),
         }),
-        combed: 0.0,
         shine: 0.4,
     },
     Paper {
@@ -585,7 +507,6 @@ pub static PAPERS: [Paper; 15] = [
                 cast: 0.0,
             }),
         }),
-        combed: 0.0,
         shine: 0.3,
     },
     Paper {
@@ -644,7 +565,6 @@ pub static PAPERS: [Paper; 15] = [
             strain: 0.135,
             pucker: 0.012,
         }),
-        combed: 0.0,
         shine: 0.7,
     },
 ];

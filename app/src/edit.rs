@@ -114,6 +114,7 @@ tools! {
     PaperPress "Press" -1.0 1.0 0.0 40 "" false;
     PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
     Border "Border" 0.0 20.0 0.0 40 " mm" false;
+    Tears "Big tears" 0.0 4.0 1.0 4 "" false;
     FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true;
     FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false;
     ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true;
@@ -194,15 +195,21 @@ impl Tool {
             Tool::PaperPress if value > 0.005 => format!("Rough {}%", round(value * 100.0)),
             Tool::PaperPress => "As made".into(),
             Tool::Border if value == 0.0 => "Off".into(),
+            Tool::Tears if value == 0.0 => "None".into(),
+            Tool::Tears => decimals(value, 0),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
             _ => format!("{}%", round(value * 100.0) + 0.0),
         }
     }
 
-    /// Whether it is about the border and the folds, which stay when the look changes.
+    /// Whether it is about the border and the folds. A look has folds of its own, but the border
+    /// and the number of tears stay when it changes.
     pub fn mounts(self) -> bool {
-        matches!(self, Tool::Border | Tool::FoldThickness | Tool::FoldWear)
+        matches!(
+            self,
+            Tool::Border | Tool::Tears | Tool::FoldThickness | Tool::FoldWear
+        )
     }
 
     /// Whether it corrects the photo, whatever film it is on.
@@ -270,9 +277,10 @@ impl Tool {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mounted {
     pub exposed: bool,
-    pub placed: u32,
     pub folds: u32,
     pub folded: u32,
+    /// Changes with every move of the slider for tears.
+    pub torn: u32,
     pub ground: u32,
 }
 
@@ -320,7 +328,6 @@ pub fn paper_name(paper: usize) -> &'static str {
 pub fn making(paper: usize) -> &'static [Tool] {
     use Tool::*;
     match paper_id(paper) {
-        "silk" => &[ClothThreads, ClothSlubs, ClothStretch, ClothBleed],
         "cotton" => &[
             ClothThreads,
             ClothUneven,
@@ -686,9 +693,10 @@ impl Edit {
         let mount = Mount {
             border: wide(Tool::Border),
             exposed: mounted.exposed,
-            placed: mounted.placed,
             folds: mounted.folds,
             folded: mounted.folded,
+            tears: self.get(Tool::Tears) as u32,
+            torn: mounted.torn,
             thickness: wide(Tool::FoldThickness),
             wear: wide(Tool::FoldWear),
             ground: mounted.ground,
@@ -720,9 +728,9 @@ impl Edit {
             "geometry": self.geometry.save(),
             "mounted": {
                 "exposed": self.mounted.exposed,
-                "placed": self.mounted.placed,
                 "folds": self.mounted.folds,
                 "folded": self.mounted.folded,
+                "torn": self.mounted.torn,
                 "ground": self.mounted.ground,
             },
             "useCoarseProfile": self.stock_grain_mix,
@@ -771,9 +779,9 @@ impl Edit {
                 let number = |name: &str| saved["mounted"][name].as_u64().unwrap_or(0) as u32;
                 Mounted {
                     exposed: saved["mounted"]["exposed"].as_bool().unwrap_or(false),
-                    placed: number("placed"),
                     folds: number("folds").min(FOLDS.len() as u32 - 1),
                     folded: number("folded"),
+                    torn: number("torn"),
                     ground: number("ground").min(GROUNDS.len() as u32 - 1),
                 }
             },
@@ -788,6 +796,22 @@ impl Edit {
             && default != edit.initial(Tool::StockStrength)
         {
             edit.values.insert(Tool::StockStrength, default);
+        }
+        // There could be more for a while.
+        let most = Tool::Tears.spec().max;
+        if edit.get(Tool::Tears) > most {
+            edit.set(Tool::Tears, most);
+        }
+        // Silk was a paper for a while. Cotton is the closest to it.
+        if saved["paper"] == "silk" {
+            edit.paper = (1..=PAPERS.len())
+                .find(|&paper| paper_id(paper) == "cotton")
+                .unwrap_or(0);
+            edit.values.remove(&Tool::ClothSlubs);
+        }
+        // Prints with a border from before there were big tears stay whole.
+        if saved["mounted"]["torn"].is_null() && edit.get(Tool::Border) > 0.0 {
+            edit.set(Tool::Tears, 0.0);
         }
         // Only an open lens tells model 6 from 7, so the others get the current lens.
         if edit.film_model == 6 && !edit.has_older_lens() {
@@ -932,20 +956,44 @@ mod tests {
         let mut edit = Edit::plain()
             .with_look(1)
             .with(Tool::Border, 12.0)
+            .with(Tool::Tears, 4.0)
             .with(Tool::FoldWear, 0.8);
         edit.mounted = Mounted {
             exposed: true,
-            placed: 3,
             folds: 2,
             folded: 7,
+            torn: 9,
             ground: 1,
         };
         assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
-        let other = edit.with_look(2);
-        assert_eq!(other.native().mount, edit.native().mount);
+        // The folds are those of the look, and the tears are in other places.
+        let other = edit.with_look(2).native().mount;
+        let own = edit.native().mount;
+        assert_eq!(
+            Mount {
+                folds: own.folds,
+                folded: own.folded,
+                torn: own.torn,
+                thickness: own.thickness,
+                wear: own.wear,
+                ..other
+            },
+            own
+        );
+        assert_eq!(edit.native().mount.tears, 4);
+        // A new border comes with a tear, but an old one does not get any.
+        let new = Edit::plain().with(Tool::Border, 12.0);
+        assert_eq!(new.native().mount.tears, 1);
+        assert_eq!(Edit::restore(&new.save()), Some(new.clone()));
+        let mut old = new.save();
+        old["mounted"].as_object_mut().unwrap().remove("torn");
+        assert_eq!(Edit::restore(&old).unwrap().native().mount.tears, 0);
         let mut old = edit.save();
         old.as_object_mut().unwrap().remove("mounted");
         assert_eq!(Edit::restore(&old).unwrap().mounted, Mounted::default());
+        let mut silk = edit.save();
+        silk["paper"] = "silk".into();
+        assert_eq!(paper_name(Edit::restore(&silk).unwrap().paper), "Cotton");
         let frame = [4000, 3000];
         assert_eq!(Edit::default().framed(frame), frame);
         assert!(edit.framed(frame)[0] > 4000);

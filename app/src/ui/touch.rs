@@ -76,6 +76,12 @@ impl Ui {
             }
         } else if tool == Tool::LookStrength {
             self.state.set_look_strength(value);
+        } else if tool == Tool::Tears {
+            // There are only whole tears. Each stop that the thumb passes makes others.
+            let count = value.round();
+            if count != self.state.edit.get(tool) {
+                self.state.tear(count);
+            }
         } else {
             self.state.edit.set(tool, value);
         }
@@ -83,8 +89,17 @@ impl Ui {
 
     fn set_ruler_once(&mut self, ruler: &Ruler, value: f32) {
         self.state.begin();
+        self.tear_again(ruler);
         self.set_ruler(ruler.tool, value);
         self.state.finish();
+    }
+
+    /// Touching the slider for tears makes other ones, also if their number stays.
+    fn tear_again(&mut self, ruler: &Ruler) {
+        let count = self.state.edit.get(Tool::Tears);
+        if ruler.tool == Tool::Tears && count > 0.0 {
+            self.state.tear(count);
+        }
     }
 
     /// Moves the thumb to a finger. It holds on the default within about a step of it.
@@ -92,7 +107,7 @@ impl Ui {
         let position = ruler.position(x);
         let stops = ruler.tool.stops(ruler.top) as f32;
         let default = ruler.tool.position(ruler.initial, ruler.top);
-        let sticks = ruler.tool != Tool::LensAperture
+        let sticks = !matches!(ruler.tool, Tool::LensAperture | Tool::Tears)
             && (ruler.tool.spec().min..=ruler.top).contains(&ruler.initial)
             && ((position - default) * stops).abs() < 1.0;
         let value = if sticks {
@@ -404,6 +419,7 @@ impl Ui {
             Gesture::Ruler { ruler, .. } if far => {
                 self.gesture = Gesture::Slide(ruler);
                 self.state.begin();
+                self.tear_again(&ruler);
                 self.thumb.target = 1.0;
                 self.stops.reset();
                 self.slide(&ruler, finger.at[0], false);

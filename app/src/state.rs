@@ -145,7 +145,7 @@ impl State {
     pub fn fold(&mut self, folds: u32) {
         let mut edit = self.edit.clone();
         if folds > 0 {
-            edit.mounted.folded += 1;
+            edit.mounted.folded = edit.mounted.folded.wrapping_add(1);
         }
         edit.mounted.folds = folds;
         self.commit(edit);
@@ -155,6 +155,12 @@ impl State {
             Tool::Border
         };
         self.sheet = None;
+    }
+
+    /// Tears the print this many times, always in other places and other ways.
+    pub fn tear(&mut self, count: f32) {
+        self.edit.set(Tool::Tears, count);
+        self.edit.mounted.torn = self.edit.mounted.torn.wrapping_add(1);
     }
 
     pub fn crop(&mut self) {

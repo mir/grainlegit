@@ -46,9 +46,7 @@ struct Print {
     // Strength of the texture, and how widely the room around the lamp is lit, as a slope squared.
     relief: f32,
     glow: f32,
-    // How much wider the sheen is across the warp than along it, or zero.
-    combed: f32,
-    unused: f32,
+    unused: vec2<f32>,
     // Deviation of how far ink runs along a thread, and how far it runs to the middle per thread
     // away from it, for the warp and the weft, in pixels. Then the density of the colour in `lay`.
     // Zero for sheets without threads.

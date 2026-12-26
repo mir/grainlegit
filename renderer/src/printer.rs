@@ -66,8 +66,9 @@ pub struct Printer {
     /// The same as `current` and `threads`, for sheets that are larger than their picture.
     mounted: [OnceCell<Kernels>; 2],
     wear: OnceCell<Kernel>,
-    /// The last worn sheet and its state, which stay the same while other sliders move.
-    worn: RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>,
+    /// The last worn sheets and their state, which stay the same while other sliders move: that of
+    /// a photo, and that of a close-up beside it.
+    worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
     make: Kernel,
     /// For cloth and leather, once there is such a print.
     weave: OnceCell<Kernel>,
@@ -218,7 +219,7 @@ impl Printer {
             early: OnceCell::new(),
             mounted: Default::default(),
             wear: OnceCell::new(),
-            worn: RefCell::default(),
+            worn: Default::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
             weave: OnceCell::new(),
             tan: OnceCell::new(),
@@ -313,7 +314,8 @@ impl Printer {
         recipe: Recipe,
         [sheet, lay]: &[Light; 2],
     ) -> [Light; 2] {
-        let mut last = self.worn.borrow_mut();
+        let small = extent.width.max(extent.height) <= SMALL;
+        let mut last = self.worn[usize::from(small)].borrow_mut();
         let key = (recipe, *params, extent);
         if let Some(plates) = last.find(&key) {
             return plates.clone();

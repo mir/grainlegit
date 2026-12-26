@@ -74,6 +74,10 @@ struct Editor {
 
 impl Editor {
     fn new(photo: impl Source + 'static) -> Self {
+        Self::seeded(photo, 1)
+    }
+
+    fn seeded(photo: impl Source + 'static, seed: u64) -> Self {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL,
@@ -85,7 +89,7 @@ impl Editor {
         ui.resize(SIZE, DENSITY, [90.0, 40.0]);
         let source: Arc<dyn Source> = Arc::new(photo);
         engine
-            .open(&Photo::load(source.clone(), 1).unwrap())
+            .open(&Photo::load(source.clone(), seed).unwrap())
             .unwrap();
         ui.open(source.size());
         let screen = engine.device().create_texture(&wgpu::TextureDescriptor {
@@ -673,7 +677,7 @@ fn previews_of_papers_have_a_close_up_of_the_sheet() {
     editor.settle();
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     let mut seen = Vec::new();
-    for id in ["silk", "linen", "wool", "leather"] {
+    for id in ["cotton", "linen", "wool", "leather"] {
         editor.ui.state.edit.paper = paper(id);
         editor.settle();
         editor.press(PAPERS[paper(id) - 1].name);
@@ -708,7 +712,6 @@ fn each_material_has_its_own_controls() {
     editor.press("Print");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     for (id, own, other) in [
-        ("silk", "Slubs", "Fluff"),
         ("cotton", "Neps", "Straw"),
         ("linen", "Straw", "Neps"),
         ("wool", "Curl", "Thread size"),
@@ -725,7 +728,7 @@ fn each_material_has_its_own_controls() {
         assert!(editor.offers(own), "{id} {own}");
         assert!(!editor.offers(other), "{id} {other}");
         assert!(!editor.offers("Grain") && !editor.offers("Texture"), "{id}");
-        let cloth = ["silk", "cotton", "linen", "wool", "leather"].contains(&id);
+        let cloth = ["cotton", "linen", "wool", "leather"].contains(&id);
         assert_eq!(editor.offers("Relief"), cloth, "{id}");
     }
 }
@@ -736,7 +739,7 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
     editor.press("Print");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     for (id, tool, name) in [
-        ("silk", Tool::ClothSlubs, "Slubs"),
+        ("linen", Tool::ClothSlubs, "Slubs"),
         ("cotton", Tool::ClothBleed, "Ink bleed"),
         ("linen", Tool::ClothGaps, "Gaps"),
         ("wool", Tool::WoolCurl, "Curl"),
@@ -752,9 +755,28 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
         ("platinum", Tool::RagMarks, "Felt marks"),
         ("platinum", Tool::RagFibres, "Fibres"),
         ("cyanotype", Tool::PaperCoating, "Brushwork"),
+        ("soft", Tool::Border, "Border"),
+        ("platinum", Tool::Border, "Border"),
+        ("linen", Tool::Border, "Border"),
+        ("wool", Tool::Border, "Border"),
+        ("leather", Tool::Border, "Border"),
+        ("fibre", Tool::Tears, "Big tears"),
+        ("cyanotype", Tool::Tears, "Big tears"),
+        ("cotton", Tool::Tears, "Big tears"),
+        ("wool", Tool::Tears, "Big tears"),
+        ("leather", Tool::Tears, "Big tears"),
+        ("fibre", Tool::FoldThickness, "Fold thickness"),
+        ("soft", Tool::FoldWear, "Fold wear"),
+        ("linen", Tool::FoldWear, "Fold wear"),
+        ("leather", Tool::FoldThickness, "Fold thickness"),
     ] {
         let mut edit = Edit::default();
         edit.paper = paper(id);
+        if tool == Tool::Tears {
+            edit.set(Tool::Border, 12.0);
+        } else if tool.mounts() && tool != Tool::Border {
+            edit.mounted.folds = if id == "linen" { 2 } else { 3 };
+        }
         editor.ui.state.commit(edit);
         editor.settle();
         editor.rewind();
@@ -985,7 +1007,7 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     for (id, metal, blue, colour) in [
         ("soft", false, false, true),
         ("fibre", false, false, false),
-        ("silk", false, false, false),
+        ("cotton", false, false, false),
         ("leather", false, false, false),
         ("platinum", true, false, false),
         ("cyanotype", false, true, false),
@@ -1209,7 +1231,8 @@ fn an_export_matches_the_full_size_view() {
 
 #[test]
 fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
-    let mut editor = Editor::new(chart([2400, 3200]));
+    // With this seed, the part that is compared has a tear and a worn place.
+    let mut editor = Editor::seeded(chart([2400, 3200]), 2);
     let mut edit = printed();
     edit.geometry.turns = 1;
     edit.paper = PAPERS.iter().position(|paper| paper.id == "linen").unwrap() + 1;
@@ -1269,6 +1292,60 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
 }
 
 #[test]
+fn every_move_of_the_slider_tears_the_print_in_other_ways() {
+    let mut editor = Editor::new(chart([1500, 2000]));
+    editor.press("Print");
+    assert!(!editor.offers("Big tears"), "without a border");
+    let mut edit = printed();
+    edit.set(Tool::Border, 12.0);
+    editor.ui.state.commit(edit.clone());
+    editor.settle();
+    editor.rewind();
+    editor.press("Big tears");
+    assert_eq!(editor.ui.state.edit.get(Tool::Tears), 1.0);
+    let ruler = editor.panel().y + 30.0 * DENSITY;
+    let mut seen = Vec::new();
+    // There and back, and back to where it was.
+    editor.touch(Touch::Down, 1, [540.0, ruler]);
+    for step in (0..=40).chain((0..40).rev()) {
+        let x = 540.0 + 10.0 * step as f32;
+        editor.touch(Touch::Move, 1, [x, ruler]);
+        let edit = &editor.ui.state.edit;
+        let count = edit.get(Tool::Tears);
+        assert_eq!(count.fract(), 0.0);
+        let now = (count, edit.mounted.torn);
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    let shown = editor.ui.state.edit.clone();
+    editor.touch(Touch::Up, 1, [540.0, ruler]);
+    // Lifting the finger keeps what it shows.
+    assert_eq!(editor.ui.state.edit, shown);
+    assert!(seen.len() > 4, "{seen:?}");
+    let mut rolls: Vec<_> = seen.iter().map(|(_, torn)| *torn).collect();
+    rolls.dedup();
+    assert_eq!(rolls.len(), seen.len(), "a stop kept its tears: {seen:?}");
+    // The same number again, in another drag, tears it differently.
+    let before = editor.screenshot("tears-one.ppm");
+    editor.touch(Touch::Down, 1, [540.0, ruler]);
+    for x in [560.0, 580.0, 540.0] {
+        editor.touch(Touch::Move, 1, [x, ruler]);
+    }
+    editor.touch(Touch::Up, 1, [540.0, ruler]);
+    editor.settle();
+    let again = &editor.ui.state.edit;
+    assert_eq!(again.get(Tool::Tears), shown.get(Tool::Tears));
+    assert_ne!(again.mounted.torn, shown.mounted.torn);
+    assert!(editor.screenshot("tears-two.ppm") != before);
+    // Each drag is one step to undo.
+    editor.ui.state.undo();
+    assert_eq!(editor.ui.state.edit, shown);
+    editor.ui.state.undo();
+    assert_eq!(editor.ui.state.edit, edit);
+}
+
+#[test]
 fn a_border_of_zero_turns_its_simulation_off() {
     let mut editor = Editor::new(chart([1500, 2000]));
     let frame = [1500, 2000];
@@ -1277,7 +1354,6 @@ fn a_border_of_zero_turns_its_simulation_off() {
     let (plain, _) = export(&mut editor, &edit, "off-plain");
     // What belongs to the border changes nothing without one.
     edit.mounted.exposed = true;
-    edit.mounted.placed = 5;
     edit.mounted.ground = 2;
     assert!(export(&mut editor, &edit, "off").0 == plain);
     // A fold still shows, in a picture of the same size.

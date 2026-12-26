@@ -24,10 +24,7 @@ fn surface(point: vec2<i32>, picture: vec3<f32>) -> vec3<f32> {
     let shade = max(1.0 + info.relief * made.z, 0.0);
     let miss = info.relief * made.xy + info.glint * vec2(-0.7071068);
     let far = dot(miss, miss);
-    var spread = far;
-    // Threads mirror light to all sides, but hardly along themselves.
-    if info.combed > 0.0 { spread = miss.x * miss.x / info.combed + miss.y * miss.y * info.combed; }
-    let sheen = info.sheen * exp(-spread / info.roughness) / info.roughness;
+    let sheen = info.sheen * exp(-far / info.roughness) / info.roughness;
     // The walls and the ceiling are brighter the closer they are to the lamp.
     let width = info.glow + info.roughness;
     let room = info.room * info.glow / width * exp(info.glint * info.glint / info.glow - far / width);

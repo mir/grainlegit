@@ -7,9 +7,8 @@
 //!
 //! Spacings of linen and cotton were measured on scans of real cloth (Poly Haven). Heights began at
 //! the slopes of these scans, and those of linen and cotton were lowered by 30% by eye.
-//! Threads of silk are as dense as in published satins. The unevenness of yarn is half of the
-//! variation of mass that spinners measure: 30% for flax, 13% for cotton and 8% for raw silk. The
-//! dye, the light between the threads and the nap are estimates.
+//! The unevenness of yarn is half of the variation of mass that spinners measure: 30% for flax and
+//! 13% for cotton. The dye, the light between the threads and the nap are estimates.
 
 use crate::mill::{Recipe, Sheet, shading};
 use crate::settings::Making;
@@ -51,11 +50,6 @@ pub const TWILL: Weave = Weave {
     repeat: 3,
     step: 1,
     over: 2,
-};
-pub const SATIN: Weave = Weave {
-    repeat: 5,
-    step: 2,
-    over: 4,
 };
 
 /// Tangled fibres: neps and pills.
