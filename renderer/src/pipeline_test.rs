@@ -1976,6 +1976,15 @@ fn what_stretches_tears_in_its_own_way_since_film_model_8() {
 
 #[test]
 fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
+    tiles_match(false);
+}
+
+#[test]
+fn a_tile_shows_the_same_light_and_dust_as_the_whole_print() {
+    tiles_match(true);
+}
+
+fn tiles_match(lit: bool) {
     let film = metal();
     let size = [900, 700];
     let rgba: Vec<u8> = (0..size[0] * size[1])
@@ -1999,7 +2008,8 @@ fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
         ("linen", 2),
         ("wool", 0),
     ] {
-        let edit = mounted(id, folds, 0.8);
+        let mut edit = mounted(id, folds, 0.8);
+        edit.mount.lit = lit;
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
         let [width, height] = edit.framed(size);
         let whole = film
@@ -2051,5 +2061,37 @@ fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
             .copied()
             .collect();
         assert_same(&tile, &expected, area[2], 3, id);
+    }
+}
+
+#[test]
+fn no_two_prints_are_worn_alike() {
+    let film = metal();
+    let size = [900, 700];
+    let rgba = [20, 20, 20, 255].repeat(900 * 700);
+    for paper in &PAPERS {
+        let mut edit = mounted(paper.id, 0, 0.0);
+        edit.mount.tears = 0;
+        edit.mount.lit = true;
+        let [width, height] = edit.framed(size);
+        // How many pixels of the dark picture have something pale on them.
+        let inset = edit.inset(size) as usize;
+        let mut specks = |seed: u64| -> Vec<usize> {
+            let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            let rgb = film
+                .read_rgb(&mut image, &edit, size, seed, [0, 0, width, height], None)
+                .unwrap();
+            let at = |x: usize, y: usize| i32::from(rgb[(y * width as usize + x) * 3 + 1]);
+            (inset + 8..height as usize - inset - 8)
+                .flat_map(|y| (inset + 8..width as usize - inset - 8).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(x, y) > (at(x - 4, y) + at(x + 4, y)) / 2 + 40)
+                .map(|(x, y)| y * width as usize + x)
+                .collect()
+        };
+        let [one, again, other] = [5, 5, 6].map(&mut specks);
+        assert_eq!(one, again, "{}", paper.id);
+        assert!(one.len() > 10, "{}: {}", paper.id, one.len());
+        let shared = one.iter().filter(|at| other.binary_search(at).is_ok());
+        assert!(4 * shared.count() < one.len(), "{}", paper.id);
     }
 }

@@ -978,6 +978,21 @@ fn older_cloth_has_no_wrinkles_until_its_look_is_updated() {
 }
 
 #[test]
+fn older_prints_get_a_lamp_when_their_look_is_updated() {
+    let mut editor = Editor::new(pictured());
+    editor.press("Print");
+    let mut old = natural();
+    old.film_model = 9;
+    editor.ui.state.commit(old);
+    editor.settle();
+    let before = editor.screenshot("older-light.ppm");
+    editor.press("Older light");
+    editor.settle();
+    assert!(!editor.offers("Older light"));
+    assert!(editor.screenshot("lamp.ppm") != before);
+}
+
+#[test]
 fn sliders_of_the_print_have_charts() {
     use Tool::*;
     charts_change(
@@ -1395,8 +1410,8 @@ fn crops_may_reach_past_the_photo() {
     edit.geometry.constrain = false;
     edit.geometry.straighten = 30.0;
     let (rgb, _) = export(&mut editor, &edit, "corners");
-    // The corner is empty, and all of it was exported.
-    assert!(rgb[..3].iter().all(|v| *v < 40), "{:?}", &rgb[..3]);
+    // The corner is empty, and all of it was exported. Black mirrors a little of the window.
+    assert!(rgb[..3].iter().all(|v| *v < 64), "{:?}", &rgb[..3]);
 }
 
 #[test]
@@ -1745,6 +1760,8 @@ fn hdr_highlights_look_the_same_everywhere() {
     edit.set(Tool::Grain, 0.0);
     // Its relief shows at full size, and would hide the light of single pixels.
     edit.set(Tool::PaperTexture, 0.0);
+    // The lamp since model 10 is not as bright everywhere.
+    edit.film_model = 9;
     edit.geometry.turns = 1;
     editor.ui.state.commit(edit.clone());
     editor.settle();

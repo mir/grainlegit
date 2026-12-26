@@ -207,6 +207,7 @@ fn mount(stage: &mut Stage, paper: &str, folds: u32) {
         exposed: true,
         folds,
         wear: 0.7,
+        lit: true,
         ..Mount::default()
     };
 }

@@ -14,6 +14,7 @@ mod gain;
 mod gpu;
 mod iron;
 pub mod jpeg;
+mod lamp;
 mod lens;
 mod memo;
 mod mill;

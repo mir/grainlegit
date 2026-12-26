@@ -7,6 +7,7 @@ use crate::enlarger;
 use crate::gpu::{
     COLOR, Compiler, Gpu, Kernel, LINEAR, Light, SIGNED, entry, sample, storage, uniform, write,
 };
+use crate::lamp;
 use crate::memo::Memo;
 use crate::mill::{self, Recipe};
 use crate::mount::{self, Mounting};
@@ -42,6 +43,17 @@ enum Kind {
     Threads,
 }
 
+/// What is around the picture.
+#[derive(Clone, Copy, PartialEq)]
+enum Around {
+    /// Nothing: the print is all picture.
+    Flat,
+    /// A sheet that is larger than its picture.
+    Mounted,
+    /// The same beside a lamp.
+    Lit,
+}
+
 /// The steps of a print.
 struct Kernels {
     direct: Kernel,
@@ -69,8 +81,12 @@ struct Later {
     /// The same as `current` of the printer and `threads`, for sheets that are larger than their
     /// picture.
     mounted: [OnceLock<Kernels>; 2],
+    /// The same for sheets beside a lamp.
+    lit: [OnceLock<Kernels>; 2],
     /// For everything until film model 8, and for limp cloth.
     wear: [OnceLock<Kernel>; 2],
+    /// The same two, for the light of a lamp.
+    shine: [OnceLock<Kernel>; 2],
     /// The same two, for making cloth.
     weave: [OnceLock<Kernel>; 2],
 }
@@ -81,6 +97,8 @@ pub struct Printer {
     /// The last worn sheets and their state, which stay the same while other sliders move: that of
     /// a photo, and that of a close-up beside it.
     worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
+    /// The same for their light beside a lamp.
+    shone: [RefCell<Memo<(Recipe, mount::Params, lamp::Params, wgpu::Extent3d), [Light; 2]>>; 2],
     make: Kernel,
     /// The last sheet of a photo, and that of a close-up or thumbnail beside it. It stays the same
     /// while most sliders move.
@@ -92,25 +110,59 @@ pub struct Printer {
 }
 
 impl Kernels {
-    fn new(compiler: &Compiler, kind: Kind, mounted: bool) -> Self {
-        let source = match kind {
-            Kind::Solid if mounted => shader!(
+    fn new(compiler: &Compiler, kind: Kind, around: Around) -> Self {
+        let source = match (kind, around) {
+            (Kind::Solid, Around::Lit) => shader!(
                 "print.wgsl",
                 "sheet.wgsl",
                 "solid.wgsl",
                 "rough.wgsl",
-                "mounted.wgsl"
+                "mounted.wgsl",
+                "lit.wgsl"
             ),
-            Kind::Threads if mounted => shader!(
+            (Kind::Threads, Around::Lit) => shader!(
                 "print.wgsl",
                 "sheet.wgsl",
                 "threads.wgsl",
                 "rough.wgsl",
-                "mounted.wgsl"
+                "mounted.wgsl",
+                "lit.wgsl"
             ),
-            Kind::Early => shader!("print.wgsl", "early-sheet.wgsl", "solid.wgsl", "flat.wgsl"),
-            Kind::Solid => shader!("print.wgsl", "sheet.wgsl", "solid.wgsl", "flat.wgsl"),
-            Kind::Threads => shader!("print.wgsl", "sheet.wgsl", "threads.wgsl", "flat.wgsl"),
+            (Kind::Solid, Around::Mounted) => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "surface.wgsl",
+                "solid.wgsl",
+                "rough.wgsl",
+                "mounted.wgsl",
+                "table.wgsl"
+            ),
+            (Kind::Threads, Around::Mounted) => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "surface.wgsl",
+                "threads.wgsl",
+                "rough.wgsl",
+                "mounted.wgsl",
+                "table.wgsl"
+            ),
+            (Kind::Early, _) => {
+                shader!("print.wgsl", "early-sheet.wgsl", "solid.wgsl", "flat.wgsl")
+            }
+            (Kind::Solid, Around::Flat) => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "surface.wgsl",
+                "solid.wgsl",
+                "flat.wgsl"
+            ),
+            (Kind::Threads, Around::Flat) => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "surface.wgsl",
+                "threads.wgsl",
+                "flat.wgsl"
+            ),
         };
         let module = compiler.device.create_shader_module(source);
         let kernel = |entry, bindings: &[_]| {
@@ -118,7 +170,7 @@ impl Kernels {
             let own = |&(binding, _): &(u32, _)| match binding {
                 SHEET | SPECTRA => !matches!(kind, Kind::Early),
                 LAY => matches!(kind, Kind::Threads),
-                STATE => mounted,
+                STATE => around != Around::Flat,
                 _ => true,
             };
             let bindings: Vec<_> = bindings.iter().copied().filter(own).collect();
@@ -218,17 +270,54 @@ impl Kernels {
 impl Later {
     fn threads(&self, compiler: &Compiler) -> &Kernels {
         self.threads
-            .get_or_init(|| Kernels::new(compiler, Kind::Threads, false))
+            .get_or_init(|| Kernels::new(compiler, Kind::Threads, Around::Flat))
     }
 
     fn early(&self, compiler: &Compiler) -> &Kernels {
         self.early
-            .get_or_init(|| Kernels::new(compiler, Kind::Early, false))
+            .get_or_init(|| Kernels::new(compiler, Kind::Early, Around::Flat))
     }
 
-    fn mounted(&self, compiler: &Compiler, stained: bool) -> &Kernels {
+    fn mounted(&self, compiler: &Compiler, stained: bool, lit: bool) -> &Kernels {
         let kind = if stained { Kind::Threads } else { Kind::Solid };
-        self.mounted[usize::from(stained)].get_or_init(|| Kernels::new(compiler, kind, true))
+        let (kernels, around) = if lit {
+            (&self.lit, Around::Lit)
+        } else {
+            (&self.mounted, Around::Mounted)
+        };
+        kernels[usize::from(stained)].get_or_init(|| Kernels::new(compiler, kind, around))
+    }
+
+    fn shine(&self, compiler: &Compiler, limp: bool) -> &Kernel {
+        self.shine[usize::from(limp)].get_or_init(|| {
+            let source = if limp {
+                shader!(
+                    "random.wgsl",
+                    "rough.wgsl",
+                    "limp.wgsl",
+                    "wear.wgsl",
+                    "lamp.wgsl"
+                )
+            } else {
+                shader!(
+                    "random.wgsl",
+                    "rough.wgsl",
+                    "stiff.wgsl",
+                    "wear.wgsl",
+                    "lamp.wgsl"
+                )
+            };
+            let module = compiler.device.create_shader_module(source);
+            let bindings = [
+                (0, uniform(size_of::<mount::Params>(), false)),
+                (5, uniform(size_of::<lamp::Params>(), false)),
+                (6, sample(false)),
+                (7, sample(false)),
+                (8, write(LINEAR)),
+                (9, write(LINEAR)),
+            ];
+            Kernel::compile(compiler, &module, "shine", &bindings)
+        })
     }
 
     fn wear(&self, compiler: &Compiler, limp: bool) -> &Kernel {
@@ -276,9 +365,10 @@ impl Printer {
             (1, write(LINEAR)),
         ];
         Self {
-            current: Kernels::new(&gpu.compiler, Kind::Solid, false),
+            current: Kernels::new(&gpu.compiler, Kind::Solid, Around::Flat),
             later: Default::default(),
             worn: Default::default(),
+            shone: Default::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
             sheets: Default::default(),
             dyes: RefCell::default(),
@@ -293,11 +383,14 @@ impl Printer {
         std::thread::spawn(move || {
             // Most looks are on paper, so it comes first. Older edits compile their own.
             later.wear(&compiler, false);
-            later.mounted(&compiler, false);
+            later.shine(&compiler, false);
+            later.mounted(&compiler, false, true);
             later.weave(&compiler, true);
-            later.threads(&compiler);
             later.wear(&compiler, true);
-            later.mounted(&compiler, true);
+            later.shine(&compiler, true);
+            later.mounted(&compiler, true, true);
+            // For close-ups of the sheet.
+            later.threads(&compiler);
             // Without the file, the next launch only has to compile them again.
             let _ = compiler.save();
         });
@@ -386,6 +479,42 @@ impl Printer {
         plates
     }
 
+    /// Lights a worn sheet. The plates say what that does to the picture; see lamp.wgsl.
+    #[allow(clippy::too_many_arguments)]
+    fn shine(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        params: &mount::Params,
+        recipe: Recipe,
+        lamp: &lamp::Params,
+        [worn, state]: [Light; 2],
+    ) -> [Light; 2] {
+        let small = extent.width.max(extent.height) <= SMALL;
+        let mut last = self.shone[usize::from(small)].borrow_mut();
+        let key = (recipe, *params, *lamp, extent);
+        if let Some(plates) = last.find(&key) {
+            return plates.clone();
+        }
+        let shine = self.later.shine(&gpu.compiler, params.limp());
+        let [info, lamp] = [gpu.params(params), gpu.params(lamp)];
+        let plates = [gpu.linear(extent), gpu.linear(extent)];
+        let [scaled, added] = &plates;
+        let entries = [
+            entry(0, info.as_entire_binding()),
+            entry(5, lamp.as_entire_binding()),
+            entry(6, Resource::TextureView(&worn)),
+            entry(7, Resource::TextureView(&state)),
+            entry(8, Resource::TextureView(scaled)),
+            entry(9, Resource::TextureView(added)),
+        ];
+        shine.run(gpu, encoder, extent, &entries);
+        gpu.mark(encoder, "lamp");
+        last.keep(key, plates.clone());
+        plates
+    }
+
     /// Prints a negative, given as density above its fog. `paper` is as in the settings, and
     /// `origin` the place of the image in its frame. With a mounting, `extent` is that of its region.
     #[allow(clippy::too_many_arguments)]
@@ -432,7 +561,22 @@ impl Printer {
                 let [worn, state] =
                     self.wear(gpu, encoder, extent, &mounting.params, recipe, &made);
                 let [_, lay] = made;
-                (Some([worn, lay]), Some(state))
+                let [sheet, state] = match mounting.lamp {
+                    Some(lamp) => {
+                        let lamp = lamp.on(&params);
+                        self.shine(
+                            gpu,
+                            encoder,
+                            extent,
+                            &mounting.params,
+                            recipe,
+                            &lamp,
+                            [worn, state],
+                        )
+                    }
+                    None => [worn, state],
+                };
+                (Some([sheet, lay]), Some(state))
             }
             (sheet, _) => (sheet.map(|(_, made)| made), None),
         };
@@ -442,8 +586,9 @@ impl Printer {
         let compiler = &gpu.compiler;
         let kernels = if sheet.is_none() {
             self.later.early(compiler)
-        } else if mounting.is_some() {
-            self.later.mounted(compiler, print.stained())
+        } else if let Some(mounting) = mounting {
+            self.later
+                .mounted(compiler, print.stained(), mounting.lamp.is_some())
         } else if print.stained() {
             self.later.threads(compiler)
         } else {

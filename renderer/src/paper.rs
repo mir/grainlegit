@@ -5,6 +5,7 @@
 //! from the black of the paper to its white.
 
 use crate::cloth::{Cloth, Detail, Knots, Nap, PLAIN, TWILL, Threads};
+use crate::lamp::{self, Material};
 use crate::mill::{Make, Pattern};
 use crate::settings::Settings;
 
@@ -58,6 +59,8 @@ pub struct Paper {
     pub(crate) granularity: f64,
     /// Since film model 6, in place of `cells` and `slope`.
     pub(crate) make: Make,
+    /// How it looks beside a lamp, since film model 10.
+    pub(crate) material: Material,
     /// How much of the lamp it mirrors, next to an even surface. Loose fibres shade each other.
     pub(crate) shine: f64,
 }
@@ -182,6 +185,7 @@ static FLEECE: Cloth = Cloth {
 pub static PAPERS: [Paper; 8] = [
     Paper {
         id: "gloss",
+        material: lamp::GLOSS,
         name: "Gloss",
         black_code: [12.0, 12.0, 14.0],
         white: [250.0, 250.0, 249.0],
@@ -204,6 +208,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "matte",
+        material: lamp::MATTE,
         name: "Matte",
         black_code: [48.0, 46.0, 47.0],
         white: [228.0, 225.0, 219.0],
@@ -226,6 +231,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "cinema",
+        material: lamp::CINEMA,
         name: "Cinema",
         black_code: [17.0, 24.0, 28.0],
         white: [246.0, 237.0, 220.0],
@@ -248,6 +254,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "fibre",
+        material: lamp::FIBRE,
         name: "Fibre",
         black_code: [22.0, 22.0, 23.0],
         white: [242.0, 241.0, 237.0],
@@ -273,6 +280,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "platinum",
+        material: lamp::PLATINUM,
         name: "Platinum",
         black_code: [55.0, 48.0, 43.0],
         white: [231.0, 223.0, 208.0],
@@ -298,6 +306,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "cotton",
+        material: lamp::COTTON,
         name: "Cotton",
         black_code: [44.0, 43.0, 43.0],
         white: [241.0, 240.0, 236.0],
@@ -370,6 +379,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "linen",
+        material: lamp::LINEN,
         name: "Linen",
         black_code: [48.0, 45.0, 42.0],
         white: [231.0, 225.0, 211.0],
@@ -437,6 +447,7 @@ pub static PAPERS: [Paper; 8] = [
     },
     Paper {
         id: "wool",
+        material: lamp::WOOL,
         name: "Wool",
         black_code: [50.0, 47.0, 44.0],
         white: [232.0, 225.0, 211.0],
