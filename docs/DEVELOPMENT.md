@@ -115,7 +115,7 @@ To reproduce the slider measurements on macOS, run `uv run --python 3.14 scripts
 
 `app/src/looks.rs` lists the looks, and `renderer/src/paper.rs` the papers. Saved edits hold every setting, so changing a look does not change them. They hold its name only for its slider.
 
-A look also has a kind of fold, or none, with its own thickness and wear. The border and the number of tears stay when the look changes. `reroll` gives each look other folds and tears, always the same ones for a photo, so a preview shows what a tap will give.
+A look also has a kind of fold, or none, with its own thickness and wear. All but Clean also bring a border of 10 mm, the middle of its slider, and no big tears (`framing`). A border or a number of tears that was chosen by hand stays when the look changes. An edit with no border and the default number of tears is taken for one from when looks had no border, and gets one with its next look. `reroll` gives each look other folds and tears, always the same ones for a photo, so a preview shows what a tap will give.
 
 The slider of a look changes the settings themselves, from `weakest` at 0% to the look at 100%, and as far again up to 150%. Settings that were changed by hand since the look was chosen stay. The renderer's settings hold places in the lists of papers and filters, and saved edits their ids. When a paper goes, `GONE` in the app's `edit.rs` says which one its edits open on, and which settings make up for the difference. An edit without a `paper` has none, so older edits don't change.
 

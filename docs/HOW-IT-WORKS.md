@@ -244,7 +244,7 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ![Three corners, enlarged. Cotton and linen have a fringe of loose threads, and wool has a soft edge with a few long hairs](readme/cloth-edges.webp)
 
-A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Every look but Clean comes with a border, at the middle of the slider. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
 
 What the edge looks like depends on the sheet:
 
@@ -255,7 +255,7 @@ What the edge looks like depends on the sheet:
 
 The sides also show that the print was handled, with up to ten short tears and rubbed places. Paper parts into its layers beside a tear, and where it is rubbed, its inside shows. Cloth tears along its threads and loses more of them where it is worn, and wool wears back. The seed of the photo decides how many there are and where, so they stay the same for a photo. They never reach the picture.
 
-**Big tears** do. The slider sets how many there are, from none to four, and a new border comes with one. Every stop that you pass, and every new drag, tears the sheet in other places and other ways, so move it until you like them. Tears never cross each other. They stay as you leave them. Paper tears along a ragged line and shows its inside on the side that was pulled. The others stretch before they give way, and stay open. Linen and cotton tear along their threads, and now and then cross to another one close by. Broken threads hang into the gap, and near its end some still hold. Wool is felted, so no thread leads the tear, and loose fibres reach across it. Past the end of the tear, the pull leaves a few soft, uneven creases, though hardly any in wool.
+**Big tears** do. The slider sets how many there are, from none to four, and a border that you add to a photo without a look comes with one. Every stop that you pass, and every new drag, tears the sheet in other places and other ways, so move it until you like them. Tears never cross each other. They stay as you leave them. Paper tears along a ragged line and shows its inside on the side that was pulled. The others stretch before they give way, and stay open. Linen and cotton tear along their threads, and now and then cross to another one close by. Broken threads hang into the gap, and near its end some still hold. Wool is felted, so no thread leads the tear, and loose fibres reach across it. Past the end of the tear, the pull leaves a few soft, uneven creases, though hardly any in wool.
 
 Nothing is missing from torn paper, so the two sides of a tear nearly meet. But what held the sheet flat is gone. Each side curls by itself, like paper that was on a roll, and catches the light in its own way. Stiff paper curls most, and wool hardly does.
 

@@ -2,7 +2,7 @@
 
 use crate::photos::Photos;
 use crate::{doing, scenarios::Scenario};
-use grainlegit_app::edit::Edit;
+use grainlegit_app::edit::{Edit, Tool};
 use grainlegit_app::engine::{Engine, Grain};
 use grainlegit_app::export::{Buffered, Job};
 use grainlegit_app::geometry::{Geometry, Layout};
@@ -79,7 +79,10 @@ impl Stage {
         ui.open(crate::photos::SMALL);
         let natural = LOOKS.iter().position(|look| look.name == "Natural");
         let natural = natural.ok_or("There is no look called Natural")?;
-        ui.state.commit(Edit::plain().with_look(natural));
+        // Without its border, which has scenarios of its own.
+        let natural = Edit::plain().with_look(natural);
+        ui.state
+            .commit(natural.with(Tool::Border, 0.0).with(Tool::Tears, 1.0));
         for frame in 0..200 {
             ui.tick(f64::from(frame) * 0.016);
         }
