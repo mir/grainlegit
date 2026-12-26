@@ -205,7 +205,7 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 
 ## Prints on cloth
 
-![The same corner of a shop on three materials, enlarged. Cotton is an even grid. Linen is a coarse, uneven weave. Wool is covered with brushed fibres](readme/fabrics.webp)
+![The same corner of an awning on three fabrics, enlarged. Cotton is an even grid. Linen is a denser weave with thick and thin threads. Wool is a felt of short, curly fibres](readme/fabrics.webp)
 
 <p align="center"><sub>A piece of a 25 cm print about 20 mm wide, on cotton, linen and wool.</sub></p>
 
@@ -242,7 +242,7 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ## Borders, edges and folds
 
-![Three corners, enlarged. Platinum paper has a rough edge and brush strokes, linen loses threads, and wool has loose hairs](readme/edges.webp)
+![Three corners, enlarged. Platinum paper has a rough edge and brush strokes, linen has a fringe of loose threads, and wool has a soft edge with a few long hairs](readme/edges.webp)
 
 A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
 
