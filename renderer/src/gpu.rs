@@ -59,6 +59,25 @@ pub struct Kernel {
     pub pipeline: wgpu::ComputePipeline,
 }
 
+/// What it takes to compile shaders, also on another thread.
+#[derive(Clone)]
+pub struct Compiler {
+    pub device: wgpu::Device,
+    compiled: Option<Compiled>,
+}
+
+impl Compiler {
+    /// For every pipeline.
+    pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.compiled.as_ref().map(Compiled::cache)
+    }
+
+    /// Keeps the shaders compiled so far for the next launch.
+    pub fn save(&self) -> std::io::Result<()> {
+        self.compiled.as_ref().map_or(Ok(()), Compiled::save)
+    }
+}
+
 impl Kernel {
     pub fn new(
         gpu: &Gpu,
@@ -66,7 +85,16 @@ impl Kernel {
         entry: &'static str,
         bindings: &[(u32, wgpu::BindingType)],
     ) -> Self {
-        let device = &gpu.device;
+        Self::compile(&gpu.compiler, module, entry, bindings)
+    }
+
+    pub fn compile(
+        compiler: &Compiler,
+        module: &wgpu::ShaderModule,
+        entry: &'static str,
+        bindings: &[(u32, wgpu::BindingType)],
+    ) -> Self {
+        let device = &compiler.device;
         let entries: Vec<_> = bindings
             .iter()
             .map(|&(binding, ty)| wgpu::BindGroupLayoutEntry {
@@ -95,7 +123,7 @@ impl Kernel {
                 zero_initialize_workgroup_memory: false,
                 ..Default::default()
             },
-            cache: gpu.cache(),
+            cache: compiler.cache(),
         });
         Self {
             name: entry,
@@ -211,7 +239,7 @@ pub struct Gpu {
     /// Only on a GPU that can tell the time between passes.
     timer: Option<Timer>,
     pub timed: Cell<bool>,
-    compiled: Option<Compiled>,
+    pub compiler: Compiler,
     pub passes: Rc<Passes>,
     /// The pass that [tune::captures] chose.
     captured: RefCell<Option<Work>>,
@@ -269,6 +297,10 @@ impl Gpu {
         });
         let timer = Timer::new(&device, &queue);
         let compiled = compiled.and_then(|path| Compiled::open(&device, path));
+        let compiler = Compiler {
+            device: device.clone(),
+            compiled,
+        };
         let passes = Rc::new(Passes::new(&device, &queue));
         Ok(Self {
             device,
@@ -277,7 +309,7 @@ impl Gpu {
             interruptible: Cell::new(false),
             timer,
             timed: Cell::new(false),
-            compiled,
+            compiler,
             passes,
             captured: RefCell::default(),
             previous_stage: Cell::new(None),
@@ -290,12 +322,7 @@ impl Gpu {
 
     /// For every pipeline.
     pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
-        self.compiled.as_ref().map(Compiled::cache)
-    }
-
-    /// Keeps the shaders compiled so far for the next launch.
-    pub fn save_compiled(&self) -> std::io::Result<()> {
-        self.compiled.as_ref().map_or(Ok(()), Compiled::save)
+        self.compiler.cache()
     }
 
     pub fn texture(

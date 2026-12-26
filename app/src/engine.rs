@@ -55,8 +55,7 @@ impl Engine {
     ) -> Result<Self, String> {
         let film = Film::new(adapter, format, compiled)?;
         let painter = Painter::new(film.device(), format, film.cache(), film.passes().clone());
-        // Without the file, the next launch only takes longer.
-        let _ = film.save_compiled();
+        film.finish_compiling();
         Ok(Self {
             painter,
             film,

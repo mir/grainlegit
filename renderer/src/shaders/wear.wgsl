@@ -718,7 +718,7 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
         let w = info.bend * (1.0 + 0.35 * creased(vec2(f.t / 34.0, 40.0 + f32(i))));
         let u = f.at / w;
         // The halves do not lie flat again.
-        bent += f.across * clamp(u, -1.0, 1.0) * 0.07 * exp(-abs(f.at) / 75.0);
+        bent += f.across * clamp(u, -1.0, 1.0) * 0.049 * exp(-abs(f.at) / 75.0);
         if abs(u) > 9.0 { continue; }
         // Cloth is limp, and does not keep a sharp ridge.
         bent += f.across * u * exp(0.5 - 0.5 * u * u) * select(0.5, 0.2, cloth) * min(1.0, inverseSqrt(info.bend));

@@ -319,9 +319,15 @@ impl Film {
         self.pipeline.gpu.cache()
     }
 
-    /// Keeps the shaders compiled so far for the next launch.
-    pub fn save_compiled(&self) -> std::io::Result<()> {
-        self.pipeline.gpu.save_compiled()
+    /// Keeps the shaders compiled so far for the next launch, and compiles the rest on another
+    /// thread. Does nothing without a file for them.
+    pub fn finish_compiling(&self) {
+        let compiler = &self.pipeline.gpu.compiler;
+        if compiler.cache().is_some() {
+            // Without the file, the next launch only takes longer.
+            let _ = compiler.save();
+            self.pipeline.printer.compile_ahead(compiler.clone());
+        }
     }
 
     pub fn queue(&self) -> &wgpu::Queue {

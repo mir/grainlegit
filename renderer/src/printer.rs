@@ -5,7 +5,7 @@ use crate::darkroom::{self, DYE_NODES, Print};
 use crate::emulsion::{self, PRINT_SEED_MASK};
 use crate::enlarger;
 use crate::gpu::{
-    COLOR, Gpu, Kernel, LINEAR, Light, SIGNED, entry, sample, storage, uniform, write,
+    COLOR, Compiler, Gpu, Kernel, LINEAR, Light, SIGNED, entry, sample, storage, uniform, write,
 };
 use crate::memo::Memo;
 use crate::mill::{self, Recipe};
@@ -15,6 +15,7 @@ use crate::tune::shader;
 use bytemuck::{Pod, Zeroable};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 
 /// Bindings that sheet.wgsl has, but early-sheet.wgsl does not.
@@ -57,24 +58,32 @@ type DyeKey = (u32, bool, bool, u32);
 /// Longest side of a sheet that is not for the photo itself.
 const SMALL: u32 = 512;
 
+/// Kernels that not every print needs. Each is compiled when a print first asks for it, unless
+/// [Printer::compile_ahead] was faster. If both want one at once, the second waits for the first.
+#[derive(Default)]
+struct Later {
+    /// For cloth.
+    threads: OnceLock<Kernels>,
+    /// For film models before 6.
+    early: OnceLock<Kernels>,
+    /// The same as `current` of the printer and `threads`, for sheets that are larger than their
+    /// picture.
+    mounted: [OnceLock<Kernels>; 2],
+    /// For everything until film model 8, and for limp cloth.
+    wear: [OnceLock<Kernel>; 2],
+    /// The same two, for making cloth.
+    weave: [OnceLock<Kernel>; 2],
+}
+
 pub struct Printer {
     current: Kernels,
-    /// For cloth, once there is such a print.
-    threads: OnceCell<Kernels>,
-    /// For film models before 6, once there is such an edit.
-    early: OnceCell<Kernels>,
-    /// The same as `current` and `threads`, for sheets that are larger than their picture.
-    mounted: [OnceCell<Kernels>; 2],
-    /// For everything until film model 8, and for limp cloth.
-    wear: [OnceCell<Kernel>; 2],
+    later: Arc<Later>,
     /// The last worn sheets and their state, which stay the same while other sliders move: that of
     /// a photo, and that of a close-up beside it.
     worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
     make: Kernel,
-    /// The same two for cloth, once there is such a print.
-    weave: [OnceCell<Kernel>; 2],
-    /// The last sheet. It stays the same while most sliders move.
-    /// The last sheet of a photo, and that of a close-up or thumbnail beside it.
+    /// The last sheet of a photo, and that of a close-up or thumbnail beside it. It stays the same
+    /// while most sliders move.
     sheets: [RefCell<Memo<(Recipe, wgpu::Extent3d), [Light; 2]>>; 2],
     /// The colours of each paper that was used so far.
     dyes: RefCell<BTreeMap<DyeKey, wgpu::TextureView>>,
@@ -83,7 +92,7 @@ pub struct Printer {
 }
 
 impl Kernels {
-    fn new(gpu: &Gpu, kind: Kind, mounted: bool) -> Self {
+    fn new(compiler: &Compiler, kind: Kind, mounted: bool) -> Self {
         let source = match kind {
             Kind::Solid if mounted => shader!(
                 "print.wgsl",
@@ -103,7 +112,7 @@ impl Kernels {
             Kind::Solid => shader!("print.wgsl", "sheet.wgsl", "solid.wgsl", "flat.wgsl"),
             Kind::Threads => shader!("print.wgsl", "sheet.wgsl", "threads.wgsl", "flat.wgsl"),
         };
-        let module = gpu.device.create_shader_module(source);
+        let module = compiler.device.create_shader_module(source);
         let kernel = |entry, bindings: &[_]| {
             // Only the current sheets have textures of their own, and only cloth has threads.
             let own = |&(binding, _): &(u32, _)| match binding {
@@ -113,7 +122,7 @@ impl Kernels {
                 _ => true,
             };
             let bindings: Vec<_> = bindings.iter().copied().filter(own).collect();
-            Kernel::new(gpu, &module, entry, &bindings)
+            Kernel::compile(compiler, &module, entry, &bindings)
         };
         let negative = (0, sample(false));
         let light = (1, sample(false));
@@ -206,6 +215,59 @@ impl Kernels {
     }
 }
 
+impl Later {
+    fn threads(&self, compiler: &Compiler) -> &Kernels {
+        self.threads
+            .get_or_init(|| Kernels::new(compiler, Kind::Threads, false))
+    }
+
+    fn early(&self, compiler: &Compiler) -> &Kernels {
+        self.early
+            .get_or_init(|| Kernels::new(compiler, Kind::Early, false))
+    }
+
+    fn mounted(&self, compiler: &Compiler, stained: bool) -> &Kernels {
+        let kind = if stained { Kind::Threads } else { Kind::Solid };
+        self.mounted[usize::from(stained)].get_or_init(|| Kernels::new(compiler, kind, true))
+    }
+
+    fn wear(&self, compiler: &Compiler, limp: bool) -> &Kernel {
+        self.wear[usize::from(limp)].get_or_init(|| {
+            let source = if limp {
+                shader!("random.wgsl", "rough.wgsl", "limp.wgsl", "wear.wgsl")
+            } else {
+                shader!("random.wgsl", "rough.wgsl", "stiff.wgsl", "wear.wgsl")
+            };
+            let module = compiler.device.create_shader_module(source);
+            let bindings = [
+                (0, uniform(size_of::<mount::Params>(), false)),
+                (1, sample(false)),
+                (2, sample(false)),
+                (3, write(LINEAR)),
+                (4, write(COLOR)),
+            ];
+            Kernel::compile(compiler, &module, "wear", &bindings)
+        })
+    }
+
+    fn weave(&self, compiler: &Compiler, limp: bool) -> &Kernel {
+        self.weave[usize::from(limp)].get_or_init(|| {
+            let source = if limp {
+                shader!("random.wgsl", "limp.wgsl", "cloth.wgsl")
+            } else {
+                shader!("random.wgsl", "stiff.wgsl", "cloth.wgsl")
+            };
+            let module = compiler.device.create_shader_module(source);
+            let bindings = [
+                (0, uniform(size_of::<cloth::Params>(), false)),
+                (1, write(LINEAR)),
+                (2, write(SIGNED)),
+            ];
+            Kernel::compile(compiler, &module, "weave", &bindings)
+        })
+    }
+}
+
 impl Printer {
     pub fn new(gpu: &Gpu) -> Self {
         let module = gpu.device.create_shader_module(shader!("mill.wgsl"));
@@ -214,18 +276,31 @@ impl Printer {
             (1, write(LINEAR)),
         ];
         Self {
-            current: Kernels::new(gpu, Kind::Solid, false),
-            threads: OnceCell::new(),
-            early: OnceCell::new(),
-            mounted: Default::default(),
-            wear: Default::default(),
+            current: Kernels::new(&gpu.compiler, Kind::Solid, false),
+            later: Default::default(),
             worn: Default::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
-            weave: Default::default(),
             sheets: Default::default(),
             dyes: RefCell::default(),
             spectra: OnceCell::new(),
         }
+    }
+
+    /// Compiles what the looks need on another thread, and keeps it for the next launch. Otherwise
+    /// the first look with a border would hold everything up while its shaders compile.
+    pub fn compile_ahead(&self, compiler: Compiler) {
+        let later = self.later.clone();
+        std::thread::spawn(move || {
+            // Most looks are on paper, so it comes first. Older edits compile their own.
+            later.wear(&compiler, false);
+            later.mounted(&compiler, false);
+            later.weave(&compiler, true);
+            later.threads(&compiler);
+            later.wear(&compiler, true);
+            later.mounted(&compiler, true);
+            // Without the file, the next launch only has to compile them again.
+            let _ = compiler.save();
+        });
     }
 
     /// Makes the part of a sheet under an image, or finds it. The second plate is how its threads lie.
@@ -257,28 +332,11 @@ impl Printer {
         recipe: &Recipe,
         sheet: &wgpu::TextureView,
     ) -> Light {
-        let kernel = |module, entry, size| {
-            let module = gpu.device.create_shader_module(module);
-            let bindings = [
-                (0, uniform(size, false)),
-                (1, write(LINEAR)),
-                (2, write(SIGNED)),
-            ];
-            Kernel::new(gpu, &module, entry, &bindings)
-        };
         let (make, info) = match recipe {
             Recipe::Paper(params) => (&self.make, gpu.params(params)),
             Recipe::Cloth(params) => {
-                let weave = || {
-                    let source = if params.limp() {
-                        shader!("random.wgsl", "limp.wgsl", "cloth.wgsl")
-                    } else {
-                        shader!("random.wgsl", "stiff.wgsl", "cloth.wgsl")
-                    };
-                    kernel(source, "weave", size_of::<cloth::Params>())
-                };
-                let own = &self.weave[usize::from(params.limp())];
-                (own.get_or_init(weave), gpu.params(params))
+                let weave = self.later.weave(&gpu.compiler, params.limp());
+                (weave, gpu.params(params))
             }
         };
         let stained = !matches!(recipe, Recipe::Paper(_));
@@ -311,22 +369,7 @@ impl Printer {
         if let Some(plates) = last.find(&key) {
             return plates.clone();
         }
-        let wear = self.wear[usize::from(params.limp())].get_or_init(|| {
-            let source = if params.limp() {
-                shader!("random.wgsl", "rough.wgsl", "limp.wgsl", "wear.wgsl")
-            } else {
-                shader!("random.wgsl", "rough.wgsl", "stiff.wgsl", "wear.wgsl")
-            };
-            let module = gpu.device.create_shader_module(source);
-            let bindings = [
-                (0, uniform(size_of::<mount::Params>(), false)),
-                (1, sample(false)),
-                (2, sample(false)),
-                (3, write(LINEAR)),
-                (4, write(COLOR)),
-            ];
-            Kernel::new(gpu, &module, "wear", &bindings)
-        });
+        let wear = self.later.wear(&gpu.compiler, params.limp());
         let info = gpu.params(params);
         let [worn, state] = [gpu.linear(extent), gpu.color(extent)];
         let entries = [
@@ -396,19 +439,13 @@ impl Printer {
         let state = state
             .as_ref()
             .map(|state| entry(STATE, Resource::TextureView(state)));
+        let compiler = &gpu.compiler;
         let kernels = if sheet.is_none() {
-            self.early
-                .get_or_init(|| Kernels::new(gpu, Kind::Early, false))
+            self.later.early(compiler)
         } else if mounting.is_some() {
-            let kind = if print.stained() {
-                Kind::Threads
-            } else {
-                Kind::Solid
-            };
-            self.mounted[usize::from(print.stained())].get_or_init(|| Kernels::new(gpu, kind, true))
+            self.later.mounted(compiler, print.stained())
         } else if print.stained() {
-            self.threads
-                .get_or_init(|| Kernels::new(gpu, Kind::Threads, false))
+            self.later.threads(compiler)
         } else {
             &self.current
         };

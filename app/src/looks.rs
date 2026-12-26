@@ -142,7 +142,7 @@ pub static LOOKS: [Look; 20] = [
         "Airy",
         "portra-400",
         "linen",
-        half(0.3, 0.18),
+        flat(0.3, 0.18),
         &[
             (Tool::StockStrength, 1.0),
             (Tool::CameraExposure, 0.4),
@@ -162,7 +162,7 @@ pub static LOOKS: [Look; 20] = [
         "Summer",
         "ultramax-400",
         "cotton",
-        diagonal(0.3, 0.2),
+        flat(0.3, 0.2),
         &[
             (Tool::StockStrength, 1.3),
             (Tool::PaperTone, 0.25),
@@ -174,7 +174,7 @@ pub static LOOKS: [Look; 20] = [
         "Faded",
         "superia-xtra-400",
         "linen",
-        quarter(0.3, 0.3),
+        flat(0.3, 0.3),
         &[(Tool::PaperBlack, 0.3), (Tool::PaperTone, 0.15)],
     ),
     look("Cinema", "vision3-500t", "cinema", flat(0.42, 0.3), &[]),
@@ -230,7 +230,7 @@ pub static LOOKS: [Look; 20] = [
         "Gritty",
         "t-max-p3200",
         "cotton",
-        quarter(0.3, 0.3),
+        flat(0.3, 0.3),
         &[
             (Tool::GrainSize, 1.58),
             (Tool::Development, 1.0),
@@ -418,6 +418,9 @@ mod tests {
             assert_eq!(edit.stock > 0, look.stock != "generic", "{}", look.name);
             assert_eq!(edit.paper > 0, look.paper != "none", "{}", look.name);
             assert_eq!(FILTERS[edit.filter].id, look.filter, "{}", look.name);
+            if ["cotton", "linen", "wool"].contains(&look.paper) {
+                assert_eq!(look.crease.folds, 0, "{} is on fabric", look.name);
+            }
             assert_eq!(Edit::restore(&edit.save()), Some(edit), "{}", look.name);
         }
         assert_eq!(Edit::default().look(), Some(CLEAN));
