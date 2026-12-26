@@ -57,13 +57,10 @@ pub struct Scroll {
     velocity: f32,
     /// The largest offset.
     pub limit: f32,
-    /// Whether it glides back to the start.
-    rising: bool,
 }
 
 impl Scroll {
     pub fn drag(&mut self, delta: f32, seconds: f32) {
-        self.rising = false;
         self.offset = (self.offset - delta).clamp(0.0, self.limit);
         let speed = -delta / seconds.max(0.001);
         self.velocity = 0.6 * speed + 0.4 * self.velocity;
@@ -71,25 +68,9 @@ impl Scroll {
 
     pub fn hold(&mut self) {
         self.velocity = 0.0;
-        self.rising = false;
-    }
-
-    /// Glides to the start, from at most this far away.
-    pub fn rise(&mut self, from: f32) {
-        self.hold();
-        self.offset = self.offset.min(from);
-        self.rising = self.offset > 0.0;
     }
 
     pub fn step(&mut self, seconds: f32, small: f32) {
-        if self.rising {
-            self.offset *= (-10.0 * seconds).exp();
-            if self.offset < 4.0 * small {
-                self.offset = 0.0;
-                self.rising = false;
-            }
-            return;
-        }
         if self.velocity == 0.0 {
             // The limit may still be unknown, and the layout keeps to it.
             return;
@@ -102,7 +83,7 @@ impl Scroll {
     }
 
     pub fn moving(&self) -> bool {
-        self.velocity != 0.0 || self.rising
+        self.velocity != 0.0
     }
 }
 

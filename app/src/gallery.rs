@@ -1,4 +1,4 @@
-//! The home screen: the phone's photos by day, and those edited here.
+//! The home screen: the phone's photos by day.
 
 use crate::canvas::*;
 use crate::haptics::Haptic;
@@ -30,17 +30,6 @@ pub struct Shot {
     pub day: i64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Tab {
-    #[default]
-    Photos,
-    Edited,
-}
-
-impl Tab {
-    pub const ALL: [Self; 2] = [Self::Photos, Self::Edited];
-}
-
 /// A picture to load into a layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wanted {
@@ -68,7 +57,8 @@ struct Sweep {
 }
 
 enum Row {
-    Title(&'static str),
+    /// Room above the first row.
+    Top,
     Access,
     Text(&'static str),
     /// The day and its photos.
@@ -78,13 +68,15 @@ enum Row {
 
 #[derive(Default)]
 pub struct Gallery {
-    pub tab: Tab,
     access: Access,
     /// The latest first. None until they are read.
     photos: Option<Vec<Shot>>,
+    /// These get a dot.
     edited: Vec<i64>,
     today: i64,
-    scrolls: [Scroll; 2],
+    pub scroll: Scroll,
+    /// How much room the last layout left for the buttons above the photos.
+    headroom: f32,
     slots: HashMap<i64, Slot>,
     wanted: Vec<Wanted>,
     layouts: u64,
@@ -216,12 +208,9 @@ impl Gallery {
         self.today = today;
     }
 
-    /// The photos of a tab, in its order.
-    pub fn ids(&self, tab: Tab) -> Vec<i64> {
-        match tab {
-            Tab::Photos => self.photos.iter().flatten().map(|shot| shot.id).collect(),
-            Tab::Edited => self.edited.clone(),
-        }
+    /// All photos, the latest first.
+    pub fn ids(&self) -> Vec<i64> {
+        self.photos.iter().flatten().map(|shot| shot.id).collect()
     }
 
     pub fn set_edited(&mut self, edited: Vec<i64>) {
@@ -259,7 +248,7 @@ impl Gallery {
         let Some(picked) = &self.picked else {
             return Vec::new();
         };
-        let mut ids = self.ids(Tab::Photos);
+        let mut ids = self.ids();
         ids.retain(|id| picked.contains(id));
         ids
     }
@@ -278,11 +267,7 @@ impl Gallery {
     }
 
     pub fn pick_all(&mut self, all: bool) {
-        let ids = if all {
-            self.ids(Tab::Photos)
-        } else {
-            Vec::new()
-        };
+        let ids = if all { self.ids() } else { Vec::new() };
         self.picked = Some(ids.into_iter().collect());
     }
 
@@ -309,9 +294,6 @@ impl Gallery {
 
     /// Starts picking with a finger that rested on a photo. Returns whether there is one.
     pub fn start_sweep(&mut self, at: [f32; 2]) -> bool {
-        if self.tab != Tab::Photos {
-            return false;
-        }
         let Some(index) = self.photo_at(at) else {
             return false;
         };
@@ -384,12 +366,17 @@ impl Gallery {
     /// Where the bar moves, if it shows.
     fn track(&self) -> Option<Rect> {
         let shots = self.photos.as_ref().map_or(0, Vec::len);
-        let shows = self.tab == Tab::Photos && shots >= BAR_ITEMS && self.rest < BAR_TIME;
+        let shows = shots >= BAR_ITEMS && self.rest < BAR_TIME;
         let top = self.insets[0] + 8.0 * self.density;
-        let bottom = self.size[1] - self.insets[1] - 96.0 * self.density;
+        let bottom = self.size[1] - self.insets[1] - self.footroom() * self.density;
         let width = 36.0 * self.density;
         let track = Rect::new(self.size[0] - width, top, width, bottom - top);
-        (shows && self.scrolls[0].limit > 0.0).then_some(track)
+        (shows && self.scroll.limit > 0.0).then_some(track)
+    }
+
+    /// Room under the photos, in dp. The buttons for picked photos need more.
+    fn footroom(&self) -> f32 {
+        if self.picking() { 96.0 } else { 12.0 }
     }
 
     /// Scrolls to where a finger holds the bar.
@@ -401,7 +388,7 @@ impl Gallery {
         self.rest = 0.0;
         let bar = BAR_HEIGHT * self.density;
         let share = (y - track.y - bar / 2.0) / (track.height - bar).max(1.0);
-        let scroll = &mut self.scrolls[0];
+        let scroll = &mut self.scroll;
         scroll.hold();
         scroll.offset = share.clamp(0.0, 1.0) * scroll.limit;
     }
@@ -411,8 +398,8 @@ impl Gallery {
     }
 
     pub fn step(&mut self, seconds: f32, small: f32) -> Option<Haptic> {
-        self.scroll().step(seconds, small);
-        let offset = self.scroll().offset;
+        self.scroll.step(seconds, small);
+        let offset = self.scroll.offset;
         self.rest += seconds;
         if std::mem::replace(&mut self.last, offset) != offset || self.jumping {
             self.rest = 0.0;
@@ -421,7 +408,7 @@ impl Gallery {
         if speed == 0.0 {
             return None;
         }
-        let scroll = self.scroll();
+        let scroll = &mut self.scroll;
         scroll.offset = (scroll.offset + speed * seconds).clamp(0.0, scroll.limit);
         let at = self.sweep.as_ref()?.at;
         self.sweep(at)
@@ -429,15 +416,7 @@ impl Gallery {
 
     /// Whether something changes with time.
     pub fn animating(&self) -> bool {
-        self.moving() || self.track().is_some() || self.sweep_speed() != 0.0
-    }
-
-    pub fn scroll(&mut self) -> &mut Scroll {
-        &mut self.scrolls[self.tab as usize]
-    }
-
-    pub fn moving(&self) -> bool {
-        self.scrolls[self.tab as usize].moving()
+        self.scroll.moving() || self.track().is_some() || self.sweep_speed() != 0.0
     }
 
     /// The pictures that a layout asked for since the last call.
@@ -491,21 +470,7 @@ impl Gallery {
     }
 
     fn rows(&self) -> (Vec<Row>, Vec<i64>) {
-        let mut rows = Vec::new();
-        let chunks = |rows: &mut Vec<Row>, range: Range<usize>| {
-            for start in range.clone().step_by(COLUMNS) {
-                rows.push(Row::Shots(start..(start + COLUMNS).min(range.end)));
-            }
-        };
-        if self.tab == Tab::Edited {
-            rows.push(Row::Title("Edited"));
-            if self.edited.is_empty() {
-                rows.push(Row::Text("Photos you edit appear here."));
-            }
-            chunks(&mut rows, 0..self.edited.len());
-            return (rows, self.edited.clone());
-        }
-        rows.push(Row::Title("Photos"));
+        let mut rows = vec![Row::Top];
         let Some(photos) = &self.photos else {
             return (rows, Vec::new());
         };
@@ -516,11 +481,14 @@ impl Gallery {
         }
         let mut start = 0;
         for day in photos.chunk_by(|a, b| a.day == b.day) {
-            rows.push(Row::Day(day[0].day, start..start + day.len()));
-            chunks(&mut rows, start..start + day.len());
-            start += day.len();
+            let end = start + day.len();
+            rows.push(Row::Day(day[0].day, start..end));
+            for first in (start..end).step_by(COLUMNS) {
+                rows.push(Row::Shots(first..(first + COLUMNS).min(end)));
+            }
+            start = end;
         }
-        (rows, photos.iter().map(|shot| shot.id).collect())
+        (rows, self.ids())
     }
 
     pub(crate) fn lay_out(
@@ -537,19 +505,24 @@ impl Gallery {
         let gap = canvas.dp(2.0);
         let cell = (width - gap * (COLUMNS - 1) as f32) / COLUMNS as f32;
         let (rows, ids) = self.rows();
+        // The buttons for picking cover the first rows, unless there is room to pull them down.
+        let headroom = canvas.dp(if self.picking() { 52.0 } else { 0.0 });
         let row_height = |row: &Row| match row {
-            Row::Title(_) => insets[0] + canvas.dp(116.0),
+            Row::Top => insets[0] + canvas.dp(4.0) + headroom,
             Row::Access => canvas.dp(112.0),
             Row::Text(_) => canvas.dp(48.0),
-            Row::Day(..) => canvas.dp(56.0),
+            Row::Day(..) => canvas.dp(32.0),
             Row::Shots(_) => cell + gap,
         };
         let heights: Vec<f32> = rows.iter().map(row_height).collect();
-        let content = heights.iter().sum::<f32>() + insets[1] + canvas.dp(96.0);
-        let settled = !self.moving() && !self.jumping;
-        let scroll = self.scroll();
+        let content = heights.iter().sum::<f32>() + insets[1] + canvas.dp(self.footroom());
+        let settled = !self.scroll.moving() && !self.jumping;
+        // The photos stay under the finger that starts to pick them.
+        let more = headroom - std::mem::replace(&mut self.headroom, headroom);
+        let scroll = &mut self.scroll;
         scroll.limit = (content - height).max(0.0);
-        scroll.offset = scroll.offset.min(scroll.limit);
+        scroll.offset = (scroll.offset + more).clamp(0.0, scroll.limit);
+        self.last += more;
         let mut y = -scroll.offset;
         canvas.target(Rect::new(0.0, 0.0, width, height), Target::List);
         // The day at the top of the screen.
@@ -567,10 +540,7 @@ impl Gallery {
                 continue;
             }
             match row {
-                Row::Title(title) => {
-                    let at = [canvas.dp(20.0), y + insets[0] + canvas.dp(78.0)];
-                    canvas.text(title, at, 38.0, false, INK);
-                }
+                Row::Top => {}
                 Row::Text(text) => {
                     let at = [canvas.dp(20.0), y + canvas.dp(20.0)];
                     canvas.text(text, at, BODY, false, MUTED);
@@ -592,10 +562,6 @@ impl Gallery {
                         canvas.fill(place, 0.0, WELL);
                         if let Some(layer) = self.picture(*id) {
                             canvas.paint(place, 0.0, ACCENT, Paint::Picture(layer));
-                        }
-                        if self.tab == Tab::Edited {
-                            canvas.target(place, Target::Act(Action::Open(*id)));
-                            continue;
                         }
                         self.cells.push((place, index));
                         if let Some(picked) = &self.picked {
@@ -633,9 +599,10 @@ impl Gallery {
 
     /// A day, where it was, and whether all of it is picked.
     fn lay_out_day(&self, canvas: &mut Canvas<Target>, row: Rect, day: i64, ids: &[i64]) {
-        const SIZE: f32 = 17.0;
-        let middle = row.y + canvas.dp(33.0);
-        let mut x = canvas.dp(20.0);
+        const SIZE: f32 = 9.0;
+        const GAP: f32 = 5.0;
+        let middle = row.y + canvas.dp(17.0);
+        let mut x = canvas.dp(16.0);
         let mut right = row.right() - canvas.dp(14.0);
         if let Some(picked) = &self.picked {
             let whole = ids.iter().all(|id| picked.contains(id));
@@ -644,13 +611,13 @@ impl Gallery {
             right -= canvas.dp(34.0);
         }
         let label = day_label(day, self.today);
-        canvas.text(&label, [x, middle], SIZE, true, INK);
-        x += canvas.text_width(&label, SIZE, true) + canvas.dp(10.0);
+        canvas.text(&label, [x, middle], SIZE, false, INK);
+        x += canvas.text_width(&label, SIZE, false) + canvas.dp(GAP);
         if let Some(Some(place)) = self.places.get(&day) {
-            canvas.text("|", [x, middle], 15.0, false, MUTED);
-            x += canvas.text_width("|", 15.0, false) + canvas.dp(10.0);
-            let place = canvas.fitted(place, SIZE, true, right - x);
-            canvas.text(&place, [x, middle], SIZE, true, INK);
+            canvas.text("|", [x, middle], SIZE, false, MUTED);
+            x += canvas.text_width("|", SIZE, false) + canvas.dp(GAP);
+            let place = canvas.fitted(place, SIZE, false, right - x);
+            canvas.text(&place, [x, middle], SIZE, false, INK);
         }
     }
 
@@ -658,7 +625,7 @@ impl Gallery {
         let Some(track) = self.track() else {
             return;
         };
-        let scroll = &self.scrolls[0];
+        let scroll = &self.scroll;
         let height = canvas.dp(BAR_HEIGHT);
         let y = track.y + (track.height - height) * scroll.offset / scroll.limit;
         let width = canvas.dp(8.0);

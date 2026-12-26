@@ -1465,9 +1465,9 @@ fn the_gallery_scrolls_and_opens_photos() {
         editor.touch(Touch::Move, 1, [500.0, 1500.0 - 90.0 * step as f32]);
     }
     editor.touch(Touch::Up, 1, [500.0, 600.0]);
-    assert!(editor.ui.gallery.moving());
+    assert!(editor.ui.gallery.scroll.moving());
     editor.tap([500.0, 1000.0]);
-    assert!(!editor.ui.gallery.moving());
+    assert!(!editor.ui.gallery.scroll.moving());
     assert_eq!(editor.ui.take_requests(), []);
     assert!(editor.load_pictures() > 0);
     editor.settle();
@@ -1480,9 +1480,9 @@ fn the_gallery_scrolls_and_opens_photos() {
     editor.tap([700.0, today + 60.0 * DENSITY]);
     assert_eq!(editor.ui.take_requests(), [Request::Open(2)]);
 
-    editor.press("Edited");
-    editor.screenshot("edited.ppm");
-    assert!(editor.ui.back());
+    for gone in ["Photos", "Edited"] {
+        assert_eq!(editor.find(gone), None);
+    }
     assert!(!editor.ui.back(), "the photos are the first screen");
 }
 
@@ -1520,7 +1520,7 @@ fn photos_are_picked_by_holding_and_dragging() {
     let [_, today] = editor.find("Today").unwrap();
     let cell = SIZE[0] as f32 / 4.0;
     let at = |column: f32, row: f32| {
-        let top = today + 23.0 * DENSITY;
+        let top = today + 15.0 * DENSITY;
         [(column + 0.5) * cell, top + (row + 0.5) * cell]
     };
     // A short touch does not pick, a long one does and opens nothing.
@@ -1549,7 +1549,13 @@ fn photos_are_picked_by_holding_and_dragging() {
     editor.touch(Touch::Move, 1, at(1.0, 1.0));
     editor.touch(Touch::Up, 1, at(1.0, 1.0));
     assert_eq!(editor.ui.gallery.picked(), [2]);
-    editor.tap([at(0.0, 0.0)[0], today]);
+    // The buttons cover the first day until it is pulled down.
+    editor.drag([500.0, 1200.0], [500.0, 1600.0]);
+    editor.settle();
+    let [_, lower] = editor.find("Today").unwrap();
+    assert!(lower > today + 40.0 * DENSITY);
+    editor.screenshot("picking-lower.ppm");
+    editor.tap([at(0.0, 0.0)[0], lower]);
     assert_eq!(editor.ui.gallery.picked(), [0, 1, 2, 3, 4, 5, 6]);
     let share = editor.find("Share").unwrap();
     editor.tap(share);
@@ -1560,13 +1566,14 @@ fn photos_are_picked_by_holding_and_dragging() {
         editor.ui.take_requests(),
         [Request::Share(ids.clone()), Request::Delete(ids)]
     );
-    editor.tap([at(0.0, 0.0)[0], today]);
+    editor.tap([at(0.0, 0.0)[0], lower]);
     assert!(editor.ui.gallery.picked().is_empty());
     let all = editor.find("Select all").unwrap();
     editor.tap(all);
     assert_eq!(editor.ui.gallery.picked().len(), 2000);
     assert!(editor.ui.back());
     assert!(!editor.ui.gallery.picking());
+    editor.settle();
 
     // At the bottom edge the list moves on under the finger.
     editor.touch(Touch::Down, 1, at(0.0, 0.0));
@@ -1599,14 +1606,13 @@ fn a_bar_at_the_side_jumps_through_the_gallery() {
     editor.load_pictures();
     editor.screenshot("bar.ppm");
     editor.touch(Touch::Up, 1, [right, SIZE[1] as f32]);
-    let scroll = *editor.ui.gallery.scroll();
+    let scroll = editor.ui.gallery.scroll;
     assert_eq!(scroll.offset, scroll.limit);
+    editor.touch(Touch::Down, 1, [right, 1500.0]);
+    editor.touch(Touch::Move, 1, [right, 0.0]);
+    editor.touch(Touch::Up, 1, [right, 0.0]);
     editor.settle();
-    // The tab returns to the top.
-    let photos = editor.find("Photos").unwrap();
-    editor.tap(photos);
-    editor.settle();
-    assert_eq!(editor.ui.gallery.scroll().offset, 0.0);
+    assert_eq!(editor.ui.gallery.scroll.offset, 0.0);
 }
 
 #[test]

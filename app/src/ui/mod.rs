@@ -7,7 +7,7 @@ mod sheet;
 mod touch;
 
 use crate::edit::{Edit, Tool};
-use crate::gallery::{Gallery, Tab};
+use crate::gallery::Gallery;
 use crate::geometry::Geometry;
 use crate::haptics::{Haptic, Stops};
 use crate::motion::{Scroll, Spring};
@@ -62,7 +62,6 @@ pub enum Action {
     Channel(usize),
     ResetCurve,
     ResetSample,
-    Home(Tab),
     Open(i64),
     /// Picks a photo in the gallery, or drops it.
     Pick(i64),
@@ -381,7 +380,7 @@ impl Ui {
     /// What a finger scrolls up and down.
     fn scroller(&mut self) -> &mut Scroll {
         if self.browsing() {
-            self.gallery.scroll()
+            &mut self.gallery.scroll
         } else {
             &mut self.list
         }

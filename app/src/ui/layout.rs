@@ -5,7 +5,6 @@ use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
 use crate::controls::{chip_title, controls};
 use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, stock_name};
-use crate::gallery::Tab;
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
 use crate::looks::LOOKS;
@@ -64,8 +63,6 @@ impl Ui {
             page = Some(std::mem::take(&mut canvas.items));
             if self.gallery.picking() {
                 self.lay_out_picking(&mut canvas);
-            } else {
-                self.lay_out_home_tabs(&mut canvas);
             }
         } else {
             if self.screen == Screen::Opening {
@@ -371,7 +368,12 @@ impl Ui {
         };
         canvas.centered(&title, label.center(), TITLE, true, INK);
 
-        let inner = self.lay_out_home_bar(canvas);
+        let bottom = self.size[1] - self.insets[1] - self.dp(12.0);
+        let size = [self.dp(202.0), self.dp(60.0)];
+        let left = (self.size[0] - size[0]) / 2.0;
+        let bar = Rect::new(left, bottom - size[1], size[0], size[1]);
+        self.glass(canvas, bar, bar.height, TINT);
+        let inner = bar.inset(self.dp(5.0), self.dp(5.0));
         let width = inner.width / 2.0;
         let actions = [
             ("Share", Icon::Share, Action::SharePicked),
@@ -386,35 +388,6 @@ impl Ui {
             if count > 0 {
                 canvas.target(place, Target::Act(action));
             }
-        }
-    }
-
-    /// The glass at the bottom of the gallery. Returns the room inside.
-    fn lay_out_home_bar(&self, canvas: &mut Canvas<Target>) -> Rect {
-        let bottom = self.size[1] - self.insets[1] - self.dp(12.0);
-        let size = [self.dp(202.0), self.dp(60.0)];
-        let left = (self.size[0] - size[0]) / 2.0;
-        let bar = Rect::new(left, bottom - size[1], size[0], size[1]);
-        self.glass(canvas, bar, bar.height, TINT);
-        bar.inset(self.dp(5.0), self.dp(5.0))
-    }
-
-    fn lay_out_home_tabs(&self, canvas: &mut Canvas<Target>) {
-        let inner = self.lay_out_home_bar(canvas);
-        let width = inner.width / Tab::ALL.len() as f32;
-        for (index, tab) in Tab::ALL.into_iter().enumerate() {
-            let place = Rect::new(inner.x + index as f32 * width, inner.y, width, inner.height);
-            let selected = tab == self.gallery.tab;
-            if selected {
-                canvas.fill(place, place.height, [1.0, 1.0, 1.0, 0.14]);
-            }
-            let title = match tab {
-                Tab::Photos => "Photos",
-                Tab::Edited => "Edited",
-            };
-            let color = if selected { INK } else { MUTED };
-            canvas.centered(title, place.center(), BODY, true, color);
-            canvas.target(place, Target::Act(Action::Home(tab)));
         }
     }
 
