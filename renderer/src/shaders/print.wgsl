@@ -10,7 +10,8 @@
 //
 // The module goes on in sheet.wgsl, or in early-sheet.wgsl for film models before 6. They have what
 // depends on the paper as it was made: `beyond`, `coated` and `surface`. Then comes threads.wgsl or
-// solid.wgsl, with `soaked` and `based`.
+// solid.wgsl, with `soaked` and `based`. Last is flat.wgsl, or mounted.wgsl for a sheet that is
+// larger than its picture, with `held`, `scanned`, `finished` and `gone`.
 struct Print {
     layers: array<vec4<f32>, 3>,
     tint: vec4<f32>,
@@ -52,6 +53,16 @@ struct Print {
     // away from it, for the warp and the weft, in pixels. Then the density of the colour in `lay`.
     // Zero for sheets without threads.
     wick: vec4<f32>,
+    // For mounted.wgsl: where the negative begins in the image, what is exposed around the picture,
+    // and the size of a pixel and of the picture in millimetres.
+    inset: vec2<i32>,
+    exposed: u32,
+    pitch: f32,
+    size: vec2<f32>,
+    unused_too: vec2<f32>,
+    // Light from what the sheet lies on, and from its inside.
+    ground: vec4<f32>,
+    core: vec4<f32>,
 }
 
 @group(0) @binding(0) var negative: texture_2d<f32>;
@@ -121,9 +132,13 @@ fn view(point: vec2<i32>, density: vec3<f32>) -> vec3<f32> {
     let picture = root * root * root * info.tint.rgb;
 
     let print = to_srgb(clamp(surface(point, based(point, picture)), vec3(0.0), vec3(1.0)));
-    if info.strength == 1.0 { return print; }
-    // A weaker print lets the scan through.
-    let scan = to_srgb(clamp(scene(textureLoad(negative, point, 0).rgb), vec3(0.0), vec3(1.0)));
+    if info.strength == 1.0 { return finished(point, print); }
+    return finished(point, scanned(point, print));
+}
+
+// A weaker print lets the scan through.
+fn through(density: vec3<f32>, print: vec3<f32>) -> vec3<f32> {
+    let scan = to_srgb(clamp(scene(density), vec3(0.0), vec3(1.0)));
     return clamp(mix(scan, print, info.strength), vec3(0.0), vec3(1.0));
 }
 
@@ -133,19 +148,21 @@ fn to_srgb(v: vec3<f32>) -> vec3<f32> {
 
 @compute @workgroup_size(8, 8)
 fn direct(@builtin(global_invocation_id) at: vec3<u32>) {
-    if any(at.xy >= textureDimensions(negative)) { return; }
+    if any(at.xy >= textureDimensions(rgb)) { return; }
     let point = vec2<i32>(at.xy);
-    let exposure = withheld(textureLoad(negative, point, 0).rgb);
-    let density = coated(point, developed(exposure, vec2<i32>(info.origin) + point));
+    if gone(point) {
+        textureStore(rgb, point, vec4(finished(point, vec3(0.0)), 1.0));
+        return;
+    }
+    let density = coated(point, developed(held(point), vec2<i32>(info.origin) + point));
     textureStore(rgb, point, vec4(view(point, density), 1.0));
 }
 
 @compute @workgroup_size(8, 8)
 fn expose(@builtin(global_invocation_id) at: vec3<u32>) {
-    if any(at.xy >= textureDimensions(negative)) { return; }
+    if any(at.xy >= textureDimensions(output)) { return; }
     let point = vec2<i32>(at.xy);
-    let exposure = withheld(textureLoad(negative, point, 0).rgb);
-    textureStore(output, point, vec4(exp(-LOG_TEN * exposure), 1.0));
+    textureStore(output, point, vec4(exp(-LOG_TEN * held(point)), 1.0));
 }
 
 fn received(point: vec2<i32>) -> vec3<f32> {
@@ -156,6 +173,10 @@ fn received(point: vec2<i32>) -> vec3<f32> {
 fn develop(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(light)) { return; }
     let point = vec2<i32>(at.xy);
+    if gone(point) {
+        textureStore(output, point, vec4(1.0));
+        return;
+    }
     let density = coated(point, developed(soaked(point), vec2<i32>(info.origin) + point));
     // Light after one of its two ways through the dye.
     textureStore(output, point, vec4(exp(-0.5 * LOG_TEN * density), 1.0));
@@ -165,6 +186,10 @@ fn develop(@builtin(global_invocation_id) at: vec3<u32>) {
 fn look(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(light)) { return; }
     let point = vec2<i32>(at.xy);
+    if gone(point) {
+        textureStore(rgb, point, vec4(finished(point, vec3(0.0)), 1.0));
+        return;
+    }
     let passed = textureLoad(light, point, 0).rgb * textureLoad(scattered, point, 0).rgb;
     textureStore(rgb, point, vec4(view(point, -log(max(passed, vec3(1e-6))) / LOG_TEN), 1.0));
 }

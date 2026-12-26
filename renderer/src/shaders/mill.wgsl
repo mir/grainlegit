@@ -128,7 +128,7 @@ fn fibres_at(at: vec2<f32>) -> vec3<f32> {
 @compute @workgroup_size(8, 8)
 fn make(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(sheet)) { return; }
-    let place = vec2<f32>(at.xy + mill.origin) + 0.5;
+    let place = vec2<f32>(vec2<i32>(at.xy + mill.origin)) + 0.5;
     var slope = vec2(0.0);
     var shade = 0.0;
     var coat = 0.0;

@@ -5,6 +5,9 @@ use crate::photo::PREVIEW_EDGE;
 use crate::scene::{Item, Paint, Rect, Scene};
 use crate::text::Atlas;
 use bytemuck::{Pod, Zeroable};
+use grainlegit_renderer::trace::{Marks, Passes};
+use grainlegit_renderer::tune;
+use std::rc::Rc;
 use wgpu::util::DeviceExt as _;
 
 /// The blurred photo is this much smaller than the screen.
@@ -72,6 +75,7 @@ struct Targets {
 }
 
 pub struct Painter {
+    passes: Rc<Passes>,
     format: wgpu::TextureFormat,
     quads: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -101,6 +105,7 @@ impl Painter {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         cache: Option<&wgpu::PipelineCache>,
+        passes: Rc<Passes>,
     ) -> Self {
         let pipeline = |label, source, vertex, fragment, buffers: &[_], blend, topology| {
             let shader = device.create_shader_module(source);
@@ -139,7 +144,7 @@ impl Painter {
         ];
         let quads = pipeline(
             "ui",
-            wgpu::include_wgsl!("ui.wgsl"),
+            tune::module(&[("ui.wgsl", include_str!("ui.wgsl"))]),
             "quad",
             "shade",
             &[Some(wgpu::VertexBufferLayout {
@@ -152,7 +157,7 @@ impl Painter {
         );
         let blur = pipeline(
             "glass blur",
-            wgpu::include_wgsl!("blur.wgsl"),
+            tune::module(&[("blur.wgsl", include_str!("blur.wgsl"))]),
             "triangle",
             "spread",
             &[],
@@ -177,6 +182,7 @@ impl Painter {
             })
         };
         Self {
+            passes,
             format,
             quads,
             blur,
@@ -366,13 +372,19 @@ impl Painter {
         let targets = self.targets.as_ref().expect("resized");
         match page {
             Some(quads) => {
-                let pass = begin(encoder, "page", &targets.photo, CLEAR);
+                let pass = begin(&self.passes, encoder, "page", &targets.photo, CLEAR);
                 self.draw(device, pass, &targets.page, &quads);
             }
             None => draw(encoder, &targets.photo),
         }
         if !beside.is_empty() {
-            let pass = begin(encoder, "beside", &targets.photo, wgpu::LoadOp::Load);
+            let pass = begin(
+                &self.passes,
+                encoder,
+                "beside",
+                &targets.photo,
+                wgpu::LoadOp::Load,
+            );
             self.draw(device, pass, &targets.page, &beside);
         }
         let glass = glass(scene);
@@ -382,7 +394,7 @@ impl Painter {
             (&targets.across, &targets.blur_across, reach),
             (&targets.blurred, &targets.blur_down, 3.0 * REDUCTION as f32),
         ] {
-            let mut pass = begin(encoder, "glass blur", target, CLEAR);
+            let mut pass = begin(&self.passes, encoder, "glass blur", target, CLEAR);
             pass.set_pipeline(&self.blur);
             pass.set_bind_group(0, bindings, &[]);
             for rect in &glass {
@@ -428,7 +440,7 @@ impl Painter {
         }];
         self.quads(queue, &scene.items, &mut quads);
         if let Some(targets) = &self.targets {
-            let pass = begin(encoder, "ui", target, CLEAR);
+            let pass = begin(&self.passes, encoder, "ui", target, CLEAR);
             self.draw(device, pass, &targets.ui, &quads);
         }
     }
@@ -551,13 +563,16 @@ fn corner(texture: &wgpu::Texture, layer: u32) -> wgpu::TexelCopyTextureInfo<'_>
 const CLEAR: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
 
 fn begin<'a>(
+    passes: &Passes,
     encoder: &'a mut wgpu::CommandEncoder,
-    label: &str,
+    label: &'static str,
     target: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
 ) -> wgpu::RenderPass<'a> {
+    let marks = passes.pass(label, || 0);
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
+        timestamp_writes: marks.as_ref().map(Marks::render),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: target,
             resolve_target: None,

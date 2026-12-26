@@ -155,7 +155,7 @@ fn scars_at(place: vec2<f32>) -> vec4<f32> {
 @compute @workgroup_size(8, 8)
 fn make(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(sheet)) { return; }
-    let place = (vec2<f32>(at.xy + info.origin) + 0.5) * info.pitch;
+    let place = (vec2<f32>(vec2<i32>(at.xy + info.origin)) + 0.5) * info.pitch;
     let scar = scars_at(place);
     var slope = scar.xy;
     var height = scar.z;

@@ -4,14 +4,52 @@ use crate::geometry::{Geometry, Layout};
 use crate::photo::{Detail, DetailKey, Source, load_detail};
 use grainlegit_renderer::Edit;
 use grainlegit_renderer::jpeg::{self, CANCELLED};
+use grainlegit_renderer::trace::{span, span_of};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// Bytes of finished rows to keep in memory.
 const STRIPE: u32 = 12_000_000;
 const TILE: [u32; 2] = [1024, 384];
+
+/// How many rows are in the file, or why there will be no more.
+struct Stored {
+    rows: Mutex<Result<u32, &'static str>>,
+    changed: Condvar,
+}
+
+impl Stored {
+    fn set(&self, rows: Result<u32, &'static str>) {
+        if let Ok(mut stored) = self.rows.lock() {
+            // A reason to stop stays.
+            if stored.is_ok() {
+                *stored = rows;
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    fn wait_for(&self, row: u32) -> Result<(), &'static str> {
+        const BROKEN: &str = "The export broke";
+        let stored = self.rows.lock().map_err(|_| BROKEN)?;
+        let missing = |stored: &mut Result<u32, _>| stored.is_ok_and(|rows| rows <= row);
+        let stored = self.changed.wait_while(stored, missing);
+        (*stored.map_err(|_| BROKEN)?).map(|_| ())
+    }
+}
+
+/// Tells who waits for rows that there will be no more, however their thread ends.
+struct Ending<'a>(&'a Stored);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.set(Err("The rest of the export is missing"));
+    }
+}
 
 /// Decodes a photo in large parts, because a JPEG decodes from its top for every small one.
 pub struct Buffered {
@@ -65,6 +103,10 @@ impl Source for Buffered {
     }
 }
 
+fn failed(error: std::io::Error) -> String {
+    format!("Could not store the export: {error}")
+}
+
 /// The exported photo, and who follows the work on it.
 pub struct Job<'a> {
     pub source: &'a dyn Source,
@@ -84,10 +126,7 @@ impl Job<'_> {
         render: &mut dyn FnMut([u32; 4], Detail) -> Result<Vec<u8>, String>,
     ) -> Result<(), String> {
         let rows = path.with_extension("rows");
-        let result = self.render_rows(&rows, render).and_then(|[width, height]| {
-            let xmp = self.grain_metadata(width.max(height));
-            jpeg::encode(&rows, path, width, height, xmp.as_deref(), self.cancelled)
-        });
+        let result = self.render_and_encode(&rows, path, render);
         let _ = std::fs::remove_file(&rows);
         if result.is_err() {
             let _ = std::fs::remove_file(path);
@@ -95,48 +134,139 @@ impl Job<'_> {
         result
     }
 
-    fn render_rows(
+    /// Encodes each row as soon as it is there, while the GPU works on the next ones.
+    fn render_and_encode(
         &self,
+        rows: &Path,
         path: &Path,
         render: &mut dyn FnMut([u32; 4], Detail) -> Result<Vec<u8>, String>,
-    ) -> Result<[u32; 2], String> {
-        let size = Layout::new(self.source.size(), &self.geometry).output;
+    ) -> Result<(), String> {
+        let picture = Layout::new(self.source.size(), &self.geometry).output;
+        let size = self.edit.framed(picture);
         let [width, height] = size;
         if width.max(height) > 65535 {
             return Err("JPEG dimensions exceed 65535 pixels".into());
         }
-        let padding = self.edit.padding(size)?;
-        let failed = |error: std::io::Error| format!("Could not store the export: {error}");
-        let mut file = BufWriter::new(File::create(path).map_err(failed)?);
+        let xmp = self.grain_metadata(picture[0].max(picture[1]));
+        let file = File::create(rows).map_err(failed)?;
+        let stored = Stored {
+            rows: Mutex::new(Ok(0)),
+            changed: Condvar::new(),
+        };
+        std::thread::scope(|scope| {
+            let ending = Ending(&stored);
+            let (done, encoded) = channel();
+            let encode = || {
+                let wait = |row| {
+                    let _span = span("wait for rows");
+                    stored.wait_for(row)
+                };
+                let _span = span("encode JPEG");
+                jpeg::encode(rows, path, width, height, xmp.as_deref(), &wait)
+            };
+            std::thread::Builder::new()
+                .name("encoder".into())
+                .spawn_scoped(scope, move || done.send(encode()))
+                .map_err(|error| error.to_string())?;
+            if let Err(error) = self.render_rows(file, picture, &stored, render) {
+                // The encoder then stops by itself, and its error is not the reason.
+                drop(ending);
+                return Err(error);
+            }
+            loop {
+                match encoded.recv_timeout(Duration::from_millis(20)) {
+                    Ok(result) => return result,
+                    Err(RecvTimeoutError::Disconnected) => return Err("The encoder broke".into()),
+                    Err(RecvTimeoutError::Timeout) if (self.cancelled)() => {
+                        stored.set(Err(CANCELLED));
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+        })
+    }
+
+    fn render_rows(
+        &self,
+        file: File,
+        picture: [u32; 2],
+        stored: &Stored,
+        render: &mut dyn FnMut([u32; 4], Detail) -> Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        let [width, height] = self.edit.framed(picture);
+        let padding = self.edit.padding(picture)?;
+        let inset = self.edit.inset(picture);
+        let mut file = BufWriter::new(file);
         let stripe = (STRIPE / (width * 3)).clamp(1, TILE[1]);
-        for top in (0..height).step_by(stripe as usize) {
-            let bottom = (top + stripe).min(height);
-            let mut rgb = vec![0; width as usize * (bottom - top) as usize * 3];
-            for left in (0..width).step_by(TILE[0] as usize) {
+        let tiles = move || {
+            (0..height).step_by(stripe as usize).flat_map(move |top| {
+                let bottom = (top + stripe).min(height);
+                let lefts = (0..width).step_by(TILE[0] as usize);
+                lefts.map(move |left| [left, top, (left + TILE[0]).min(width), bottom])
+            })
+        };
+        let (source, geometry) = (self.source, self.geometry);
+        std::thread::scope(|scope| {
+            // One tile ahead of the GPU.
+            let (sender, details) = sync_channel(1);
+            let read = move || {
+                for [left, top, right, bottom] in tiles() {
+                    // The pixels of the picture, of which a border needs at least the closest.
+                    let first =
+                        |at: u32, most: u32| at.saturating_sub(inset + padding).min(most - 1);
+                    let last =
+                        |at: u32, most: u32| (at + padding).saturating_sub(inset).clamp(1, most);
+                    let area = [
+                        first(left, picture[0]),
+                        first(top, picture[1]),
+                        last(right, picture[0]),
+                        last(bottom, picture[1]),
+                    ];
+                    let detail = load_detail(source, DetailKey { geometry, area });
+                    let failed = detail.is_err();
+                    // Without a receiver, the export has stopped.
+                    if sender.send(detail).is_err() || failed {
+                        return;
+                    }
+                }
+            };
+            std::thread::Builder::new()
+                .name("reader".into())
+                .spawn_scoped(scope, read)
+                .map_err(|error| error.to_string())?;
+            let mut rgb = Vec::new();
+            for inner in tiles() {
+                let [left, top, right, bottom] = inner;
                 if (self.cancelled)() {
                     return Err(CANCELLED.into());
                 }
-                let inner = [left, top, (left + TILE[0]).min(width), bottom];
-                let area = [
-                    left.saturating_sub(padding),
-                    top.saturating_sub(padding),
-                    (inner[2] + padding).min(width),
-                    (bottom + padding).min(height),
-                ];
-                let geometry = self.geometry;
-                let detail = load_detail(self.source, DetailKey { geometry, area })?;
+                if left == 0 {
+                    rgb = vec![0; width as usize * (bottom - top) as usize * 3];
+                }
+                let reading = span("wait for photo");
+                let detail = details
+                    .recv()
+                    .map_err(|_| "The photo could not be read")??;
+                drop(reading);
+                let rendering = span("wait for tile");
                 let tile = render(inner, detail)?;
-                let bytes = (inner[2] - left) as usize * 3;
+                drop(rendering);
+                let bytes = (right - left) as usize * 3;
                 for (row, pixels) in tile.chunks_exact(bytes).enumerate() {
                     let at = (row * width as usize + left as usize) * 3;
                     rgb[at..at + bytes].copy_from_slice(pixels);
                 }
+                if right == width {
+                    let _span = span_of("store rows", rgb.len() as u64);
+                    file.write_all(&rgb).map_err(failed)?;
+                    // The encoder reads them from the file.
+                    file.flush().map_err(failed)?;
+                    stored.set(Ok(bottom));
+                    (self.progress)(0.93 * bottom as f32 / height as f32);
+                }
             }
-            file.write_all(&rgb).map_err(failed)?;
-            (self.progress)(0.93 * bottom as f32 / height as f32);
-        }
-        file.flush().map_err(failed)?;
-        Ok(size)
+            Ok(())
+        })
     }
 
     /// The film settings and seed as XMP, in the Kotlin app's format.

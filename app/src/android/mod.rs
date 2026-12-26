@@ -20,6 +20,7 @@ use decoder::identity;
 use frames::{Frames, seconds};
 use gpu::{Message, Renderer};
 use grainlegit_renderer::interrupt;
+use grainlegit_renderer::trace;
 use media::Android;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::fs::File;
@@ -75,6 +76,13 @@ fn android_main(app: AndroidApp) {
         Ok(android) => android,
         Err(error) => return log(&error),
     };
+    let recording = (property(c"debug.grainlegit.trace").as_deref() == Some("1"))
+        .then(|| Some(app.external_data_path()?.join("trace.jsonl")))
+        .flatten();
+    if let Some(path) = &recording {
+        let _ = std::fs::remove_file(path);
+        trace::start();
+    }
     let folder = app.internal_data_path().unwrap_or_default();
     let mut saved = Saved::open(folder.join("recent-edits.json"));
     // The version in Kotlin had the same app id.
@@ -92,7 +100,7 @@ fn android_main(app: AndroidApp) {
     let gpu = {
         let (decoder, sender, tell) = (decoder.clone(), sender.clone(), tell.clone());
         let compiled = folder.join("compiled-shaders");
-        let run = move || Renderer::new(decoder, sender, tell, compiled).run(&receiver);
+        let run = move || Renderer::new(decoder, sender, tell, compiled, recording).run(&receiver);
         std::thread::Builder::new().name("gpu".into()).spawn(run)
     }
     .expect("GPU thread");
@@ -275,6 +283,7 @@ fn android_main(app: AndroidApp) {
         if frame.is_none() {
             continue;
         }
+        let _span = trace::span("scene");
         let scene = state.ui.scene();
         state.fill_gallery();
         if shown.as_ref() != Some(&scene) {

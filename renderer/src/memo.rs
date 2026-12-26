@@ -57,9 +57,57 @@ impl<K: PartialEq, V> Memo<K, V> {
     }
 }
 
+/// The last few results of a stage that takes turns between keys, such as a photo and its chart.
+pub struct Recent<K, V, const MOST: usize> {
+    /// The most recently used first.
+    made: Vec<(K, V)>,
+}
+
+impl<K, V, const MOST: usize> Default for Recent<K, V, MOST> {
+    fn default() -> Self {
+        Self { made: Vec::new() }
+    }
+}
+
+impl<K: PartialEq, V, const MOST: usize> Recent<K, V, MOST> {
+    /// The result for this key, which is made if it is not among them.
+    pub fn get_or_make<E>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Result<V, E>,
+    ) -> Result<&mut V, E> {
+        if let Some(index) = self.made.iter().position(|(made, _)| *made == key) {
+            self.made[..=index].rotate_right(1);
+        } else {
+            let value = make()?;
+            self.made.truncate(MOST - 1);
+            self.made.insert(0, (key, value));
+        }
+        Ok(&mut self.made[0].1)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Memo;
+    use super::{Memo, Recent};
+
+    #[test]
+    fn the_least_recently_used_result_goes_first() {
+        let mut recent = Recent::<_, _, 2>::default();
+        let mut get = |key: u32| {
+            let mut made = false;
+            let value = recent.get_or_make(key, || {
+                made = true;
+                Ok::<_, ()>(key * 10)
+            });
+            assert_eq!(value, Ok(&mut (key * 10)));
+            made
+        };
+        assert_eq!(
+            [1, 2, 1, 3, 1, 2].map(&mut get),
+            [true, true, false, true, false, true]
+        );
+    }
 
     #[test]
     fn a_stage_runs_again_when_the_one_before_it_did() {

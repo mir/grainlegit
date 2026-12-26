@@ -5,6 +5,7 @@ use crate::painter::{Painter, SWATCH_EDGE, THUMBNAIL_EDGE, glass};
 pub use crate::painter::{SWATCHES, THUMBNAILS};
 use crate::photo::{Detail, DetailKey, PREVIEW_EDGE, Photo, Read, fit};
 use crate::scene::{Explained, Rect, Scene, Thumbnails};
+use grainlegit_renderer::trace::{self, span};
 use grainlegit_renderer::{
     CloseUp, Developed, Edit, Export, Film, Memo, Pixels, Subject, Tile, View,
 };
@@ -64,7 +65,7 @@ impl Engine {
         compiled: Option<&Path>,
     ) -> Result<Self, String> {
         let film = Film::new(adapter, format, compiled)?;
-        let painter = Painter::new(film.device(), format, film.cache());
+        let painter = Painter::new(film.device(), format, film.cache(), film.passes().clone());
         // Without the file, the next launch only takes longer.
         let _ = film.save_compiled();
         Ok(Self {
@@ -143,15 +144,18 @@ impl Engine {
             return None;
         }
         let padding = scene.edit.padding(frame).ok()?;
+        let inset = scene.edit.inset(frame) as f32;
         let area = |margin: u32| {
             let edge = |axis: usize, side: f32| {
-                let at = view.center[axis] + side * view.viewport[axis] as f32 / 2.0;
+                let most = frame[axis] as f32;
+                let at = view.center[axis] - inset + side * view.viewport[axis] as f32 / 2.0;
+                // A border needs at least the closest pixels of the picture.
                 let at = if side < 0.0 {
-                    at.floor() - margin as f32
+                    at.floor().clamp(0.0, most - 1.0) - margin as f32
                 } else {
-                    at.ceil() + margin as f32
+                    at.ceil().clamp(1.0, most) + margin as f32
                 };
-                at.clamp(0.0, frame[axis] as f32) as u32
+                at.clamp(0.0, most) as u32
             };
             [edge(0, -1.0), edge(1, -1.0), edge(0, 1.0), edge(1, 1.0)]
         };
@@ -198,8 +202,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Develops the photo for a scene and waits for the GPU. Do it before taking a buffer from
-    /// the screen, which would otherwise wait for the film too.
+    /// Develops the photo for a scene. Do it before taking a buffer from the screen, which would
+    /// otherwise wait for the film too. After a live frame the GPU may still work on it.
     pub fn develop(&mut self, scene: &Scene, live: bool) -> Result<Grain, String> {
         if scene.page.is_some() {
             return Ok(Grain::Exact);
@@ -212,6 +216,7 @@ impl Engine {
             && *last == key
             && (live || *grain == Grain::Exact)
         {
+            self.film.send();
             return Ok(*grain);
         }
         let (grain, photo) = match self.film.develop(scene.edit, &scene.view, live)? {
@@ -240,19 +245,19 @@ impl Engine {
             self.before.forget();
             if self.close_up.find(wanted).is_none() {
                 let target = self.painter.close_up(0);
-                self.film.close_up(target, &wanted.now, [side; 2])?;
+                self.film.chart(target, &wanted.now, [side; 2])?;
                 self.close_up.keep(wanted.clone(), ());
             }
             return Ok(());
         };
         let half = [side, side / 2];
         if self.before.find(before).is_none() {
-            self.film.close_up(self.painter.close_up(0), before, half)?;
+            self.film.chart(self.painter.close_up(0), before, half)?;
             self.before.keep(before.clone(), ());
         }
         if self.close_up.find(wanted).is_none() {
             let target = self.painter.close_up(half[1]);
-            self.film.close_up(target, &wanted.now, half)?;
+            self.film.chart(target, &wanted.now, half)?;
             self.close_up.keep(wanted.clone(), ());
         }
         Ok(())
@@ -315,7 +320,16 @@ impl Engine {
         geometry: &Geometry,
     ) -> Result<(), String> {
         let layout = Layout::new(photo.source.size(), geometry);
-        let extent = fit(layout.output, PREVIEW_EDGE);
+        // As large as the layer has room for with a border.
+        let room = fit(edit.framed(layout.output), PREVIEW_EDGE);
+        let edge = (1..=PREVIEW_EDGE)
+            .rev()
+            .find(|&edge| {
+                let framed = edit.framed(fit(layout.output, edge));
+                framed[0].max(framed[1]) <= room[0].max(room[1])
+            })
+            .unwrap_or(PREVIEW_EDGE);
+        let extent = fit(layout.output, edge);
         let matrix = preview_matrix(&layout, extent, photo.extent).floats();
         let (pixels, gain) = (photo.pixels(), photo.gain.as_deref());
         let target = self.painter.page(layer);
@@ -347,7 +361,8 @@ impl Engine {
         self.film.source(&pixels, read.size, read.matrix.floats())
     }
 
-    /// Renders the `inner` part (left, top, right, bottom) of an export from the pixels around it.
+    /// Renders the `inner` part (left, top, right, bottom) of an export, which counts its border,
+    /// from the pixels around it.
     pub fn tile(
         &self,
         export: &Export,
@@ -370,12 +385,30 @@ impl Engine {
         )
     }
 
+    /// Waits until the GPU has done all live frames, and returns whether there were any.
+    pub fn settle(&mut self) -> Result<bool, String> {
+        self.film.settle()
+    }
+
+    /// Runs the captured pass alone; see [grainlegit_renderer::tune].
+    #[cfg(feature = "tune")]
+    pub fn replay(&self, count: u32) -> Result<(), String> {
+        self.film.replay(count)
+    }
+
+    /// Adds what was recorded to a file, which waits for the GPU.
+    pub fn save_trace(&self, path: &Path) -> std::io::Result<()> {
+        self.film.passes().collect();
+        trace::save(path)
+    }
+
     /// Lets the GPU save power until the next render.
     pub fn lower_clock(&self) {
         self.film.lower_clock();
     }
 
     pub fn paint(&mut self, scene: &Scene, target: &wgpu::TextureView) {
+        let _span = span("paint");
         let mut encoder = self
             .film
             .device()
@@ -408,6 +441,6 @@ impl Engine {
             scene,
             target,
         );
-        self.film.queue().submit([encoder.finish()]);
+        self.film.submit(encoder);
     }
 }

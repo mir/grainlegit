@@ -146,7 +146,7 @@ A perfect lens sends all the light from one point of the scene to one point on t
 | **Haze** | Stray light spreads over the whole picture and lifts the blacks. It comes from the scene, so a bright sky washes out shadows and a night street stays dark. |
 | **Softness** | Rays from the edge of the glass miss the focus. Corners blur most. |
 | **Edge saturation**, **Edge warmth** | Change colour towards the edges. |
-| **Ghosts** | Faint discs opposite the brightest highlight. They start at zero and appear only wider than f/2.8. |
+| **Ghosts** | Discs opposite the brightest highlight. They start at zero, and grow with the slider. |
 
 At f/5.6 the default lens is completely clean.
 
@@ -245,6 +245,30 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 | **Pores**, **Fine creases**, **Wrinkles** | Leather | How deep each of them is. |
 | **Scars** | Leather | Healed scratches. |
 | **Patina** | Leather | How cloudy the tan is. |
+
+## Borders, edges and folds
+
+![Four corners, enlarged. Platinum paper has a rough edge and brush strokes, linen loses threads, wool has loose hairs, and leather is thick with a rounded corner](readme/edges.webp)
+
+A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. **Placement** tries again. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+
+What the edge looks like depends on the sheet:
+
+- **Paper on plastic and fibre paper** are cut straight.
+- **Platinum and cyanotype paper** has the rough edge of a handmade sheet.
+- **Silk, cotton and linen** fray. Close to the cut, the threads beside it fall out, and those across it stay.
+- **Leather** has rounded corners and an uneven cut. **Wool** hardly frays, but the fibres of its nap stick out past the cut.
+
+**Border style** shows how the print was made. On fibre paper, it is the black line of a film carrier that was filed open, so that light passed the clear film around the picture. On platinum and cyanotype paper, it is the strokes of the brush that coated the sheet.
+
+**Folds** has a fold in half, one in quarters, and a random diagonal one, which mostly takes off a corner. Choose the same fold again to get another one. Every sheet but wool can be folded.
+
+| Control | What it does |
+| --- | --- |
+| **Fold thickness** | How wide the fold is, compared with what is usual for the sheet. |
+| **Fold wear** | From fresh to torn. The emulsion of paper cracks and flakes off before the sheet splits, first at its edge and where folds cross. Cloth loses its ink where threads are highest, and then the threads break one by one. |
+
+The sizes of all this are estimates, chosen by eye.
 
 ## Silver that stays
 

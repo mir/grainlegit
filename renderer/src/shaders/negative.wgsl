@@ -25,7 +25,11 @@ struct Band {
 }
 
 const RATE_START = 18u;
-const LANES = 128u;
+// Sites that a workgroup of `form_rows` works on, as in plate.rs. It also samples the halos beside
+// them, so a wide one repeats less work. 256 is the most that WebGPU promises.
+const LANES = 256u;
+// Slots of an alias table, as in emulsion.rs.
+const ALIASES = 128u;
 const LOG_TWO_OF_TEN = 3.3219280949;
 
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -33,7 +37,7 @@ const LOG_TWO_OF_TEN = 3.3219280949;
 @group(0) @binding(2) var<uniform> band: Band;
 @group(0) @binding(3) var<storage, read_write> scratch: array<vec2<f32>>;
 @group(0) @binding(4) var<storage, read> emulsion: array<u32>;
-var<workgroup> sites: array<vec2<f32>, 640>; // 128 lanes + two 256-site halos.
+var<workgroup> sites: array<vec2<f32>, LANES + 512u>; // With two 256-site halos.
 
 fn mix_bits(input: u32) -> u32 {
     var value = input;
@@ -157,7 +161,7 @@ fn sample_dye(position: f32, x: i32, y: i32, layer: u32) -> vec2<f32> {
     let random = f32(mix_bits(seed + 0x3c6ef372u) >> 9u) / 8388608.0;
     let row = min(u32(position + random), band.tones - 1u);
     let first = 2u * layer * band.tones + row;
-    let dye = bitcast<f32>(emulsion[RATE_START + 6u * band.tones * (1u + LANES) + layer * band.tones + row]);
+    let dye = bitcast<f32>(emulsion[RATE_START + 6u * band.tones * (1u + ALIASES) + layer * band.tones + row]);
     return dye * vec2(poisson(first, mix_bits(seed + 0x682f0161u)),
                       poisson(first + band.tones, mix_bits(seed + 0x963a412fu)));
 }
@@ -247,7 +251,7 @@ fn scan(@builtin(global_invocation_id) at: vec3<u32>) {
 @group(0) @binding(3) var<storage, read_write> scratch_pair: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> mean_emulsion: array<u32>;
 @group(0) @binding(6) var mean_output: texture_storage_2d<rgba32float, write>;
-var<workgroup> pair_sites: array<vec4<f32>, 640>;
+var<workgroup> pair_sites: array<vec4<f32>, LANES + 512u>;
 
 @compute @workgroup_size(LANES)
 fn form_pair_rows(@builtin(global_invocation_id) at: vec3<u32>,

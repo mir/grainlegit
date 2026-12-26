@@ -9,6 +9,14 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Settings that change without a build, for scripts/perf.
+tune = ["grainlegit-renderer/tune"]
+
+[[example]]
+name = "perf"
+required-features = ["tune"]
+
 [dependencies]
 ab_glyph = "0.2.33"
 bytemuck.workspace = true

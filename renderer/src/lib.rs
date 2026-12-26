@@ -18,6 +18,7 @@ pub mod jpeg;
 mod lens;
 mod memo;
 mod mill;
+mod mount;
 mod paper;
 mod pipeline;
 mod plate;
@@ -26,6 +27,8 @@ mod printer;
 mod settings;
 mod source;
 mod timer;
+pub mod trace;
+pub mod tune;
 mod white_balance;
 
 #[cfg(target_os = "android")]
@@ -41,6 +44,7 @@ pub use gain::Gain;
 pub use gpu::interrupt;
 pub use iron::Process;
 pub use memo::Memo;
+pub use mount::{BorderStyle, FOLDS, GROUNDS, Mount, Region};
 pub use paper::{PAPERS, Paper};
 pub use present::View;
 pub use settings::{FILM_MODEL, FILTERS, Filter, Making, Settings, Stock, negative_stocks};

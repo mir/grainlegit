@@ -11,7 +11,8 @@ use crate::gpu::{
     COLOR, Gpu, Kernel, LIGHT, LINEAR, Light, entry, sample, storage, uniform, write,
 };
 use crate::lens::{LensLight, LensPipeline};
-use crate::memo::Memo;
+use crate::memo::{Memo, Recent};
+use crate::mount::{self, Mount, Region};
 use crate::paper;
 use crate::plate::{PlateKey, PlatePipeline};
 use crate::printer::Printer;
@@ -19,6 +20,8 @@ use crate::settings::Settings;
 use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
 use legacy::Legacy;
+use std::cell::RefCell;
+use std::convert::Infallible;
 use std::path::Path;
 use std::rc::Rc;
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
@@ -135,6 +138,10 @@ pub struct Image {
     pub origin: [u32; 2],
     pub source: wgpu::Texture,
     pub source_view: wgpu::TextureView,
+    /// The sheet that the output shows, if it is larger than the image.
+    pub region: Option<Region>,
+    /// Whether that may reach further than it has to; see [Edit::region].
+    pub roomy: bool,
     pub output: wgpu::Texture,
     pub output_view: wgpu::TextureView,
     pub gain: Option<GainMap>,
@@ -188,6 +195,27 @@ pub struct Pipeline {
     no_offsets: wgpu::Buffer,
     /// Stands in for the curves of a print.
     no_print: wgpu::Buffer,
+    /// How to print the photo and what shows beside it.
+    prints: RefCell<Recent<(u32, Settings), Option<Rc<darkroom::Print>>, 4>>,
+    offsets: RefCell<Recent<OffsetsKey, Offsets, 4>>,
+}
+
+/// [black offsets](emulsion::black_offsets), by row.
+type Offsets = Rc<Vec<[f32; 4]>>;
+/// Whose grain it is, how much contrast that keeps, and its colour, strength and tone.
+type OffsetsKey = (PlateKey, f32, [f64; 3]);
+
+impl Image {
+    /// Size of its output.
+    pub fn shown(&self) -> wgpu::Extent3d {
+        self.region.map_or(self.extent, Region::size)
+    }
+
+    /// The first pixel of its output in the frame.
+    pub fn corner(&self) -> [i32; 2] {
+        self.region
+            .map_or(self.origin.map(|v| v as i32), |region| region.origin)
+    }
 }
 
 impl Pipeline {
@@ -196,7 +224,7 @@ impl Pipeline {
         let device = &gpu.device;
         let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let plates = PlatePipeline::new(&gpu);
-        let optics = device.create_shader_module(wgpu::include_wgsl!("shaders/optics.wgsl"));
+        let optics = device.create_shader_module(crate::tune::shader!("optics.wgsl"));
         let params = uniform(size_of::<Optics>(), false);
         let blur = Kernel::new(
             &gpu,
@@ -245,8 +273,8 @@ impl Pipeline {
                 (9, write(LINEAR)),
             ],
         );
-        let adjust_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/adjust.wgsl"));
-        let live_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/live.wgsl"));
+        let adjust_shader = device.create_shader_module(crate::tune::shader!("adjust.wgsl"));
+        let live_shader = device.create_shader_module(crate::tune::shader!("live.wgsl"));
         let develop = DevelopPipeline::new(&gpu, &adjust_shader);
         let live_layout = [
             (0, sample(false)),
@@ -299,8 +327,44 @@ impl Pipeline {
             legacy,
             no_offsets,
             no_print,
+            prints: RefCell::default(),
+            offsets: RefCell::default(),
             gpu,
         })
+    }
+
+    /// How to print a frame, which most sliders don't change.
+    fn darkroom(&self, edge: u32, film: &Settings) -> Option<Rc<darkroom::Print>> {
+        // The only setting that moves often and that a print does not depend on.
+        let key = Settings {
+            exposure: 0.0,
+            ..*film
+        };
+        let mut prints = self.prints.borrow_mut();
+        let made = prints.get_or_make((edge, key), || {
+            Ok::<_, Infallible>(darkroom::print(edge, film).map(Rc::new))
+        });
+        let Ok(print) = made;
+        print.clone()
+    }
+
+    /// The black offsets for the `noise` of a plate, whose contrast was scaled before.
+    fn offsets(
+        &self,
+        plate: PlateKey,
+        contrast: f32,
+        film: &Settings,
+        noise: &[[f32; 4]],
+        row_scale: f32,
+    ) -> Offsets {
+        let grain = [film.grain_colour, film.grain_strength, film.grain_tone];
+        let mut offsets = self.offsets.borrow_mut();
+        let made = offsets.get_or_make((plate, contrast, grain), || {
+            let made = emulsion::black_offsets(film, noise, row_scale);
+            Ok::<_, Infallible>(Rc::new(made))
+        });
+        let Ok(offsets) = made;
+        offsets.clone()
     }
 
     #[cfg(test)]
@@ -314,20 +378,42 @@ impl Pipeline {
         Ok(self.image(self.gpu.upload_texture(size, bytes_per_row, rgba)?, origin))
     }
 
-    pub fn image(&self, source: wgpu::Texture, origin: [u32; 2]) -> Image {
-        let extent = source.size();
-        let output = self.gpu.texture(
+    fn output(&self, extent: wgpu::Extent3d) -> wgpu::Texture {
+        self.gpu.texture(
             extent,
             COLOR,
             "final scan",
             Usage::STORAGE_BINDING | Usage::COPY_SRC | Usage::COPY_DST,
-        );
+        )
+    }
+
+    /// Makes room for the sheet of an edit around an image.
+    fn make_room(&self, image: &mut Image, edit: &Edit, frame_size: [u32; 2]) {
+        let extent = [image.extent.width, image.extent.height];
+        let region = edit.region(image.origin, extent, frame_size, image.roomy);
+        if image.region == region {
+            return;
+        }
+        image.region = region;
+        image.rendered = None;
+        let extent = image.shown();
+        if image.output.size() != extent {
+            image.output = self.output(extent);
+            image.output_view = image.output.create_view(&Default::default());
+        }
+    }
+
+    pub fn image(&self, source: wgpu::Texture, origin: [u32; 2]) -> Image {
+        let extent = source.size();
+        let output = self.output(extent);
         Image {
             extent,
             origin,
             source_view: source.create_view(&Default::default()),
             output_view: output.create_view(&Default::default()),
             source,
+            region: None,
+            roomy: false,
             output,
             gain: None,
             density: Memo::default(),
@@ -353,6 +439,7 @@ impl Pipeline {
             return Ok(());
         }
         self.gpu.raise_clock(true);
+        self.make_room(image, edit, frame_size);
         let (extent, film) = (image.extent, &edit.film);
         let edge = frame_size[0].max(frame_size[1]);
         emulsion::padding(edge, film)?;
@@ -396,13 +483,12 @@ impl Pipeline {
                 density
             };
             if !film.legacy() && !printing {
-                let plate = self
-                    .plates
-                    .get(&self.gpu, PlateKey::new(edge, film, false, false));
+                let key = PlateKey::new(edge, film, false, false);
+                let plate = self.plates.get(&self.gpu, key);
                 let Emulsion {
                     noise, row_scale, ..
                 } = &plate.info;
-                let offsets = emulsion::black_offsets(film, noise, *row_scale);
+                let offsets = self.offsets(key, 1.0, film, noise, *row_scale);
                 black = Some(Black {
                     density: exposed.clone(),
                     offsets: self.gpu.table("black offsets", &offsets),
@@ -490,7 +576,7 @@ impl Pipeline {
         let (density, offsets) = black.as_ref().map_or((&scan, &self.no_offsets), |black| {
             (&black.density, &black.offsets)
         });
-        if let Some(print) = darkroom::print(edge, film) {
+        if let Some(print) = self.darkroom(edge, film) {
             let net_density = self.gpu.linear(extent);
             self.read_density.run(
                 &self.gpu,
@@ -505,7 +591,7 @@ impl Pipeline {
                 ],
             );
             self.gpu.mark(encoder, "scan");
-            self.expose_paper(encoder, image, seed, &net_density, film, &print);
+            self.expose_paper(encoder, image, seed, &net_density, edit, frame_size, &print);
             image.rendered = Some(render_key);
             return Ok(());
         }
@@ -527,24 +613,30 @@ impl Pipeline {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn expose_paper(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         image: &Image,
         seed: u64,
         negative: &Light,
-        film: &Settings,
+        edit: &Edit,
+        frame_size: [u32; 2],
         print: &darkroom::Print,
     ) {
+        let mounting = image
+            .region
+            .and_then(|region| mount::mounting(edit, frame_size, seed, region));
         self.printer.print(
             &self.gpu,
             encoder,
-            image.extent,
+            image.shown(),
             image.origin,
             seed,
             negative,
-            film.paper,
+            edit.film.paper,
             print,
+            mounting.as_ref(),
             &image.output_view,
         );
         self.gpu.mark(encoder, "print");
@@ -629,6 +721,7 @@ impl Pipeline {
             return Ok(false);
         }
         self.gpu.raise_clock(true);
+        self.make_room(image, edit, frame_size);
 
         let half = wgpu::Extent3d {
             width: image.extent.width.div_ceil(2),
@@ -669,30 +762,30 @@ impl Pipeline {
             .filter(|cache| cache.covers(film, frame_size, seed));
         if cache.is_none() {
             // The GPU can begin while the tables for new clouds are made.
-            self.gpu.flush(encoder);
+            self.gpu.send(encoder);
         }
         let half_edge = edge.div_ceil(2);
-        let half_plate = |mean| {
+        let half_key = |mean| PlateKey::new(half_edge, film, false, mean);
+        let half_plate = |mean| self.plates.get(&self.gpu, half_key(mean));
+        if cache.is_none() {
             self.plates
-                .get(&self.gpu, PlateKey::new(half_edge, film, false, mean))
-        };
+                .prepare(&self.gpu, [half_key(false), half_key(true)]);
+        }
 
         // The RMS of the grain by density. A draft reads it from its own plate, because a second
         // set of tables for every frame of the Size slider would take too long.
-        let (row_scale, noise, dye_contrast) = if cache.is_some() {
-            let info = &self
-                .plates
-                .get(&self.gpu, PlateKey::new(edge, film, false, true))
-                .info;
-            (info.row_scale, info.noise.clone(), 1.0)
+        let (plate, row_scale, noise, dye_contrast) = if cache.is_some() {
+            let key = PlateKey::new(edge, film, false, true);
+            let info = &self.plates.get(&self.gpu, key).info;
+            (key, info.row_scale, info.noise.clone(), 1.0)
         } else {
             let info = &half_plate(false).info;
             let contrast = emulsion::half_size_contrast(edge, film);
             let noise = info.noise.iter().map(|rms| rms.map(|rms| rms * contrast));
-            (info.row_scale, noise.collect(), contrast)
+            (half_key(false), info.row_scale, noise.collect(), contrast)
         };
-        let offsets = emulsion::black_offsets(film, &noise, row_scale);
-        let mut grain = [noise, offsets].concat();
+        let offsets = self.offsets(plate, dye_contrast, film, &noise, row_scale);
+        let mut grain = [&noise[..], &offsets].concat();
         let (prints, print_saturation, curves) = self.print(film);
         let mut settings = Live {
             curve: emulsion::scan_curve(),
@@ -733,7 +826,10 @@ impl Pipeline {
                     entry(1, Resource::TextureView(&halved)),
                 ],
             );
-            let (formed, mean) = self.plates.expose(
+            // Live frames already wait for the one before them. More waits would keep the CPU from
+            // preparing the next one.
+            self.gpu.whole.set(true);
+            let draft = self.plates.expose(
                 &self.gpu,
                 encoder,
                 half,
@@ -743,7 +839,9 @@ impl Pipeline {
                 true,
                 &half_plate(false),
                 Some(&half_plate(true)),
-            )?;
+            );
+            self.gpu.whole.set(false);
+            let (formed, mean) = draft?;
             self.gpu.mark(encoder, "draft grain");
             settings.draft = 1;
             (exposed.clone(), formed, mean.expect("grain-free draft"))
@@ -758,13 +856,13 @@ impl Pipeline {
             entry(4, uniform.as_entire_binding()),
             entry(5, grain.as_entire_binding()),
         ];
-        if let Some(print) = darkroom::print(edge, film) {
+        if let Some(print) = self.darkroom(edge, film) {
             let negative = self.gpu.linear(extent);
             let output = [entry(8, Resource::TextureView(&negative))];
             let entries = [&inputs[..], &output].concat();
             self.live_negative.run(&self.gpu, encoder, extent, &entries);
             self.gpu.mark(encoder, "redevelop");
-            self.expose_paper(encoder, image, seed, &negative, film, &print);
+            self.expose_paper(encoder, image, seed, &negative, edit, frame_size, &print);
             return Ok(());
         }
         let output = [
@@ -799,6 +897,7 @@ impl Pipeline {
                 grain_tone: ungrained.grain_tone,
                 ..edit.film.without_print()
             },
+            mount: Mount::default(),
             ..*edit
         };
         let key = (key, frame_size);
@@ -861,10 +960,11 @@ impl Pipeline {
             .read_rgb_texture(encoder, &image.output, [left, top, width, height])
     }
 
-    /// Renders an edit into the corner of another texture, and waits for the GPU.
+    /// Records an edit into the corner of another texture.
     #[allow(clippy::too_many_arguments)]
     pub fn render_to(
         &self,
+        encoder: &mut wgpu::CommandEncoder,
         target: wgpu::TexelCopyTextureInfo,
         image: &mut Image,
         edit: &Edit,
@@ -872,10 +972,17 @@ impl Pipeline {
         seed: u64,
         lens_light: Option<&LensLight>,
     ) -> Result<(), String> {
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
-        encoder.copy_texture_to_texture(image.output.as_image_copy(), target, image.extent);
-        self.gpu.finish(encoder)
+        self.encode(encoder, image, edit, frame_size, seed, lens_light)?;
+        // A border may be a pixel wider than the room for it, since it has whole pixels.
+        let shown = image.shown();
+        let room = [target.texture.width(), target.texture.height()];
+        let size = wgpu::Extent3d {
+            width: shown.width.min(room[0] - target.origin.x),
+            height: shown.height.min(room[1] - target.origin.y),
+            ..shown
+        };
+        encoder.copy_texture_to_texture(image.output.as_image_copy(), target, size);
+        Ok(())
     }
 
     pub fn prepare_lens_light(

@@ -12,6 +12,43 @@ use crate::settings::{FILM_MODEL, Making, Settings, negative_stocks};
 
 const SEED: u64 = 457;
 
+/// Fails with where and how much two images differ, instead of all their bytes.
+#[track_caller]
+fn assert_same(actual: &[u8], expected: &[u8], width: u32, channels: usize, what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: the sizes differ");
+    let apart = |i: usize| actual[i].abs_diff(expected[i]);
+    let different: Vec<usize> = (0..actual.len()).filter(|&i| apart(i) > 0).collect();
+    let Some(&first) = different.first() else {
+        return;
+    };
+    let worst = different.iter().copied().max_by_key(|&i| apart(i));
+    let pixel = |i: usize| {
+        let start = i / channels * channels;
+        let (x, y) = (i / channels % width as usize, i / channels / width as usize);
+        let [actual, expected] = [actual, expected].map(|image| &image[start..start + channels]);
+        format!("x {x}, y {y}: {actual:?} instead of {expected:?}")
+    };
+    panic!(
+        "{what}: {} of {} values differ\n  first at {}\n  most at {}",
+        different.len(),
+        actual.len(),
+        pixel(first),
+        pixel(worst.unwrap_or(first)),
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "crop: 2 of 12 values differ\n  first at x 1, y 0: [1, 5, 1] instead of \
+                           [1, 1, 1]\n  most at x 0, y 1: [1, 1, 9] instead of [1, 1, 1]"
+)]
+fn a_failed_comparison_says_where() {
+    let mut actual = [1; 12];
+    actual[4] = 5;
+    actual[8] = 9;
+    assert_same(&actual, &[1; 12], 2, 3, "crop");
+}
+
 #[test]
 fn adjustment_curve_interpolates_smoothly_without_overshoot() {
     {
@@ -63,7 +100,7 @@ fn stock_strength_blends_with_the_generic_profile() {
         edit.film.stock_strength = 0.5;
         let half = render(&edit);
         edit.film.stock_strength = 0.0;
-        assert_eq!(render(&edit), generic);
+        assert_same(&render(&edit), &generic, 256, 3, "no stock strength");
 
         let distance_from_generic = |rgb: &[u8]| -> u32 {
             rgb.iter()
@@ -74,7 +111,7 @@ fn stock_strength_blends_with_the_generic_profile() {
         assert!(distance_from_generic(&half) > 0);
         assert!(distance_from_generic(&half) < distance_from_generic(&full));
         edit.film.stock_strength = 1.0;
-        assert_eq!(render(&edit), full);
+        assert_same(&render(&edit), &full, 256, 3, "full stock strength");
         edit.film.stock_strength = 2.0;
         let double = render(&edit);
         assert!(distance_from_generic(&double) > distance_from_generic(&full));
@@ -103,9 +140,12 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
             let full_index = ((y + origin[1]) * width + origin[0] + 4) as usize * 4;
             let crop_index = (y * crop_size[0] + 4) as usize * 4;
             let length = (crop_size[0] as usize - 8) * 4;
-            assert_eq!(
+            assert_same(
+                &crop_scan[crop_index..crop_index + length],
                 &full_scan[full_index..full_index + length],
-                &crop_scan[crop_index..crop_index + length]
+                width,
+                4,
+                &format!("row {y} of the crop, from its column 4"),
             );
         }
 
@@ -186,7 +226,12 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
         let mut show = |encoder: &mut wgpu::CommandEncoder, view: &View| {
             let edit = Edit::default();
             let shown = presenter.prepare(&film, encoder, Some(&mut photo), &edit, view, false);
-            presenter.draw(encoder, &target_view, shown.unwrap().bindings.as_ref());
+            presenter.draw(
+                encoder,
+                &target_view,
+                shown.unwrap().bindings.as_ref(),
+                None,
+            );
         };
         let [x, y] = [1891, 41];
         let mut frame = View {
@@ -204,9 +249,12 @@ fn negative_preserves_grain_across_bands_and_viewport_crops() {
                 let offset = 4 * ((y + row) * width + x) as usize;
                 let length = 4 * extent.width as usize;
                 let start = row as usize * length;
-                assert_eq!(
+                assert_same(
                     &actual[start..start + length],
-                    &expected[offset..offset + length]
+                    &expected[offset..offset + length],
+                    extent.width,
+                    4,
+                    &format!("row {row} on the screen"),
                 );
             }
             frame.compare = true;
@@ -788,7 +836,8 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             let i = ((origin[1] as usize + y + pad as usize) * width as usize
                 + (origin[0] + pad) as usize)
                 * 3;
-            assert_eq!(row, &expected[i..i + row.len()]);
+            let what = format!("row {y} of the tile");
+            assert_same(row, &expected[i..i + row.len()], inner[2], 3, &what);
         }
     }
 }
@@ -1695,6 +1744,30 @@ fn light_above_white_survives_until_the_film() {
 }
 
 #[test]
+fn faults_of_the_lens_are_stronger_since_model_7() {
+    let mut edit = current("generic");
+    edit.lens = Lens {
+        aperture: 1.4,
+        haze: 0.12,
+        softness: 1.0,
+        saturation: -1.0,
+        ghosts: 1.0,
+        ..Lens::default()
+    };
+    let effects = |mut edit: Edit, film_model: u32| {
+        edit.film.film_model = film_model;
+        edit.lens_effects()
+    };
+    let [old, new] = [6, 7].map(|model| effects(edit, model));
+    assert!(new.haze > 4.0 * old.haze);
+    assert!(new.softness > 2.0 * old.softness);
+    assert!(new.saturation < 1.5 * old.saturation);
+    assert!(new.ghosts > 2.0 * old.ghosts);
+    edit.lens.aperture = 5.6;
+    assert!(effects(edit, 7) == Default::default(), "clean at f/5.6");
+}
+
+#[test]
 fn haze_takes_its_light_from_the_scene() {
     let film = metal();
     let size = [64, 64];
@@ -1715,7 +1788,7 @@ fn haze_takes_its_light_from_the_scene() {
         [rgb[0], rgb[1], rgb[2]]
     };
     let [bright, night] = [render([230; 3], 1.4)[0], render([40; 3], 1.4)[0]];
-    assert!(bright > 40 && night < 10, "{bright} {night}");
+    assert!(bright > 80 && night < 20, "{bright} {night}");
     let [red, _, blue] = render([230, 120, 40], 1.4);
     assert!(red > blue + 10, "{red} {blue}");
     assert_eq!(render([230; 3], 5.6), [0; 3], "clean at f/5.6");
@@ -1782,5 +1855,100 @@ fn write_render_jobs() {
                 .unwrap();
             std::fs::write(&job.output, rgb).unwrap();
         }
+    }
+}
+
+/// Prints with a border and folds, of every kind of sheet.
+fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
+    let paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() as u32 + 1;
+    let mut edit = current("");
+    edit.film.paper = paper;
+    edit.mount = crate::Mount {
+        border: 12.0,
+        exposed: true,
+        folds,
+        wear,
+        ..Default::default()
+    };
+    edit
+}
+
+#[test]
+fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
+    let film = metal();
+    let size = [900, 700];
+    let rgba: Vec<u8> = (0..size[0] * size[1])
+        .flat_map(|i| {
+            let (x, y) = (i % size[0], i / size[0]);
+            [
+                (x / 4) as u8,
+                (y / 3) as u8,
+                if x / 90 % 2 == 0 { 60 } else { 180 },
+                255,
+            ]
+        })
+        .collect();
+    for (id, folds) in [
+        ("soft", 1),
+        ("fibre", 2),
+        ("platinum", 3),
+        ("cyanotype", 2),
+        ("silk", 2),
+        ("linen", 2),
+        ("wool", 0),
+        ("leather", 2),
+    ] {
+        let edit = mounted(id, folds, 0.8);
+        let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+        let [width, height] = edit.framed(size);
+        let whole = film
+            .read_rgb(&mut image, &edit, size, SEED, [0, 0, width, height], None)
+            .unwrap();
+        if let Some(folder) = std::env::var_os("GRAINLEGIT_SCREENS") {
+            let ppm = [format!("P6 {width} {height} 255\n").as_bytes(), &whole].concat();
+            std::fs::write(
+                std::path::Path::new(&folder).join(format!("mount-{id}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+        if let Some(folder) = std::env::var_os("GRAINLEGIT_SCREENS") {
+            let mut close = edit;
+            close.film.paper_size = 80.0;
+            let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            let [width, height] = close.framed(size);
+            let rgb = film
+                .read_rgb(&mut image, &close, size, SEED, [0, 0, width, height], None)
+                .unwrap();
+            let ppm = [format!("P6 {width} {height} 255\n").as_bytes(), &rgb].concat();
+            let name = format!("mount-close-{id}.ppm");
+            std::fs::write(std::path::Path::new(&folder).join(name), ppm).unwrap();
+        }
+        // The lower right corner, with its border.
+        let first = [500, 400];
+        let part: Vec<u8> = (first[1]..size[1])
+            .flat_map(|y| {
+                let row = (y * size[0]) as usize * 4;
+                &rgba[row + first[0] as usize * 4..row + size[0] as usize * 4]
+            })
+            .copied()
+            .collect();
+        let extent = [size[0] - first[0], size[1] - first[1]];
+        let mut tile = film.upload(extent, first, extent[0] * 4, &part).unwrap();
+        let pad = edit.padding(size).unwrap();
+        let inset = edit.inset(size);
+        let area = [pad, pad, extent[0] + inset - pad, extent[1] + inset - pad];
+        let tile = film
+            .read_rgb(&mut tile, &edit, size, SEED, area, None)
+            .unwrap();
+        let start = [first[0] + inset + pad, first[1] + inset + pad];
+        let expected: Vec<u8> = (start[1]..height)
+            .flat_map(|y| {
+                let row = (y * width) as usize * 3;
+                &whole[row + start[0] as usize * 3..row + width as usize * 3]
+            })
+            .copied()
+            .collect();
+        assert_same(&tile, &expected, area[2], 3, id);
     }
 }

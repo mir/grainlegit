@@ -7,8 +7,22 @@ use crate::state::Mode;
 use grainlegit_renderer::View;
 
 impl Ui {
-    /// Size of the edited frame, or of the uncropped one while cropping.
+    /// Size of the edited frame with its border, or of the uncropped one while cropping.
     pub(super) fn frame(&self) -> [u32; 2] {
+        let picture = self.picture();
+        match self.state.mode {
+            Some(Mode::Crop { .. }) => picture,
+            _ => self.state.edit.framed(picture),
+        }
+    }
+
+    /// Width of the border around the picture, in pixels.
+    pub(super) fn inset(&self) -> u32 {
+        (self.frame()[0] - self.picture()[0]) / 2
+    }
+
+    /// The same as [Self::frame] without a border.
+    pub(super) fn picture(&self) -> [u32; 2] {
         let Some(photo) = self.photo() else {
             return [1; 2];
         };

@@ -9,7 +9,7 @@ use crate::painter::THUMBNAIL_EDGE;
 use crate::photo::fit;
 use crate::scene::{Color, Paint, Rect};
 use crate::state::{Mode, Sheet};
-use grainlegit_renderer::{FILTERS, PAPERS, negative_stocks};
+use grainlegit_renderer::{FILTERS, FOLDS, GROUNDS, PAPERS, negative_stocks};
 
 /// Width of a preview in the row of looks, and the space between previews, in dp.
 pub(super) const LOOK_WIDTH: f32 = 72.0;
@@ -50,6 +50,8 @@ impl Ui {
             Sheet::Stock | Sheet::Paper => self.thumbnail_width() * 1.25 + self.dp(28.0 + 16.0),
             Sheet::Format => self.dp(CHOICE * FORMATS.len() as f32 + 24.0),
             Sheet::Filter => self.dp(CHOICE * FILTERS.len() as f32),
+            Sheet::Folds => self.dp(CHOICE * FOLDS.len() as f32),
+            Sheet::Ground => self.dp(CHOICE * GROUNDS.len() as f32),
             Sheet::Ratio => self.dp(CHOICE * RATIOS.len() as f32),
             Sheet::Save => self.dp(CHOICE * if self.deletable { 2.0 } else { 1.0 }),
         };
@@ -79,6 +81,8 @@ impl Ui {
             Sheet::Format => "Negative format",
             Sheet::Filter => "Colour filter",
             Sheet::Paper => "Paper",
+            Sheet::Folds => "Folds",
+            Sheet::Ground => "Behind the print",
             Sheet::Ratio => "Aspect ratio",
             Sheet::Save => "Save",
         };
@@ -173,6 +177,35 @@ impl Ui {
                     y += row.height;
                 }
             }
+            Sheet::Folds => {
+                let details = [
+                    "Never folded",
+                    "Once, across the longer side",
+                    "Twice, into quarters",
+                    "A random corner, or across the picture",
+                ];
+                for (index, (name, detail)) in FOLDS.into_iter().zip(details).enumerate() {
+                    let row = Rect::new(panel.x, y, panel.width, self.dp(CHOICE));
+                    let selected = self.state.edit.mounted.folds == index as u32;
+                    let detail = if selected && index > 0 {
+                        "Tap to fold it anew"
+                    } else {
+                        detail
+                    };
+                    let action = Action::Fold(index as u32);
+                    self.choice(canvas, row, name, Some(detail), selected, action);
+                    y += row.height;
+                }
+            }
+            Sheet::Ground => {
+                for (index, (name, _)) in GROUNDS.into_iter().enumerate() {
+                    let row = Rect::new(panel.x, y, panel.width, self.dp(CHOICE));
+                    let selected = self.state.edit.mounted.ground == index as u32;
+                    let action = Action::Ground(index as u32);
+                    self.choice(canvas, row, name, None, selected, action);
+                    y += row.height;
+                }
+            }
             Sheet::Ratio => {
                 let current = match self.state.mode {
                     Some(Mode::Crop { geometry, .. }) => geometry.ratio,
@@ -239,7 +272,7 @@ impl Ui {
         scroll.offset = scroll.offset.min(scroll.limit);
         let start = body.x + margin - scroll.offset;
         canvas.target(body, Target::Row(row));
-        let frame = self.frame();
+        let frame = self.picture();
         let extent = fit(frame, THUMBNAIL_EDGE);
         let used = extent.map(|v| v as f32 / THUMBNAIL_EDGE as f32);
         let radius = self.dp(14.0).min(width * 0.14);

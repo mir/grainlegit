@@ -40,7 +40,7 @@ pub struct DevelopPipeline {
 impl DevelopPipeline {
     pub fn new(gpu: &Gpu, adjust: &wgpu::ShaderModule) -> Self {
         let device = &gpu.device;
-        let module = device.create_shader_module(wgpu::include_wgsl!("shaders/develop.wgsl"));
+        let module = device.create_shader_module(crate::tune::shader!("develop.wgsl"));
         let params = uniform(size_of::<Develop>(), false);
         let kernel = |entry, bindings: &[_]| Kernel::new(gpu, &module, entry, bindings);
         let step = [(0, sample(false)), (1, write(LINEAR))];

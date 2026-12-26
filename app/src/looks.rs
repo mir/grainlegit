@@ -236,13 +236,17 @@ impl Edit {
         edit.balance = self.balance;
         edit.curves = self.curves;
         edit.geometry = self.geometry;
+        edit.mounted = self.mounted;
         edit.stock = stock(film);
         edit.filter = FILTERS.iter().position(|f| f.id == *filter).unwrap_or(0);
         edit.paper = PAPERS
             .iter()
             .position(|p| p.id == *paper)
             .map_or(0, |p| p + 1);
-        for &tool in Tool::ALL.iter().filter(|tool| tool.adjusts()) {
+        for &tool in Tool::ALL
+            .iter()
+            .filter(|tool| tool.adjusts() || tool.mounts())
+        {
             edit.set(tool, self.get(tool));
         }
         for &(tool, value) in *values {

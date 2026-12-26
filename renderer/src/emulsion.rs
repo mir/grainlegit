@@ -754,6 +754,7 @@ pub fn fog(settings: &Settings) -> f32 {
 pub fn black_offsets(settings: &Settings, noise: &[[f32; 4]], row_scale: f32) -> Vec<[f32; 4]> {
     /// Density of the first sRGB level above black.
     const LIFT: f64 = 0.0009;
+    let _span = crate::trace::span("black offsets");
     let colour = settings.grain_colour;
     let strength = settings.grain_strength * (-settings.grain_tone).exp2();
     noise
