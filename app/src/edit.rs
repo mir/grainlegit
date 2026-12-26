@@ -116,6 +116,7 @@ tools! {
     Tears "Big tears" 0.0 4.0 1.0 4 "" false;
     FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true;
     FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false;
+    Dust "Dust" 0.0 5.0 1.0 50 "×" false;
     ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true;
     ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false;
     ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false;
@@ -189,7 +190,7 @@ impl Tool {
             Tool::PaperPress if value > 0.005 => format!("Rough {}%", round(value * 100.0)),
             Tool::PaperPress => "As made".into(),
             Tool::Border if value == 0.0 => "Off".into(),
-            Tool::Tears if value == 0.0 => "None".into(),
+            Tool::Tears | Tool::Dust if value == 0.0 => "None".into(),
             Tool::Tears => decimals(value, 0),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
@@ -197,12 +198,12 @@ impl Tool {
         }
     }
 
-    /// Whether it is about the border and the folds. A look has folds of its own, but the border
-    /// and the number of tears stay when it changes.
+    /// Whether it is about the print as an object. A look has folds of its own, but the border, the
+    /// number of tears and the dust stay when it changes.
     pub fn mounts(self) -> bool {
         matches!(
             self,
-            Tool::Border | Tool::Tears | Tool::FoldThickness | Tool::FoldWear
+            Tool::Border | Tool::Tears | Tool::FoldThickness | Tool::FoldWear | Tool::Dust
         )
     }
 
@@ -349,9 +350,10 @@ pub fn making(paper: usize) -> &'static [Tool] {
             WoolPills,
             ClothWrinkles,
         ],
-        // Too smooth for a pattern to show.
-        "gloss" => &[PaperGloss, PaperGrain],
-        "matte" | "cinema" => &[PaperTexture, PlasticPattern, PaperGloss, PaperGrain],
+        // Too smooth for a pattern to show. The grain of the dyes in colour papers is far finer than
+        // that of the film, so it has no control.
+        "gloss" => &[PaperGloss],
+        "matte" | "cinema" => &[PaperTexture, PlasticPattern, PaperGloss],
         "fibre" => &[
             BarytaRipples,
             BarytaRipple,
@@ -381,7 +383,8 @@ pub fn sheet_title(paper: usize, tool: Tool) -> Option<&'static str> {
         (Tool::PaperTexture, _) if paper > 0 => "Relief",
         (Tool::PaperGrain, "fibre") => "Silver grain",
         (Tool::PaperGrain, "platinum") => "Metal grain",
-        (Tool::PaperGrain, _) if paper > 0 => "Dye grain",
+        // Cloth and rag have no coating to scratch.
+        (Tool::Dust, "gloss" | "cinema" | "matte" | "fibre") => "Dust & scratches",
         _ => return None,
     })
 }
@@ -763,6 +766,7 @@ impl Edit {
             wear: wide(Tool::FoldWear),
             ground: mounted.ground,
             lit: self.film_model >= 10,
+            dust: wide(Tool::Dust),
         };
         Native {
             film,

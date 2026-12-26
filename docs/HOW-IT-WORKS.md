@@ -188,7 +188,6 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 | --- | --- |
 | **Paper** | The sheet. Its strength goes from the bare scan to 150%. |
 | **Contrast** | The grade of the paper. On **Fibre** it goes from 00 over 2 in the middle to 5. Middle grey stays where it is. |
-| **Bleach bypass** | For colour papers: how much of the silver stays in the print. |
 | **Brightness** | How long the enlarger's lamp is on. Less light makes a brighter print. |
 | **Blacks** | From deep to faded. |
 | **Tone** | From cool to warm, like the colour filters of an enlarger. |
@@ -200,7 +199,8 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 | **Felt marks**, **Felt size** | For platinum: what the felt left in the wet sheet. |
 | **Fibres** | For platinum: how much single fibres of cotton stand out. |
 | **Surface** | From matte to polished. |
-| **Dye grain**, **Silver grain**, **Metal grain** | What the picture on that paper is made of, seen from very close by. At normal print sizes you will hardly see it, as in real life. |
+| **Silver grain**, **Metal grain** | For **Fibre** and platinum: what the picture is made of, seen from very close by. At normal print sizes you will hardly see it, as in real life. The dyes of colour paper are finer still, so they have no control. |
+| **Dust & scratches** | How much lies on the print, from none to five times the usual. More of it is added between what was there, in larger pieces. On platinum and cloth it is only **Dust**. |
 | **Print size** | From 10 cm to 1 m. On a small print, the paper's texture and blur are larger next to the picture. On a large one, the picture is sharper. |
 
 ## Prints on cloth
@@ -246,7 +246,7 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Every look but Clean comes with a border, at the middle of the slider. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
 
-A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. It has no sliders. Prints that you saved before keep their old light until you tap **Older light**.
+A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. **Dust & scratches** sets how much there is, and the rest has no sliders. Prints that you saved before keep their old light until you tap **Older light**.
 
 What the edge looks like depends on the sheet:
 
@@ -284,7 +284,7 @@ A colour print makes its picture twice: once in silver, and once in dye around i
   <img src="readme/silver-stages.webp" width="640" alt="Two sketches. Left: three layers of a colour paper with clouds of dye, and the same layers with black grains of silver inside the clouds. Right: silver adds almost no density in white, and most in black">
 </p>
 
-**Bleach bypass** sets how much silver stays. Silver is neutral, so it adds density without adding colour. The print gets less light to make up for it, which keeps middle grey and leaves the dyes with less to do. That is why the colours turn pale.
+The look **Silver** keeps all of it. Silver is neutral, so it adds density without adding colour. The print gets less light to make up for it, which keeps middle grey and leaves the dyes with less to do. That is why the colours turn pale.
 
 The amount comes from the lab Deluxe, which published how much silver its processes leave in the deepest black of a cinema print: with a full bypass, 0.44 of density for each 1.0 of dye. Nobody seems to have measured it for paper, so there it is an estimate.
 

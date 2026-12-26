@@ -47,6 +47,8 @@ pub enum Subject {
     Crease,
     /// A large piece of the print, for its soft wrinkles.
     Wrinkles,
+    /// A piece of the print with what lies on it.
+    Dust,
     /// The same piece of a picture on prints of any size.
     Print,
     /// Grey steps from black to white.
@@ -104,7 +106,7 @@ impl Subject {
             }
             // No outline, which would look like one more.
             Self::Wrinkles => [PALE; 3],
-            Self::Print | Self::Corner | Self::Tear | Self::Crease => {
+            Self::Print | Self::Corner | Self::Tear | Self::Crease | Self::Dust => {
                 [if 3 * x + 2 * y < 2 * width {
                     DARK
                 } else {
@@ -184,6 +186,14 @@ impl Subject {
                 own = edit.swatch();
                 own.film.paper_texture = edit.film.paper_texture;
                 own.film.paper_size = MOUNT_SIZE;
+                return own;
+            }
+            Self::Dust => {
+                own = edit.swatch();
+                own.film.paper_texture = edit.film.paper_texture;
+                own.film.paper_size = MOUNT_SIZE;
+                own.mount.lit = edit.mount.lit;
+                own.mount.dust = edit.mount.dust;
                 return own;
             }
             Self::Corner | Self::Tear | Self::Crease => {
@@ -532,7 +542,10 @@ impl Film {
     ) -> Result<(), String> {
         let subject = close_up.subject;
         let mut edit = subject.edit(&close_up.edit);
-        if !matches!(subject, Subject::Corner | Subject::Tear | Subject::Crease) {
+        if !matches!(
+            subject,
+            Subject::Corner | Subject::Tear | Subject::Crease | Subject::Dust
+        ) {
             edit = edit.unmounted();
         }
         let whole = subject.whole();
@@ -576,6 +589,10 @@ impl Film {
             }
             Subject::Crease => {
                 let frame = (MOUNT_SIZE / CREASE_PITCH).round() as u32;
+                ([frame; 2], extent.map(|side| (frame - side) / 2))
+            }
+            Subject::Dust => {
+                let frame = (MOUNT_SIZE / CORNER_PITCH).round() as u32;
                 ([frame; 2], extent.map(|side| (frame - side) / 2))
             }
             Subject::Wrinkles => {

@@ -2076,10 +2076,10 @@ fn no_two_prints_are_worn_alike() {
         let [width, height] = edit.framed(size);
         // How many pixels of the dark picture have something pale on them.
         let inset = edit.inset(size) as usize;
-        let mut specks = |seed: u64| -> Vec<usize> {
+        let specks = |edit: &Edit, seed: u64| -> Vec<usize> {
             let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
             let rgb = film
-                .read_rgb(&mut image, &edit, size, seed, [0, 0, width, height], None)
+                .read_rgb(&mut image, edit, size, seed, [0, 0, width, height], None)
                 .unwrap();
             let at = |x: usize, y: usize| i32::from(rgb[(y * width as usize + x) * 3 + 1]);
             (inset + 8..height as usize - inset - 8)
@@ -2088,10 +2088,18 @@ fn no_two_prints_are_worn_alike() {
                 .map(|(x, y)| y * width as usize + x)
                 .collect()
         };
-        let [one, again, other] = [5, 5, 6].map(&mut specks);
+        let [one, again, other] = [5, 5, 6].map(|seed| specks(&edit, seed));
         assert_eq!(one, again, "{}", paper.id);
         assert!(one.len() > 10, "{}: {}", paper.id, one.len());
         let shared = one.iter().filter(|at| other.binary_search(at).is_ok());
         assert!(4 * shared.count() < one.len(), "{}", paper.id);
+        edit.mount.dust = 3.0;
+        let many = specks(&edit, 5);
+        assert!(many.len() > 3 * one.len() / 2, "{}", paper.id);
+        // What was there stays, but another speck may lie next to it.
+        let kept = one.iter().filter(|at| many.binary_search(at).is_ok());
+        assert!(10 * kept.count() > 7 * one.len(), "{}", paper.id);
+        edit.mount.dust = 0.0;
+        assert!(specks(&edit, 5).len() < one.len() / 4, "{}", paper.id);
     }
 }

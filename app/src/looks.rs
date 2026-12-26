@@ -502,6 +502,8 @@ mod tests {
         let [none, wide] = [0.0, 15.0].map(|border| edit.clone().with(Tool::Border, border));
         assert_eq!(framed(&none.with_look(2)), [0.0, 0.0]);
         assert_eq!(framed(&wide.with_look(2)), [15.0, 0.0]);
+        let dustless = edit.clone().with(Tool::Dust, 0.0);
+        assert_eq!(dustless.with_look(2).get(Tool::Dust), 0.0);
         let torn = edit.clone().with(Tool::Tears, 3.0);
         assert_eq!(framed(&torn.with_look(2)), [10.0, 3.0]);
         // From when looks had no border. It gets one with the next look, but not by itself.

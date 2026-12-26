@@ -48,6 +48,8 @@ pub struct Mount {
     pub ground: u32,
     /// Whether a warm lamp lights it from the side, and dust and slight marks show on it.
     pub lit: bool,
+    /// How much dust and how many scratches a lit print has, 1 for the usual.
+    pub dust: f64,
 }
 
 impl Default for Mount {
@@ -63,6 +65,7 @@ impl Default for Mount {
             wear: 0.35,
             ground: 0,
             lit: false,
+            dust: 1.0,
         }
     }
 }
@@ -780,9 +783,17 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     };
     let ground = [red, green, blue, 0.0];
     let core = core(kind);
-    let lamp = mount
-        .lit
-        .then(|| lamp::Params::new(&mut dust, size, wide, &paper.material, ground, core));
+    let lamp = mount.lit.then(|| {
+        lamp::Params::new(
+            &mut dust,
+            size,
+            wide,
+            &paper.material,
+            mount.dust,
+            ground,
+            core,
+        )
+    });
     Some(Mounting {
         region,
         params,

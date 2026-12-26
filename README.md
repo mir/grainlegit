@@ -51,13 +51,13 @@ Every print lies beside a warm lamp. The light rakes over the surface, corners l
 - **Platinum** has no coating to scratch, only soft rag paper.
 - **Cotton**, **linen** and **wool** don't scratch or keep a bent corner. Dust sinks between the threads, and hairs cling to wool.
 
-None of it is a picture laid over yours. It is generated for each photo, so no two prints have the same dust, scratches or corners. There is nothing to set.
+None of it is a picture laid over yours. It is generated for each photo, so no two prints have the same dust, scratches or corners. **Dust & scratches** goes from none to a print that was forgotten in the attic.
 
 ### Paper
 
 ![The same door and wall on four papers, enlarged. Gloss is smooth, with a faint reflection in its black. Cinema has fine pebbles. Matte has a finer grain and a greyer black. Platinum is brown and soft](docs/readme/paper-surfaces.webp)
 
-- **Gloss**, **Cinema** and **Matte**: colour papers. Keep the silver in them for deep blacks and pale colours.
+- **Gloss**, **Cinema** and **Matte**: colour papers, from polished to dull.
 - **Fibre**: black-and-white paper, from soft to hard.
 - **Platinum**: a metal print on rag paper, brushed on by hand. Palladium makes it browner.
 
