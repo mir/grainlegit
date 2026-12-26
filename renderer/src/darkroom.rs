@@ -13,12 +13,11 @@
 //! Since film model 6, [crate::mill] makes the sheets, and [crate::enlarger] has the spectra of the
 //! film and a curve for each layer of colour paper.
 //!
-//! Platinum and cyanotype have no layers and no such curve. Since film model 4, [crate::iron] has
-//! their chemistry, and the three layers of the tables hold the substances of the image instead.
+//! Platinum has no layers and no such curve. Since film model 4, [crate::iron] has its chemistry, and the three layers of the tables hold the substances of the image instead.
 
 use crate::emulsion;
 use crate::enlarger;
-use crate::iron::{self, HUMIDITY, Process, Response, Sheet};
+use crate::iron::{self, HUMIDITY, Response, Sheet};
 use crate::mill::{self, Make};
 use crate::paper::{Image, PAPERS, Paper};
 use crate::settings::Settings;
@@ -242,7 +241,10 @@ const MASKED: f64 = 0.85;
 /// What the layers of a paper would have to see for a print with the colours of the scene: the
 /// inverse of how its dyes mix around a middle grey.
 fn mask() -> [[f64; 3]; 3] {
-    let table = dyes(&PAPERS[0]);
+    // The papers share their dyes, so one with an almost neutral white stands for all.
+    let mut paper = PAPERS[0];
+    paper.white = [239.0, 238.0, 235.0];
+    let table = dyes(&paper);
     const GREY_NODE: usize = 5;
     let density = |red: usize, green: usize, blue: usize, c: usize| {
         let root = table[red + DYE_NODES * (green + DYE_NODES * blue)][c];
@@ -458,7 +460,7 @@ pub struct Print {
     /// Density of each layer by log exposure.
     pub curves: Vec<[f32; 4]>,
     /// Whether `curves` are the inks of [iron_dyes] instead of the layers of [dyes].
-    pub process: Option<Process>,
+    pub iron: bool,
     /// Whether they are the inks of film model 4.
     pub early: bool,
     /// The sheet, since film model 6.
@@ -470,7 +472,7 @@ pub struct Print {
 }
 
 impl Print {
-    /// Whether the sheet has a colour that differs from place to place, as cloth and leather do.
+    /// Whether the sheet has a colour that differs from place to place, as cloth does.
     pub fn stained(&self) -> bool {
         self.params.wick[3] > 0.0
     }
@@ -488,11 +490,10 @@ fn pitch(edge: u32, settings: &Settings) -> f64 {
 
 /// As in [Params].
 fn wick(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 4] {
-    let cloth = match paper.make {
-        Make::Cloth(cloth) => cloth.made(&settings.making),
-        Make::Hide(_) => return [0.0, 0.0, 0.0, 0.5],
-        _ => return [0.0; 4],
+    let Make::Cloth(cloth) = paper.make else {
+        return [0.0; 4];
     };
+    let cloth = cloth.made(&settings.making);
     let pitch = pitch(edge, settings) / 1000.0;
     cloth.detail.map_or([0.0; 4], |detail| {
         let [warp, weft] = [cloth.warp, cloth.weft].map(|own| SOAK * own.spacing / pitch);
@@ -546,13 +547,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
     let _span = crate::trace::span("print tables");
     let mill = |settings: &Settings| {
         let pitch = pitch(edge, settings) / 1000.0;
-        mill::sheet(
-            paper.make,
-            pitch,
-            paper.scatter,
-            paper.process.is_some(),
-            settings,
-        )
+        mill::sheet(paper.make, pitch, paper.scatter, paper.iron, settings)
     };
     let sheet = settings.milled().then(|| mill(settings));
     let [surface, own] = if let Some(sheet) = &sheet {
@@ -633,9 +628,9 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         let t = node as f64 / (CURVE_NODES - 1) as f64;
         CURVE_SPAN[0] + t * (CURVE_SPAN[1] - CURVE_SPAN[0])
     };
-    let process = settings.process();
-    let (grade, curves) = if let Some(process) = process {
-        let iron = IronPrint::new(process, paper, settings, grey, own.veil() / white);
+    let iron = settings.iron();
+    let (grade, curves) = if iron {
+        let iron = IronPrint::new(paper, settings, grey, own.veil() / white);
         let curves = (0..CURVE_NODES).map(|node| iron.inks(withheld(node)));
         (iron.grade, curves.collect())
     } else {
@@ -685,12 +680,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             toe: FILM_TOE as f32,
             curve_start: CURVE_SPAN[0] as f32,
             curve_scale: ((CURVE_NODES - 1) as f64 / (CURVE_SPAN[1] - CURVE_SPAN[0])) as f32,
-            dye_scale: (1.0
-                / if process.is_some() {
-                    IRON_SPAN
-                } else {
-                    DYE_SPAN
-                }) as f32,
+            dye_scale: (1.0 / if iron { IRON_SPAN } else { DYE_SPAN }) as f32,
             strength: settings.paper_strength as f32,
             purity: paper.purity as f32,
             // Selwyn's law: the noise falls with the side of the pixel. Granularity is measured
@@ -728,7 +718,7 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
             .map_or(0, |sheet| (100.0 * sheet.uneven).round() as u32),
         sheet: sheet.map(|sheet| sheet.recipe),
         curves,
-        process,
+        iron,
         early: !settings.measured(),
         spreads: spreads(edge, settings, paper),
     })
@@ -825,58 +815,48 @@ fn base(white: [f64; 3], under: impl Fn(f64) -> f64, bare: impl Fn(f64) -> f64) 
 struct Fibres {
     base: Spectrum,
     /// Density of what [Sheet::inks] has, for a unit of each.
-    inks: [Spectrum; 3],
+    inks: [Spectrum; 2],
     /// How much of the image their parts hold.
     parts: iron::Parts,
 }
 
 impl Fibres {
     /// `uneven` is as in [Print].
-    fn new(process: Process, paper: &Paper, early: bool, uneven: u32) -> Self {
+    fn new(paper: &Paper, early: bool, uneven: u32) -> Self {
         fn red(at: f64, less: f64) -> f64 {
             1.0 - less / (1.0 + (-(at - 600.0) / 20.0).exp())
         }
         let spectrum = |density: fn(f64) -> f64| std::array::from_fn(|i| density(wavelength(i)));
         // Small particles scatter and absorb more blue light. Metal absorbs a little less red. Both
         // were fitted to photographs of step tablets by the National Gallery of Art, so they are
-        // estimates. Old iron tannate has the colour that a museum study measured after ageing.
-        let brown = match process {
-            _ if early => spectrum(|at| (550.0 / at).powf(1.3)),
-            Process::Metal => spectrum(|at| (550.0 / at).powf(1.3) * red(at, 0.1)),
-            Process::Cyanotype => spectrum(|at| (550.0 / at).powf(1.141) * red(at, 0.083)),
+        // estimates.
+        let brown = if early {
+            spectrum(|at| (550.0 / at).powf(1.3))
+        } else {
+            spectrum(|at| (550.0 / at).powf(1.3) * red(at, 0.1))
         };
-        let main = match process {
-            Process::Metal if early => spectrum(|at| (550.0 / at).powf(0.1)),
-            Process::Metal => spectrum(|at| (550.0 / at).powf(0.1) * red(at, 0.1)),
-            // The charge transfer band of Prussian blue is at 700 nm. Its width and the rest give
-            // the colour that Bailao (2014) measured on watercolour. Densitometers see it at 620 nm.
-            Process::Cyanotype => spectrum(|at| {
-                let blue = |at: f64| 0.2 + 0.8 * (-0.5 * ((at - 700.0) / 89.5_f64).powi(2)).exp();
-                blue(at) / blue(620.0)
-            }),
+        let main = if early {
+            spectrum(|at| (550.0 / at).powf(0.1))
+        } else {
+            spectrum(|at| (550.0 / at).powf(0.1) * red(at, 0.1))
         };
-        // Fresh iron tannate absorbs most at 620 nm. The band gives the colour of dyed cotton.
-        let tannate =
-            spectrum(|at| 0.36 + 0.64 * (-0.5 * ((at - 620.0) / 232.0_f64).powi(2)).exp());
         Self {
             base: base(paper.white(), |light| light, |light| light),
-            inks: [main, brown, tannate],
+            inks: [main, brown],
             parts: iron::hidden_parts(f64::from(uneven) / 100.0),
         }
     }
 
-    fn colour(&self, [main, brown, tannate]: [f64; 3]) -> [f64; 3] {
+    fn colour(&self, [main, brown]: [f64; 2]) -> [f64; 3] {
         seen(|band| {
-            let density = main * self.inks[0][band]
-                + brown * self.inks[1][band]
-                + tannate * self.inks[2][band];
+            let density = main * self.inks[0][band] + brown * self.inks[1][band];
             self.base[band] * iron::through(&self.parts, density)
         })
     }
 
     /// Density to the eye, over the bare paper.
-    fn density(&self, inks: [f64; 3]) -> f64 {
-        let bare = luminance(self.colour([0.0; 3]));
+    fn density(&self, inks: [f64; 2]) -> f64 {
+        let bare = luminance(self.colour([0.0; 2]));
         -(luminance(self.colour(inks)) / bare).log10()
     }
 }
@@ -894,21 +874,19 @@ struct IronPrint {
     /// Contrast of the copy, relative to the film.
     grade: f64,
     tone: f64,
-    reversal: f64,
 }
 
 impl IronPrint {
     /// `grey` is the density of a middle grey, and `veil` the light from the surface of the paper
     /// as it is made, relative to its white.
-    fn new(process: Process, paper: &Paper, settings: &Settings, grey: f64, veil: f64) -> Self {
+    fn new(paper: &Paper, settings: &Settings, grey: f64, veil: f64) -> Self {
         let early = !settings.measured();
-        let fibres = Fibres::new(process, paper, early, 0);
+        let fibres = Fibres::new(paper, early, 0);
         let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
         let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
         let fade = settings.paper_black.clamp(-1.0, 1.0);
         let tone = settings.paper_tone.clamp(-1.0, 1.0);
         let normal = Sheet {
-            process,
             palladium: settings.paper_palladium.clamp(0.0, 1.0),
             humidity: HUMIDITY,
             coat: 1.0,
@@ -920,8 +898,7 @@ impl IronPrint {
             ..normal
         };
         let density = |sheet: &Sheet, response: &Response, tone: f64, dose: f64| {
-            let [image, _] = response.at(dose);
-            fibres.density(sheet.inks(image, tone))
+            fibres.density(sheet.inks(response.at(dose), tone))
         };
         let find = |density: &dyn Fn(f64) -> f64, target: f64| {
             let [mut low, mut high] = Response::DOSES;
@@ -964,7 +941,6 @@ impl IronPrint {
             clear,
             grade,
             tone,
-            reversal: settings.paper_reversal.clamp(0.0, 1.0),
             sheet,
             response,
         }
@@ -972,47 +948,27 @@ impl IronPrint {
 
     /// The image where the negative withholds some of the light, for the table of [iron_dyes].
     fn inks(&self, withheld: f64) -> [f32; 4] {
-        let [image, white] = self.response.at(self.clear - withheld);
-        let [main, brown, tannate] = self
-            .sheet
-            .inks(image - self.reversal * white, self.tone)
-            .map(|ink| ink as f32);
-        [main, brown, tannate, 0.0]
+        let image = self.response.at(self.clear - withheld);
+        let [main, brown] = self.sheet.inks(image, self.tone).map(|ink| ink as f32);
+        [main, brown, 0.0, 0.0]
     }
 }
 
 /// The colour of a print made with iron, like [dyes]. The table has the substances of [Sheet::inks]
-/// in place of the layers.
-pub fn iron_dyes(process: Process, paper: &Paper, early: bool, uneven: u32) -> Vec<[f32; 4]> {
-    let fibres = Fibres::new(process, paper, early, uneven);
+/// in place of the first two layers, and does not depend on the third.
+pub fn iron_dyes(paper: &Paper, early: bool, uneven: u32) -> Vec<[f32; 4]> {
+    let fibres = Fibres::new(paper, early, uneven);
     let amount = |node: usize| node as f64 / (DYE_NODES - 1) as f64 * IRON_SPAN;
-    let root = |inks: [usize; 3]| {
+    let root = |inks: [usize; 2]| {
         let [r, g, b] = fibres
             .colour(inks.map(amount))
             .map(|light| light.max(0.0).cbrt() as f32);
         [r, g, b, 1.0]
     };
-    if early || process == Process::Metal {
-        // Without tannate.
-        let layer: Vec<_> = (0..DYE_NODES * DYE_NODES)
-            .map(|node| root([node % DYE_NODES, node / DYE_NODES, 0]))
-            .collect();
-        return layer.repeat(DYE_NODES);
-    }
-    let mut table = Vec::with_capacity(DYE_NODES.pow(3));
-    for tannate in 0..DYE_NODES {
-        for brown in 0..DYE_NODES {
-            for blue in 0..DYE_NODES {
-                // All blue is gone before the tannate turns brown, so no print has both.
-                table.push(if blue == 0 || brown == 0 {
-                    root([blue, brown, tannate])
-                } else {
-                    table[table.len() - blue]
-                });
-            }
-        }
-    }
-    table
+    let layer: Vec<_> = (0..DYE_NODES * DYE_NODES)
+        .map(|node| root([node % DYE_NODES, node / DYE_NODES]))
+        .collect();
+    layer.repeat(DYE_NODES)
 }
 
 /// The colour of a paper by the density of its three layers, as cube roots of linear sRGB, which
@@ -1047,12 +1003,6 @@ pub fn dyes(paper: &Paper) -> Vec<[f32; 4]> {
             std::array::from_fn(|band| {
                 let at = wavelength(band);
                 bands(at)[layer] * (550.0 / at).powf(warmth)
-            })
-        }),
-        Image::PrussianBlue => std::array::from_fn(|layer| {
-            std::array::from_fn(|band| {
-                let at = wavelength(band);
-                bands(at)[layer] * (0.3 + (-0.5 * ((at - 680.0) / 110.0_f64).powi(2)).exp())
             })
         }),
     };
@@ -1118,8 +1068,8 @@ mod tests {
     use super::*;
     use crate::settings::FILM_MODEL;
 
-    const PLATINUM: usize = 8;
-    const CYANOTYPE: usize = 9;
+    const CINEMA: usize = 2;
+    const PLATINUM: usize = 4;
 
     /// Density over the bare paper for linear light in the scene, and the colour.
     fn printed(settings: &Settings, light: f64) -> (f64, [f64; 3]) {
@@ -1128,32 +1078,28 @@ mod tests {
         let grade: f64 = print.params.layers[0].iter().map(|&w| f64::from(w)).sum();
         let node =
             (grade * printing_density(light) - CURVE_SPAN[0]) * f64::from(print.params.curve_scale);
-        let [main, brown, tannate, _] = print.curves[node.round() as usize];
-        let fibres = Fibres::new(print.process.unwrap(), paper, print.early, 0);
-        let inks = [main, brown, tannate].map(f64::from);
+        let [main, brown, ..] = print.curves[node.round() as usize];
+        let fibres = Fibres::new(paper, print.early, 0);
+        let inks = [main, brown].map(f64::from);
         (fibres.density(inks), fibres.colour(inks))
     }
 
     #[test]
     fn iron_prints_keep_middle_grey_and_reach_from_white_to_black() {
-        for paper in [PLATINUM, CYANOTYPE] {
-            for palladium in [0.0, 1.0] {
-                for humidity in [32.0, 55.0, 80.0] {
-                    let settings = Settings {
-                        paper_palladium: palladium,
-                        paper_humidity: humidity,
-                        ..settings(paper)
-                    };
-                    let [black, grey, white] = [0.0, GREY, 1.0].map(|at| printed(&settings, at).0);
-                    let sheet = &PAPERS[paper];
-                    let veil = Surface::new(sheet, &settings).veil();
-                    let expected = (luminance(sheet.white()) / (sheet.grey - veil)).log10();
-                    eprintln!("{paper} {palladium} {humidity}: {black:.2} {grey:.2} {white:.2}");
-                    assert!((grey - expected).abs() < 0.02, "{grey} {expected}");
-                    // A blue is never as dark to the eye as in the red light it absorbs.
-                    let least = if paper == PLATINUM { 1.45 } else { 1.1 };
-                    assert!(black > least && white < 0.08, "{black} {white}");
-                }
+        for palladium in [0.0, 1.0] {
+            for humidity in [32.0, 55.0, 80.0] {
+                let settings = Settings {
+                    paper_palladium: palladium,
+                    paper_humidity: humidity,
+                    ..settings(PLATINUM)
+                };
+                let [black, grey, white] = [0.0, GREY, 1.0].map(|at| printed(&settings, at).0);
+                let sheet = &PAPERS[PLATINUM];
+                let veil = Surface::new(sheet, &settings).veil();
+                let expected = (luminance(sheet.white()) / (sheet.grey - veil)).log10();
+                eprintln!("{palladium} {humidity}: {black:.2} {grey:.2} {white:.2}");
+                assert!((grey - expected).abs() < 0.02, "{grey} {expected}");
+                assert!(black > 1.45 && white < 0.08, "{black} {white}");
             }
         }
     }
@@ -1171,30 +1117,6 @@ mod tests {
         };
         assert!(warmth(1.0, 32.0) > warmth(1.0, 55.0) && warmth(1.0, 55.0) > warmth(1.0, 80.0));
         assert!(warmth(1.0, 55.0) > warmth(0.0, 55.0));
-    }
-
-    #[test]
-    fn prussian_blue_has_the_colour_of_the_pigment() {
-        // Bailao (2014) measured L* 42.1, a* -8.4, b* -31.1 on watercolour: linear sRGB with
-        // little red, and about half as much green as blue.
-        let fibres = Fibres::new(Process::Cyanotype, &PAPERS[CYANOTYPE], false, 0);
-        let [r, g, b] = fibres.colour([2.0, 0.0, 0.0]);
-        assert!(
-            r < 0.35 * g && (0.45..0.75).contains(&(g / b)),
-            "{r} {g} {b}"
-        );
-    }
-
-    #[test]
-    fn a_cyanotype_that_did_not_dry_is_pale_in_its_shadows() {
-        let wet = Settings {
-            paper_reversal: 1.0,
-            ..settings(CYANOTYPE)
-        };
-        let dry = printed(&settings(CYANOTYPE), 0.0).0;
-        assert!(printed(&wet, 0.0).0 < 0.75 * dry);
-        let [wet, dry] = [wet, settings(CYANOTYPE)].map(|s| printed(&s, 0.6).0);
-        assert!(wet > 0.75 * dry, "{wet} {dry}");
     }
 
     fn settings(paper: usize) -> Settings {
@@ -1303,7 +1225,7 @@ mod tests {
         let density = |silver: f64, light: f64| {
             let settings = Settings {
                 paper_silver: silver,
-                ..settings(0)
+                ..settings(CINEMA)
             };
             let print = print(4000, &settings).unwrap();
             let grade: f64 = print.params.layers[0].iter().map(|&w| f64::from(w)).sum();
@@ -1319,23 +1241,9 @@ mod tests {
         let early = Settings {
             paper_silver: 1.0,
             film_model: 4,
-            ..settings(0)
+            ..settings(CINEMA)
         };
         assert_eq!(print(4000, &early).unwrap().params.silver, 0.0);
-    }
-
-    #[test]
-    fn tannin_turns_blue_to_blue_black_and_then_brown() {
-        let colour = |tone: f64| {
-            let settings = Settings {
-                paper_tone: tone,
-                ..settings(CYANOTYPE)
-            };
-            let [r, _, b] = printed(&settings, GREY).1;
-            r / b
-        };
-        let [blue, black, brown] = [0.0, 0.5, 1.0].map(colour);
-        assert!(blue < 0.5 && (0.7..1.0).contains(&black) && brown > 1.2);
     }
 
     #[test]
@@ -1343,9 +1251,9 @@ mod tests {
         let veil = |gloss: f64| {
             let settings = Settings {
                 paper_gloss: gloss,
-                ..settings(0)
+                ..settings(CINEMA)
             };
-            Surface::new(&PAPERS[0], &settings).veil()
+            Surface::new(&PAPERS[CINEMA], &settings).veil()
         };
         assert!(veil(1.0) < veil(0.0) && veil(0.0) < veil(-1.0));
         assert!((veil(1.0) - MIRRORED * ROOM).abs() < 1e-3);
@@ -1360,7 +1268,7 @@ mod tests {
         for size in [100.0, 254.0, 1000.0] {
             let settings = Settings {
                 paper_size: size,
-                ..settings(8)
+                ..settings(PLATINUM)
             };
             let print = print(8160, &settings).unwrap();
             let reach: f64 = print

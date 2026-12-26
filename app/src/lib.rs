@@ -6,6 +6,7 @@
 mod canvas;
 pub mod capture;
 pub mod colour;
+pub mod controls;
 pub mod edit;
 pub mod engine;
 pub mod export;

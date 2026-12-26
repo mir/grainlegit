@@ -9,8 +9,7 @@ const PLASTIC = 0u;
 const BARYTA = 1u;
 const RAG = 2u;
 const CLOTH = 3u;
-const HIDE = 4u;
-const WOOL = 5u;
+const WOOL = 4u;
 const DIAGONAL = 3u;
 const BRUSHED = 2u;
 const TEAR = 0;
@@ -58,7 +57,9 @@ struct Mount {
     salts: vec2<u32>,
     upright: u32,
     exposed: u32,
-    unused: vec2<u32>,
+    // Whether big tears are those of a sheet that was pulled apart, each kind in its own way.
+    stretched: u32,
+    unused: u32,
     // Slight damage at the sides: the side and four times the kind, the place along it, the depth
     // and the lean. Below zero there is none.
     marks: array<vec4<f32>, 10>,
@@ -96,17 +97,23 @@ struct Edge {
     beside: f32,
     half: f32,
     axis: i32,
+    // How deep inside a big tear it is, and what is left of that tear there, from 1 at the edge to 0.
+    c: f32,
+    left: f32,
+    salt: f32,
+    // How much its side slopes down there. Towards the end of a tear the sheet is not parted yet.
+    round: f32,
 }
 
-fn unhurt(d: f32) -> Edge { return Edge(d, 0.0, vec2(0.0), 0.0, vec2(0.0), 1e9, 0.0, 0); }
+fn unhurt(d: f32) -> Edge { return Edge(d, 0.0, vec2(0.0), 0.0, vec2(0.0), 1e9, 0.0, 0, 0.0, 0.0, 0.0, 1.0); }
 
 // Short tears and rubbed places that handling leaves on the sides of a sheet.
 fn damaged(p: vec2<f32>, whole: f32) -> Edge {
     var edge = unhurt(whole);
     let px = info.pitch;
     let woven = info.kind == CLOTH || info.kind == WOOL;
-    // These bend without a sharp ridge.
-    let soft = info.kind == RAG || info.kind == HIDE;
+    // It bends without a sharp ridge.
+    let soft = info.kind == RAG;
     let cut = vec4(p + info.wide, info.size + info.wide - p);
     for (var i = 0; i < 10; i++) {
         let mark = info.marks[i];
@@ -133,11 +140,12 @@ fn damaged(p: vec2<f32>, whole: f32) -> Edge {
                 edge.beside = q;
                 edge.half = half;
                 edge.axis = side % 2;
+                edge.left = 0.0;
             }
             if woven { continue; }
             // The layers part on one side of it.
             let lean = sign(mark.w);
-            let lip = select(0.09, 0.14, info.kind == HIDE) * deep * sqrt(left) * (0.75 + 0.6 * edgy(vec2(c / 0.5, own + 12.0)));
+            let lip = 0.09 * deep * sqrt(left) * (0.75 + 0.6 * edgy(vec2(c / 0.5, own + 12.0)));
             edge.core = max(edge.core, smoothstep(-0.5 * px, 0.5 * px, lip - (q * lean - half)) * step(0.0, q * lean) * step(0.001, left));
             var way = vec2(0.0);
             way[1 - side % 2] = sign(q);
@@ -156,8 +164,8 @@ fn damaged(p: vec2<f32>, whole: f32) -> Edge {
             if info.kind == WOOL { edge.d -= 0.9 * lost; }
             continue;
         }
-        // Rubbed through in patches, and pushed in a little. Hide wears to a smoother line.
-        let fine = 0.6 * edgy(vec2(a / 0.6, own + c / 0.9)) + select(0.4, 0.0, info.kind == HIDE) * edgy(vec2(a / 0.19, own + 3.0 + c / 0.3));
+        // Rubbed through in patches, and pushed in a little.
+        let fine = 0.6 * edgy(vec2(a / 0.6, own + c / 0.9)) + 0.4 * edgy(vec2(a / 0.19, own + 3.0 + c / 0.3));
         edge.d -= select(0.22, 0.6, info.kind == RAG) * deep * hump * (0.6 + 0.8 * fine);
         let patchy = 0.55 * edgy(p / 1.9 + own) + 0.3 * edgy(p / 0.6 + own) + 0.25 * edgy(p / 0.2 + own);
         let bare = deep * hump * (0.55 + 0.9 * patchy) - max(edge.d, 0.0);
@@ -167,11 +175,85 @@ fn damaged(p: vec2<f32>, whole: f32) -> Edge {
 }
 
 // How far a big tear is from its smooth line, `c` inside the edge. Paper tears along a ragged one,
-// hide along a smooth one, and cloth along its threads.
+// and cloth along its threads.
 fn strayed(c: f32, salt: f32) -> f32 {
-    let much = select(select(1.0, 0.45, info.kind == HIDE), 0.16, info.kind == CLOTH || info.kind == WOOL);
+    let much = select(1.0, 0.16, info.kind == CLOTH || info.kind == WOOL);
     return much * (2.6 * edgy(vec2(c / 9.0, salt)) + edgy(vec2(c / 2.7, salt + 3.0))
         + 0.35 * edgy(vec2(c / 0.8, salt + 6.0)) + 0.12 * edgy(vec2(c / 0.22, salt + 9.0)));
+}
+
+// The place of the thread through `p` along one axis, in millimetres.
+fn thread_at(p: vec2<f32>, axis: i32) -> f32 {
+    let q = p - info.moved - 0.5 * info.size;
+    let e = p - info.moved - info.turn * vec2(q.y, -q.x);
+    return hung(e)[axis] * info.yarn[axis];
+}
+
+// A tear stays with one thread for some millimetres, and then crosses to another close by: at once
+// where it breaks them, or on a slant.
+fn stepped(c: f32, salt: f32) -> f32 {
+    let at = c / 6.5;
+    let step = i32(floor(at));
+    let own = u32(salt * 64.0);
+    let here = 2.0 * chance(vec2(step, 51), own) - 1.0;
+    let next = 2.0 * chance(vec2(step + 1, 51), own) - 1.0;
+    let slant = chance(vec2(step, 52), own);
+    let t = smoothstep(0.8 - 0.6 * slant * slant, 1.0, fract(at));
+    return 1.4 * mix(here * here * here, next * next * next, t) + 0.12 * edgy(vec2(c / 0.8, salt));
+}
+
+// How far beside a big tear a place is, for its distance `line` from the smooth line.
+fn beside_rip(p: vec2<f32>, rip: Rip, c: f32, line: f32) -> f32 {
+    if info.stretched == 0u { return line - strayed(c, rip.salt); }
+    if info.kind == CLOTH {
+        let side = i32(rip.side);
+        let axis = 1 - side % 2;
+        // Where it began, so that it follows the threads from there.
+        var root = vec2(rip.along);
+        root[side % 2] = select(info.size[side % 2] + info.wide, -info.wide, side < 2);
+        let from_it = thread_at(p, axis) - thread_at(root, axis);
+        return from_it + (line - p[axis] + rip.along) - stepped(c, rip.salt);
+    }
+    // Felt has no threads to follow, and comes apart wherever it is thin.
+    return line - 0.9 * edgy(vec2(c / 7.0, rip.salt)) - 0.45 * edgy(vec2(c / 2.2, rip.salt + 3.0)) - 0.15 * edgy(vec2(c / 0.6, rip.salt + 6.0));
+}
+
+// Half the width of a big tear. Pulled sheets stay open. Threads hold a tear in cloth together at
+// its end.
+fn opened(rip: Rip, c: f32, left: f32) -> f32 {
+    if info.stretched == 0u { return rip.half * pow(left, 0.85); }
+    let uneven = 1.0 + 0.3 * edgy(vec2(c / 4.5, rip.salt + 21.0));
+    return rip.half * pow(left, select(0.7, 0.6, info.kind == CLOTH)) * uneven;
+}
+
+// Fibres that a tear pulled out of its sides. Some still hold both together, most near its end.
+fn strands(edge: Edge, long: f32, thick: f32, often: f32) -> f32 {
+    const APART = 0.32;
+    let cell = i32(floor(edge.c / APART));
+    var cover = 0.0;
+    for (var s = 0; s < 2; s++) {
+        // From roots a little inside.
+        let out = edge.half - select(-1.0, 1.0, s == 0) * edge.beside + 0.5;
+        if out < 0.0 || out > 2.0 * edge.half + 1.0 { continue; }
+        for (var k = -5; k <= 5; k++) {
+            let at = vec2(cell + k, 90 + 4 * s);
+            let own = u32(edge.salt * 64.0);
+            let r = chance(at, own);
+            let holds = r > 1.0 - often * (0.1 + (1.0 - edge.left) * (1.0 - edge.left));
+            let reach = select(0.5 + long * r * r, 2.0 * edge.half + 1.0, holds);
+            if out > reach { continue; }
+            let lean = 1.0 * (chance(at + vec2(0, 1), own) - 0.5);
+            let curl = select(0.5, 0.1, holds) * (chance(at + vec2(0, 2), own) - 0.5);
+            let root = (f32(at.x) + chance(at + vec2(0, 3), own)) * APART;
+            let n = edge.c - root - out * (lean + curl * out);
+            let turn = lean + 2.0 * curl * out;
+            let own_thick = thick * select(1.0 - 0.6 * out / reach, 0.8, holds);
+            let far = abs(n) / sqrt(1.0 + turn * turn);
+            let share = clamp((own_thick - far) / info.pitch + 0.5, 0.0, 1.0) * min(1.0, 2.0 * own_thick / info.pitch);
+            cover = max(cover, share);
+        }
+    }
+    return cover;
 }
 
 // Big tears, from the edge to anywhere in the picture.
@@ -188,37 +270,70 @@ fn ripped(p: vec2<f32>, whole: Edge) -> Edge {
         if c > rip.depth + 6.0 { continue; }
         let line = p[1 - side % 2] - rip.along - rip.lean * c - rip.bend * c * max(c, 0.0) / rip.depth;
         if abs(line) > rip.half + abs(rip.lip) + 14.0 { continue; }
-        let q = line - strayed(c, rip.salt);
+        let q = beside_rip(p, rip, c, line);
         let left = clamp(1.0 - c / rip.depth, 0.0, 1.0);
-        let half = rip.half * pow(left, 0.85);
+        let half = opened(rip, c, left);
         let felt = select(0.0, 0.7 * (1.0 - smoothstep(0.0, 0.3, left)), info.kind == WOOL);
         // A gap finer than a pixel fades away.
         let gap = length(vec2(q, max(c - rip.depth, 0.0))) - half + max(0.5 * px - half, 0.0);
-        edge.d = min(edge.d, gap * select(1.0, 1.4, info.kind == RAG) + felt);
+        let near = gap * select(1.0, 1.4, info.kind == RAG) + felt;
+        if info.stretched != 0u && near < edge.d {
+            edge.round = smoothstep(0.0, 0.5, left);
+        }
+        edge.d = min(edge.d, near);
         if c < rip.depth && abs(q) - half < abs(edge.beside) - edge.half {
             edge.beside = q;
             edge.half = half;
             edge.axis = side % 2;
+            edge.c = c;
+            edge.left = left;
+            edge.salt = rip.salt;
         }
         // The side that was pulled lies a little over the other one, and shades it.
         let toward = sign(rip.lip);
         let out = max(abs(q) - half, 0.0);
-        if q * toward < 0.0 { edge.dark = max(edge.dark, 0.3 * sqrt(left) * exp(-out / 0.7)); }
+        if q * toward < 0.0 { edge.dark = max(edge.dark, select(0.3, 0.12, info.stretched != 0u) * sqrt(left) * exp(-out / 0.7)); }
         if woven || left <= 0.0 { continue; }
         // There the layers part, and its inside shows as far as the top one came off with the rest.
         let ragged = 0.75 + 0.55 * edgy(vec2(c / 5.0, rip.salt + 12.0)) + 0.3 * edgy(vec2(c / 1.1, rip.salt + 15.0)) + 0.15 * edgy(vec2(c / 0.3, rip.salt + 18.0));
-        let bare = abs(rip.lip) * sqrt(left) * select(ragged, 0.35 + 0.2 * ragged, info.kind == HIDE);
-        let other = select(0.12, 0.6, info.kind == HIDE);
-        edge.core = max(edge.core, smoothstep(-0.5 * px, 0.5 * px, bare * select(other, 1.0, q * toward > 0.0) - out));
+        let bare = abs(rip.lip) * sqrt(left) * ragged;
+        edge.core = max(edge.core, smoothstep(-0.5 * px, 0.5 * px, bare * select(0.12, 1.0, q * toward > 0.0) - out));
     }
     return edge;
+}
+
+// The slope of the creases that the pull left past the end of a tear, for a place ahead of that end
+// and beside it. They are few, soft and uneven, and the sheet is flat again where they would meet.
+fn drawn(at: vec2<f32>, rip: Rip, own: u32) -> vec2<f32> {
+    // Limp sheets fall flat again, and felt takes up the pull inside.
+    let much = select(0.07, 0.04, info.kind == WOOL);
+    let size = 4.0 + 0.22 * rip.depth;
+    if dot(at, at) > 9.0 * size * size { return vec2(0.0); }
+    var slope = vec2(0.0);
+    for (var i = 0; i < 3; i++) {
+        // One goes on where the tear was heading, and the others to either side of it.
+        let spread = array(0.0, 0.75, -0.75)[i] + 0.7 * (chance(vec2(i, 71), own) - 0.5);
+        let way = vec2(cos(spread), sin(spread));
+        let long = size * (0.6 + 0.8 * chance(vec2(i, 72), own));
+        let t = dot(at, way);
+        if t <= 0.0 || t > 2.0 * long { continue; }
+        // It bends a little on its way, and gets wider and lower.
+        let bow = 0.6 * (chance(vec2(i, 73), own) - 0.5) / size;
+        let n = dot(at, vec2(-way.y, way.x)) - bow * t * t - 0.5 * edgy(vec2(t / 6.0, rip.salt + 31.0 + 3.0 * f32(i)));
+        let wide = 0.9 + 0.22 * t;
+        let u = n / wide;
+        let along = smoothstep(0.0, 0.45 * long, t) * (1.0 - smoothstep(0.6 * long, 2.0 * long, t));
+        let high = (0.35 + 0.65 * chance(vec2(i, 74), own)) * select(-1.0, 1.0, chance(vec2(i, 75), own) < 0.6);
+        slope += vec2(-way.y, way.x) * much * high * along * u * exp(0.5 - 0.5 * u * u);
+    }
+    return slope;
 }
 
 // The slope of a sheet that big tears let go. What held it flat is gone, so each side of a tear
 // curls by itself, like paper that was on a roll: gently over a long way, and more at the tear.
 fn warped(p: vec2<f32>) -> vec2<f32> {
     // Stiff sheets spring up, and limp ones hardly do.
-    var stiffness = array(1.0, 1.15, 0.8, 0.6, 0.65, 0.35);
+    var stiffness = array(1.0, 1.15, 0.8, 0.6, 0.35);
     var slope = vec2(0.0);
     let cut = vec4(p + info.wide, info.size + info.wide - p);
     for (var i = 0; i < 4; i++) {
@@ -233,11 +348,16 @@ fn warped(p: vec2<f32>) -> vec2<f32> {
         if abs(line) > 2.3 * rip.depth || c > 1.9 * rip.depth { continue; }
         var turn = sign(line);
         // It never strays further than this, so the side is clear beyond.
-        if past > 0.0 || abs(line) < 4.1 {
-            let q = line - strayed(c, rip.salt);
+        if past > 0.0 || abs(line) < select(4.1, 14.0, info.stretched != 0u) {
+            let q = beside_rip(p, rip, c, line);
             turn = select(sign(q), q / sqrt(q * q + past * past + 1e-6), past > 0.0);
         }
         let own = u32(rip.salt * 64.0);
+        if info.stretched != 0u {
+            let ahead = drawn(vec2(c - rip.depth, line), rip, own);
+            slope[side % 2] += select(-1.0, 1.0, side < 2) * ahead.x;
+            slope[1 - side % 2] += ahead.y;
+        }
         for (var layer = 0; layer < 2; layer++) {
             let far = layer == 0;
             let reach = rip.depth * select(0.45, 1.7, far) * (0.8 + 0.5 * chance(vec2(layer, 1), own));
@@ -265,12 +385,11 @@ fn within_sheet(p: vec2<f32>) -> f32 { return edge_at(p).d; }
 fn edge_at(p: vec2<f32>) -> Edge {
     // Without a border, the picture ends before the sheet does.
     if info.wide <= 0.0 { return unhurt(2.0 * EDGE); }
-    var d = inside(p, vec2(-info.wide), info.size + info.wide, select(0.2, 3.0, info.kind == HIDE || info.kind == RAG));
+    var d = inside(p, vec2(-info.wide), info.size + info.wide, select(0.2, 3.0, info.kind == RAG));
     if d > EDGE { return ripped(p, unhurt(d)); }
     // Pulp ran out under the frame of the mould. Everything else was cut, by a steady hand or not.
     if info.kind == RAG { d += 0.9 * edgy(p / 13.0) + 0.5 * edgy(p / 3.7) + 0.25 * edgy(p / 1.1) - 0.4; }
-    if info.kind == HIDE { d += 1.2 * edgy(p / 55.0) + 0.3 * edgy(p / 12.0); }
-    if info.kind >= CLOTH && info.kind != HIDE { d += 0.3 * edgy(p / 38.0); }
+    if info.kind >= CLOTH { d += 0.3 * edgy(p / 38.0); }
     return ripped(p, damaged(p, d));
 }
 
@@ -386,6 +505,15 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
         let last = vec2<i32>(textureDimensions(made)) - 1;
         point = clamp(point + vec2<i32>(round(0.35 * lean * loose.yx / px)), vec2(0), last);
     }
+    let pulled_apart = info.stretched != 0u && edge.left > 0.0;
+    if cloth && pulled_apart && abs(edge.beside) < edge.half {
+        // Broken threads hang into the gap, each its own way.
+        let out = edge.half - abs(edge.beside);
+        var hang = vec2(0.0);
+        hang[edge.axis] = 0.9 * out * (edgy(vec2(edge.c / 1.4, 23.0)) + 0.5 * edgy(vec2(edge.c / 0.5, 27.0)));
+        let last = vec2<i32>(textureDimensions(made)) - 1;
+        point = clamp(point + vec2<i32>(round(clamp(hang, vec2(-info.fray), vec2(info.fray)) / px)), vec2(0), last);
+    }
     var sheet = textureLoad(made, point, 0);
     sheet = vec4(info.relief * sheet.xyz, sheet.w);
     if info.exposed == BRUSHED { sheet.w *= brushed(e); }
@@ -444,7 +572,7 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         // The coating cracks along a jagged line, flakes off beside it, and then the sheet splits.
         let jagged = 0.5 * creased(p / 1.3) + 0.3 * creased(p / 0.45) + 0.2 * creased(p / 0.15);
-        let brittle = select(select(1.0, 0.55, info.kind == PLASTIC), 0.7, info.kind == HIDE);
+        let brittle = select(1.0, 0.55, info.kind == PLASTIC);
         let flaked = w * (2.6 * brittle * hard - 0.45) * (0.8 + 0.8 * jagged);
         sheet.w *= 1.0 - smoothstep(-0.5 * px, 0.5 * px, flaked - abs(f.at + 0.3 * w * jagged));
         let torn = w * (2.4 * hard - 1.55) * (0.9 + 0.9 * jagged);
@@ -470,8 +598,18 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
                 let across = edge.axis;
                 let along = 1 - across;
                 let owns = vec2(chance(vec2(i32(number[across]), 31), info.salts.x), chance(vec2(i32(number[along]), 32), info.salts.x));
-                threads[across] *= smoothstep(-0.5 * px, 0.5 * px, abs(edge.beside) - edge.half * (0.35 + 1.1 * owns.x));
-                threads[along] *= max(step(edge.half, abs(edge.beside + middle[along] * info.yarn[along])), step(select(0.75, 0.9, edge.half > 1.0), owns.y));
+                if pulled_apart {
+                    // Those across it break where they were weakest, so some ends are long, and at
+                    // its end some still hold. Those along it slide out of the loose sides too.
+                    let holds = owns.x > 1.0 - 0.7 * smoothstep(0.5, 0.0, edge.left);
+                    let ends = smoothstep(-0.5 * px, 0.5 * px, abs(edge.beside) - edge.half * (0.05 + 1.1 * owns.x));
+                    threads[across] *= select(ends, 1.0, holds);
+                    let loose_to = edge.half + 1.8 * info.yarn[along] * owns.y * sqrt(edge.left);
+                    threads[along] *= max(step(loose_to, abs(edge.beside + middle[along] * info.yarn[along])), step(0.95, owns.y));
+                } else {
+                    threads[across] *= smoothstep(-0.5 * px, 0.5 * px, abs(edge.beside) - edge.half * (0.35 + 1.1 * owns.x));
+                    threads[along] *= max(step(edge.half, abs(edge.beside + middle[along] * info.yarn[along])), step(select(0.75, 0.9, edge.half > 1.0), owns.y));
+                }
             }
             fringe = info.fray;
         } else {
@@ -485,6 +623,9 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
                 cover = max(body, max(0.9 * fibre, hairs(p) * (1.0 - smoothstep(0.2, 0.7, max(edge.lost.x, edge.lost.y)))));
                 fringe = 0.5;
             }
+            if info.kind == WOOL && pulled_apart && edge.c > 0.0 && abs(edge.beside) < edge.half + 1.0 {
+                cover = max(cover, strands(edge, 0.9 * info.fray, 0.05, 0.4));
+            }
             if info.kind == RAG {
                 // The pulp thins out to nothing.
                 let thin = d + 0.3 * edgy(p / vec2(0.9, 0.13)) + 0.3 * edgy(p / vec2(0.13, 0.9));
@@ -497,7 +638,8 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
             let o = max(px, 0.15);
             let way = vec2(within_sheet(p + vec2(o, 0.0)), within_sheet(p + vec2(0.0, o))) - d;
             // The sides of a tear are not worn round as the edge is.
-            let sharp = select(1.0, 0.3, (info.kind == RAG || info.kind == HIDE) && abs(edge.beside) < edge.half + bevel);
+            var sharp = select(1.0, 0.3, info.kind == RAG && abs(edge.beside) < edge.half + bevel);
+            if info.stretched != 0u { sharp = min(sharp, edge.round); }
             bent += sharp * way / o * info.thick / bevel * clamp(1.0 - d / bevel, 0.0, 1.0);
         }
     }

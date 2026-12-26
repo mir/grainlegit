@@ -158,7 +158,7 @@ const SOFTNESS_TAPS = 32u;
 const GOLDEN_ANGLE = 2.39996323;
 
 fn frame_hash(p: vec2<u32>) -> f32 {
-    var h = p.x * 0x8da6b343u ^ p.y * 0xd8163841u;
+    var h = (p.x * 0x8da6b343u) ^ (p.y * 0xd8163841u);
     h = (h ^ (h >> 16u)) * 0x7feb352du;
     h = (h ^ (h >> 15u)) * 0x846ca68bu;
     return f32(h ^ (h >> 16u)) / 4294967296.0;

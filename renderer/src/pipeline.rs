@@ -8,7 +8,7 @@ use crate::edit::{Adjust, Edit, LensEffects};
 use crate::emulsion::{self, Emulsion, PRINT_SEED_MASK};
 use crate::gain::GainMap;
 use crate::gpu::{
-    COLOR, Gpu, Kernel, LIGHT, LINEAR, Light, entry, sample, storage, uniform, write,
+    COLOR, Gpu, Kernel, LIGHT, LINEAR, Light, Reading, entry, sample, storage, uniform, write,
 };
 use crate::lens::{LensLight, LensPipeline};
 use crate::memo::{Memo, Recent};
@@ -219,8 +219,13 @@ impl Image {
 }
 
 impl Pipeline {
+    #[cfg(test)]
     pub fn new(adapter: &wgpu::Adapter, compiled: Option<&Path>) -> Result<Self, String> {
-        let gpu = pollster::block_on(Gpu::new(adapter, compiled))?;
+        pollster::block_on(Self::open(adapter, compiled))
+    }
+
+    pub async fn open(adapter: &wgpu::Adapter, compiled: Option<&Path>) -> Result<Self, String> {
+        let gpu = Gpu::new(adapter, compiled).await?;
         let device = &gpu.device;
         let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let plates = PlatePipeline::new(&gpu);
@@ -309,7 +314,7 @@ impl Pipeline {
                 mapped_at_creation: false,
             })
         });
-        if let Some(error) = pollster::block_on(errors.pop()) {
+        if let Some(error) = errors.pop().await {
             return Err(error.to_string());
         }
         Ok(Self {
@@ -951,13 +956,28 @@ impl Pipeline {
         edit: &Edit,
         frame_size: [u32; 2],
         seed: u64,
-        [left, top, width, height]: [u32; 4],
+        area: [u32; 4],
         lens_light: Option<&LensLight>,
     ) -> Result<Vec<u8>, String> {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
-        self.gpu
-            .read_rgb_texture(encoder, &image.output, [left, top, width, height])
+        self.gpu.read_rgb_texture(encoder, &image.output, area)
+    }
+
+    /// Like [Self::read_rgb], without waiting for the GPU.
+    pub fn start_reading(
+        &self,
+        image: &mut Image,
+        edit: &Edit,
+        frame_size: [u32; 2],
+        seed: u64,
+        area: [u32; 4],
+        lens_light: Option<&LensLight>,
+    ) -> Result<Reading, String> {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
+        let (reading, _) = self.gpu.start_reading(encoder, &image.output, area)?;
+        Ok(reading)
     }
 
     /// Records an edit into the corner of another texture.

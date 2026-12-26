@@ -60,8 +60,10 @@ struct Cloth {
     nap_cover: f32,
     nap_spread: f32,
     fibres: u32,
-    // How wavy they are.
+    // How wavy they are, how much tighter than usual they crimp, and how far they gather in ringlets.
     curl: f32,
+    crimp: f32,
+    ringlets: f32,
     // How unevenly the cloth is stretched, how far each thread strays by itself, in threads, and
     // the slope of its puckers.
     strain: f32,
@@ -299,6 +301,55 @@ fn flecks_at(place: vec2<f32>) -> vec2<f32> {
     return sum;
 }
 
+// Millimetres between ringlets, and turns of one from its middle to its edge.
+const RINGLET = 3.2;
+const COILS = 2.6;
+
+struct Ringlet {
+    // From its middle, in distances between ringlets.
+    from_it: vec2<f32>,
+    // Which way it winds, 1 or -1, and where its coil begins.
+    winds: f32,
+    start: f32,
+    // How much further away the next one is.
+    gap: f32,
+}
+
+fn ringlet_at(place: vec2<f32>) -> Ringlet {
+    let at = place / RINGLET;
+    let cell = vec2<i32>(floor(at));
+    var nearest = Ringlet(vec2(0.0), 1.0, 0.0, 0.0);
+    var first = 9.0;
+    var second = 9.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let here = cell + vec2(x, y);
+            let random = three(site(here, 88u));
+            let from_it = at - vec2<f32>(here) - 0.15 - 0.7 * random.xy;
+            let far = length(from_it);
+            if far < first {
+                second = first;
+                first = far;
+                nearest = Ringlet(from_it, select(-1.0, 1.0, random.z < 0.5), fract(16.0 * random.z), 0.0);
+            } else {
+                second = min(second, far);
+            }
+        }
+    }
+    nearest.gap = second - first;
+    return nearest;
+}
+
+// Light on the coils of a ringlet, with a mean near zero.
+fn coils_at(place: vec2<f32>) -> f32 {
+    let own = ringlet_at(place + 0.25 * drift(place / 1.6, 89u));
+    let far = length(own.from_it);
+    let phase = TAU * (COILS * far + own.start) - own.winds * atan2(own.from_it.y, own.from_it.x + 1e-6);
+    // Lit from above, and in the shadow of the next one at its border.
+    let lit = cos(phase) * smoothstep(0.0, 0.12, far) + 0.8 * dot(own.from_it, LAMP) + 0.25;
+    return mix(-0.8, lit, smoothstep(0.0, 0.3, own.gap));
+}
+
 // Slope, height and colour of the brushed fibres on top.
 fn nap_at(place: vec2<f32>) -> vec4<f32> {
     let at = place / info.nap;
@@ -310,7 +361,14 @@ fn nap_at(place: vec2<f32>) -> vec4<f32> {
         for (var x = -1; x <= 1; x++) {
             let here = cell + vec2(x, y);
             // The brush swirls a little.
-            let brushed = 0.35 * drift((vec2<f32>(here) + 0.5) * info.nap / 11.0, 80u).x;
+            var brushed = 0.35 * drift((vec2<f32>(here) + 0.5) * info.nap / 11.0, 80u).x;
+            if info.ringlets > 0.0 {
+                // Around the middle of its ringlet. A fibre has no front, so half a turn is enough.
+                let own = ringlet_at((vec2<f32>(here) + 0.5) * info.nap);
+                let around = atan2(own.from_it.y, own.from_it.x + 1e-6) + own.winds * 1.25;
+                let turn = (around - brushed) / (0.5 * TAU);
+                brushed += info.ringlets * 0.5 * TAU * (turn - round(turn));
+            }
             var bits = site(here, 81u);
             for (var i = 0u; i < info.fibres; i++) {
                 let own = bits;
@@ -324,7 +382,7 @@ fn nap_at(place: vec2<f32>) -> vec4<f32> {
                 let share = 0.35 + 0.65 * more.x;
                 if far2 >= share * share { continue; }
                 let shape = three(mix_bits(own ^ 0x5bd1e995u));
-                let angle = brushed + info.nap_spread * (random.z + shape.z - 1.0);
+                let angle = brushed + info.nap_spread * (1.0 - 0.4 * info.ringlets) * (random.z + shape.z - 1.0);
                 let along = vec2(cos(angle), sin(angle));
                 let across = vec2(-along.y, along.x);
                 let t = dot(from_it, along) / share;
@@ -334,7 +392,9 @@ fn nap_at(place: vec2<f32>) -> vec4<f32> {
                 // in all of them, those side by side would join into zigzags.
                 let bend = info.curl * share * 0.8 * (shape.x - 0.5);
                 let wave = 1.5 + 7.0 * more.y;
-                let crimp = info.curl * share * 0.3 * more.z * more.z / wave;
+                var crimp = info.curl * share * 0.3 * more.z * more.z / wave;
+                // Tighter, hardly any stay straight, but none may leave the reach of this loop.
+                crimp += info.crimp * share * min((0.35 + more.z) / wave, 0.2);
                 let phase = wave * t + TAU * shape.y;
                 let line = bend * t * t + crimp * sin(phase);
                 let turn = (2.0 * bend * t + crimp * wave * cos(phase)) / share;
@@ -427,12 +487,17 @@ fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
         // They lie in locks.
         // The brush also bends these, but less than what would fold them into swirls.
         let lock = turned(0.12) * place + vec2(0.0, 0.7) * drift(place / 13.0, 84u);
-        light += info.locks * (drift(lock / vec2(2.6, 0.7), 83u).x + 0.8 * drift(lock / vec2(1.1, 0.3), 85u).x);
+        let loose = 1.0 - 0.7 * info.ringlets;
+        light += info.locks * loose * (drift(lock / vec2(2.6, 0.7), 83u).x + 0.8 * drift(lock / vec2(1.1, 0.3), 85u).x);
+        if info.ringlets > 0.0 {
+            let seen = 1.0 - smoothstep(0.3, 0.7, info.pitch);
+            light += 4.5 * info.locks * info.ringlets * seen * coils_at(place);
+        }
         // Below the fibres on top there are many more, too close together to tell apart.
         if info.pitch < 0.15 {
             let fine = exp(-1.2 * info.pitch * info.pitch / 0.0081);
             let below = drift(turned(0.35) * lock / vec2(0.9, 0.09), 86u).x + drift(turned(-0.3) * lock / vec2(1.1, 0.1), 87u).x;
-            light += 1.2 * info.locks * fine * below;
+            light += 1.2 * info.locks * loose * fine * below;
         }
     }
     coat += info.bands.x * drift(vec2(hung.x / 0.9, hung.y / 170.0), 61u).x;

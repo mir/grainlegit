@@ -75,6 +75,8 @@ pub struct Nap {
     pub length: f64,
     /// How wavy they are, 1 for an ordinary fleece.
     pub curl: f64,
+    /// How far they crimp more tightly and gather in ringlets, from not at all (0) to all of them (1).
+    pub ringlets: f64,
     /// How far they stray from the way they were brushed, in radians.
     pub tangle: f64,
 }
@@ -140,6 +142,8 @@ const NAP_SHARE: f64 = 0.675;
 const NAP_LIGHT: f64 = 0.08;
 /// The same for the locks they lie in.
 const LOCKS: f64 = 0.03;
+/// Steepness that the tightest crimp adds.
+const TIGHTEST: f64 = 1.3;
 /// How far a thread casts its shadow, in spacings of the finer threads.
 const REACH: f64 = 0.22;
 /// The most light that is lost in a hole, since threads shine through. As in cloth.wgsl.
@@ -201,6 +205,8 @@ pub struct Params {
     nap_spread: f32,
     fibres: u32,
     curl: f32,
+    crimp: f32,
+    ringlets: f32,
     strain: f32,
     roam: f32,
     pucker: f32,
@@ -368,9 +374,19 @@ impl Cloth {
                 cover,
                 length: own.length * making.length.clamp(0.25, 2.5),
                 curl: own.curl * making.curl.clamp(0.0, 3.0),
+                ringlets: 0.0,
                 tangle: own.tangle * making.tangle.max(0.0),
             }
         });
+        self
+    }
+
+    /// Turns curl beyond that of an ordinary fleece into ringlets, since film model 8. Single fibres
+    /// are too fine to change a whole picture.
+    pub fn ringed(mut self) -> Self {
+        if let Some(nap) = &mut self.nap {
+            nap.ringlets = (nap.curl - 1.0).clamp(0.0, 1.0);
+        }
         self
     }
 
@@ -471,6 +487,8 @@ impl Cloth {
                 params.fibres = fibres as u32;
                 params.nap = nap.length as f32;
                 params.curl = nap.curl as f32;
+                params.crimp = (TIGHTEST * nap.ringlets) as f32;
+                params.ringlets = nap.ringlets as f32;
                 params.nap_width = seen as f32;
                 params.nap_height = (lean * high) as f32;
                 params.nap_shade = shading(false, 0.3 * scatter, NAP_WIDTH) as f32;

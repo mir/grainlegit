@@ -16,6 +16,33 @@ use std::time::Duration;
 const STRIPE: u32 = 12_000_000;
 const TILE: [u32; 2] = [1024, 384];
 
+/// The tiles of a picture (left, top, right, bottom), by rows.
+pub fn tiles([width, height]: [u32; 2]) -> impl Iterator<Item = [u32; 4]> {
+    let stripe = (STRIPE / (width * 3)).clamp(1, TILE[1]);
+    (0..height).step_by(stripe as usize).flat_map(move |top| {
+        let bottom = (top + stripe).min(height);
+        let lefts = (0..width).step_by(TILE[0] as usize);
+        lefts.map(move |left| [left, top, (left + TILE[0]).min(width), bottom])
+    })
+}
+
+/// The pixels of the picture that a tile of its print needs. A border needs at least the closest.
+pub fn around(
+    [left, top, right, bottom]: [u32; 4],
+    picture: [u32; 2],
+    inset: u32,
+    padding: u32,
+) -> [u32; 4] {
+    let first = |at: u32, most: u32| at.saturating_sub(inset + padding).min(most - 1);
+    let last = |at: u32, most: u32| (at + padding).saturating_sub(inset).clamp(1, most);
+    [
+        first(left, picture[0]),
+        first(top, picture[1]),
+        last(right, picture[0]),
+        last(bottom, picture[1]),
+    ]
+}
+
 /// How many rows are in the file, or why there will be no more.
 struct Stored {
     rows: Mutex<Result<u32, &'static str>>,
@@ -147,7 +174,7 @@ impl Job<'_> {
         if width.max(height) > 65535 {
             return Err("JPEG dimensions exceed 65535 pixels".into());
         }
-        let xmp = self.grain_metadata(picture[0].max(picture[1]));
+        let xmp = grain_metadata(&self.edit, self.seed, picture[0].max(picture[1]));
         let file = File::create(rows).map_err(failed)?;
         let stored = Stored {
             rows: Mutex::new(Ok(0)),
@@ -193,35 +220,17 @@ impl Job<'_> {
         stored: &Stored,
         render: &mut dyn FnMut([u32; 4], Detail) -> Result<Vec<u8>, String>,
     ) -> Result<(), String> {
-        let [width, height] = self.edit.framed(picture);
+        let size @ [width, height] = self.edit.framed(picture);
         let padding = self.edit.padding(picture)?;
         let inset = self.edit.inset(picture);
         let mut file = BufWriter::new(file);
-        let stripe = (STRIPE / (width * 3)).clamp(1, TILE[1]);
-        let tiles = move || {
-            (0..height).step_by(stripe as usize).flat_map(move |top| {
-                let bottom = (top + stripe).min(height);
-                let lefts = (0..width).step_by(TILE[0] as usize);
-                lefts.map(move |left| [left, top, (left + TILE[0]).min(width), bottom])
-            })
-        };
         let (source, geometry) = (self.source, self.geometry);
         std::thread::scope(|scope| {
             // One tile ahead of the GPU.
             let (sender, details) = sync_channel(1);
             let read = move || {
-                for [left, top, right, bottom] in tiles() {
-                    // The pixels of the picture, of which a border needs at least the closest.
-                    let first =
-                        |at: u32, most: u32| at.saturating_sub(inset + padding).min(most - 1);
-                    let last =
-                        |at: u32, most: u32| (at + padding).saturating_sub(inset).clamp(1, most);
-                    let area = [
-                        first(left, picture[0]),
-                        first(top, picture[1]),
-                        last(right, picture[0]),
-                        last(bottom, picture[1]),
-                    ];
+                for tile in tiles(size) {
+                    let area = around(tile, picture, inset, padding);
                     let detail = load_detail(source, DetailKey { geometry, area });
                     let failed = detail.is_err();
                     // Without a receiver, the export has stopped.
@@ -235,7 +244,7 @@ impl Job<'_> {
                 .spawn_scoped(scope, read)
                 .map_err(|error| error.to_string())?;
             let mut rgb = Vec::new();
-            for inner in tiles() {
+            for inner in tiles(size) {
                 let [left, top, right, bottom] = inner;
                 if (self.cancelled)() {
                     return Err(CANCELLED.into());
@@ -268,28 +277,28 @@ impl Job<'_> {
             Ok(())
         })
     }
+}
 
-    /// The film settings and seed as XMP, in the Kotlin app's format.
-    fn grain_metadata(&self, edge: u32) -> Option<String> {
-        let film = &self.edit.film;
-        if film.grain <= 1e-6 {
-            return None;
-        }
-        let settings = serde_json::to_string(film).ok()?;
-        let film = settings.replace('&', "&amp;");
-        let film = film.replace('"', "&quot;").replace('<', "&lt;");
-        // Kotlin's seeds are signed.
-        let seed = self.seed as i64;
-        Some(format!(
-            "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
+/// The film settings and seed as XMP, in the Kotlin app's format.
+pub fn grain_metadata(edit: &Edit, seed: u64, edge: u32) -> Option<String> {
+    let film = &edit.film;
+    if film.grain <= 1e-6 {
+        return None;
+    }
+    let settings = serde_json::to_string(film).ok()?;
+    let film = settings.replace('&', "&amp;");
+    let film = film.replace('"', "&quot;").replace('<', "&lt;");
+    // Kotlin's seeds are signed.
+    let seed = seed as i64;
+    Some(format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\
              <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
              <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
              <rdf:Description rdf:about=\"\" \
              xmlns:grainlegit=\"https://grainlegit.dev/ns/xmp/1.0/\" \
              grainlegit:Seed=\"{seed}\" grainlegit:Edge=\"{edge}\" grainlegit:Film=\"{film}\"/>\
              </rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>"
-        ))
-    }
+    ))
 }
 
 #[cfg(test)]

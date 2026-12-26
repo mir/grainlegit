@@ -2,7 +2,7 @@
 
 use crate::edit::{Adjust, Edit, Lens};
 use crate::gain::{Gain, StoredGain};
-use crate::gpu::{INTERRUPTED, SUBMIT_FAILED, Submission};
+use crate::gpu::{INTERRUPTED, Reading, SUBMIT_FAILED, Submission};
 use crate::lens::LensLight;
 use crate::memo::{Memo, Recent};
 use crate::pipeline::{Image, Pipeline};
@@ -279,7 +279,16 @@ impl Film {
         format: wgpu::TextureFormat,
         compiled: Option<&Path>,
     ) -> Result<Self, String> {
-        let pipeline = Pipeline::new(adapter, compiled)?;
+        pollster::block_on(Self::opened(adapter, format, compiled))
+    }
+
+    /// [Self::new] for a browser, where nothing can wait.
+    pub async fn opened(
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        compiled: Option<&Path>,
+    ) -> Result<Self, String> {
+        let pipeline = Pipeline::open(adapter, compiled).await?;
         let presenter = Presenter::new(&pipeline.gpu, format);
         Ok(Self {
             pipeline,
@@ -665,6 +674,33 @@ impl Film {
 
     /// Renders a part of an export as RGB pixels.
     pub fn tile(&self, export: &Export, tile: &Tile) -> Result<Vec<u8>, String> {
+        let (mut image, area) = self.prepare_tile(export, tile)?;
+        let (edit, light) = (&export.edit, export.light.as_ref());
+        self.pipeline
+            .read_rgb(&mut image, edit, export.size, export.seed, area, light)
+    }
+
+    /// Like [Self::tile], without waiting for the GPU.
+    pub fn start_tile(&self, export: &Export, tile: &Tile) -> Result<Reading, String> {
+        let (mut image, area) = self.prepare_tile(export, tile)?;
+        let (edit, light) = (&export.edit, export.light.as_ref());
+        self.pipeline
+            .start_reading(&mut image, edit, export.size, export.seed, area, light)
+    }
+
+    /// Copies a part of a texture (left, top, width and height) of this device to the CPU.
+    pub fn start_reading(
+        &self,
+        texture: &wgpu::Texture,
+        area: [u32; 4],
+    ) -> Result<Reading, String> {
+        let gpu = &self.pipeline.gpu;
+        let (reading, _) = gpu.start_reading(self.encoder(), texture, area)?;
+        Ok(reading)
+    }
+
+    /// The pixels around a tile, and the part of their print to read.
+    fn prepare_tile(&self, export: &Export, tile: &Tile) -> Result<(Image, [u32; 4]), String> {
         let base = tile
             .pixels
             .as_ref()
@@ -696,14 +732,7 @@ impl Film {
             .region(image.origin, extent, export.size, image.roomy)
             .map_or(image.origin.map(|v| v as i32), |region| region.origin);
         let [left, top] = [(left, 0), (top, 1)].map(|(at, i)| at as i32 - inset - corner[i]);
-        self.pipeline.read_rgb(
-            &mut image,
-            &export.edit,
-            export.size,
-            export.seed,
-            [left as u32, top as u32, width, height],
-            export.light.as_ref(),
-        )
+        Ok((image, [left as u32, top as u32, width, height]))
     }
 
     /// Develops the photo. A live render follows a moving slider: it waits only for the one before

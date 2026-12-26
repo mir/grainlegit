@@ -970,11 +970,11 @@ fn live_preview_matches_exact_grain() {
                 ),
                 ("grain colour", change(|e| e.film.grain_colour = 0.1)),
                 ("grain strength", change(|e| e.film.grain_strength = 1.5)),
-                ("paper", change(|e| e.film.paper = 5)),
+                ("paper", change(|e| e.film.paper = place("cinema"))),
                 (
                     "small print",
                     change(|e| {
-                        e.film.paper = 9;
+                        e.film.paper = place("platinum");
                         // Pixels as fine as those of a large photo, so that light spreads.
                         e.film.paper_size = 20.0;
                         e.film.paper_gloss = -0.5;
@@ -983,7 +983,7 @@ fn live_preview_matches_exact_grain() {
                 (
                     "print controls",
                     change(|e| {
-                        e.film.paper = 1;
+                        e.film.paper = place("matte");
                         e.film.paper_strength = 1.5;
                         e.film.paper_contrast = 0.5;
                         e.film.paper_brightness = -0.3;
@@ -993,18 +993,11 @@ fn live_preview_matches_exact_grain() {
                 (
                     "silver",
                     change(|e| {
-                        e.film.paper = 6;
+                        e.film.paper = place("cinema");
                         e.film.paper_silver = 1.0;
                     }),
                 ),
-                ("fibre", change(|e| e.film.paper = 7)),
-                (
-                    "cyanotype",
-                    change(|e| {
-                        e.film.paper = 10;
-                        e.film.paper_reversal = 0.5;
-                    }),
-                ),
+                ("fibre", change(|e| e.film.paper = place("fibre"))),
             ] {
                 let approximate = live(&start, &edit);
                 let expected = exact(&edit);
@@ -1067,18 +1060,17 @@ fn prints_match_across_tiles() {
         [edge, (x * 255 / 599) as u8, (y * 255 / 399) as u8]
     };
     for (paper, length) in [
-        (1, 254.0),
-        (4, 25.0),
-        (9, 25.0),
-        (10, 25.0),
-        (11, 25.0),
-        (13, 25.0),
-        (13, 254.0),
-        (14, 25.0),
-        (15, 25.0),
+        ("cinema", 254.0),
+        ("matte", 25.0),
+        ("fibre", 25.0),
+        ("platinum", 25.0),
+        ("cotton", 25.0),
+        ("linen", 25.0),
+        ("wool", 25.0),
+        ("wool", 254.0),
     ] {
         let mut edit = current("portra-400");
-        edit.film.paper = paper;
+        edit.film.paper = place(paper);
         edit.film.paper_size = length;
         edit.film.paper_texture = 2.0;
         edit.film.paper_grain = 2.0;
@@ -1122,7 +1114,7 @@ fn a_print_shows_its_paper() {
     let render = |tone: u8, change: &dyn Fn(&mut Settings)| {
         let mut edit = current("generic");
         edit.film.grain = 0.0001;
-        edit.film.paper = 1;
+        edit.film.paper = place("cinema");
         change(&mut edit.film);
         let mut image = film
             .upload(size, [0, 0], 1024, &flat(size, |_, _| [tone; 3]))
@@ -1346,7 +1338,7 @@ fn looks_the_same_when_made(id: &str, making: Making) {
 
 #[test]
 fn plastic_paper_from_afar() {
-    for id in ["soft", "matte"] {
+    for id in ["cinema", "matte"] {
         looks_the_same_from_afar(id);
     }
 }
@@ -1364,7 +1356,7 @@ fn paper_made_otherwise_from_afar() {
         pattern: 2.0,
         ..Making::default()
     };
-    looks_the_same_when_made("soft", making);
+    looks_the_same_when_made("cinema", making);
     let making = Making {
         ripples: 2.0,
         ripple: 0.7,
@@ -1375,6 +1367,39 @@ fn paper_made_otherwise_from_afar() {
     };
     looks_the_same_when_made("fibre", making);
     looks_the_same_when_made("platinum", making);
+}
+
+#[test]
+fn wool_with_much_curl_has_ringlets_since_film_model_8() {
+    let film = metal();
+    let size = [240, 180];
+    let rgba = [200, 190, 175, 255].repeat(240 * 180);
+    let render = |film_model: u32, curl: f64| {
+        let mut edit = Edit::default();
+        edit.film.film_model = film_model;
+        edit.film.grain = 1e-4;
+        edit.film.paper = place("wool");
+        edit.film.making.curl = curl;
+        let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+        // As fine as a whole photo on a screen.
+        let whole = [0, 0, size[0], size[1]];
+        film.read_rgb(&mut image, &edit, [1600, 1200], SEED, whole, None)
+            .unwrap()
+    };
+    let change = |a: &[u8], b: &[u8]| {
+        let sum: u64 = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        sum as f64 / a.len() as f64
+    };
+    for curl in [0.0, 1.0] {
+        assert!(render(7, curl) == render(8, curl), "curl {curl}");
+    }
+    let usual = render(8, 1.0);
+    let [older, newer] = [7, 8].map(|model| change(&usual, &render(model, 2.0)));
+    assert!(newer > 1.5 * older, "{older} {newer}");
 }
 
 #[test]
@@ -1394,13 +1419,6 @@ fn linen_from_afar() {
 #[test]
 fn wool_from_afar() {
     for id in ["wool"] {
-        looks_the_same_from_afar(id);
-    }
-}
-
-#[test]
-fn leather_from_afar() {
-    for id in ["leather"] {
         looks_the_same_from_afar(id);
     }
 }
@@ -1435,7 +1453,7 @@ fn time_sheets() {
     let size = [4000, 3000];
     let photo = flat(size, |x, y| [(x / 16) as u8, (y / 12) as u8, 90]);
     let mut image = film.upload(size, [0, 0], 16000, &photo).unwrap();
-    for paper in [12, 13] {
+    for paper in ["linen", "wool"].map(place) {
         let mut edit = current("generic");
         edit.film.paper = paper;
         let mut times: Vec<f64> = (0..8)
@@ -1453,8 +1471,8 @@ fn time_sheets() {
         println!("whole print on {id}: {:.1} ms", times[3]);
     }
     let start = std::time::Instant::now();
-    let rows = crate::darkroom::iron_dyes(crate::Process::Cyanotype, &PAPERS[9], false, 5).len();
-    println!("{rows} colours of a cyanotype: {:?}", start.elapsed());
+    let rows = crate::darkroom::iron_dyes(&PAPERS[place("platinum") as usize - 1], false, 5).len();
+    println!("{rows} colours of a platinum print: {:?}", start.elapsed());
     let start = std::time::Instant::now();
     let rows = crate::enlarger::table().len();
     println!("{rows} spectra: {:?}", start.elapsed());
@@ -1482,6 +1500,11 @@ fn stock_number(id: &str) -> u32 {
 }
 
 /// An edit in the current film model.
+/// A paper, as settings have it.
+fn place(id: &str) -> u32 {
+    PAPERS.iter().position(|paper| paper.id == id).unwrap() as u32 + 1
+}
+
 fn current(stock: &str) -> Edit {
     let mut edit = Edit::default();
     edit.film.film_model = FILM_MODEL;
@@ -1868,9 +1891,8 @@ fn write_render_jobs() {
 
 /// Prints with a border and folds, of every kind of sheet.
 fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
-    let paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() as u32 + 1;
     let mut edit = current("");
-    edit.film.paper = paper;
+    edit.film.paper = place(id);
     edit.mount = crate::Mount {
         border: 12.0,
         exposed: true,
@@ -1881,6 +1903,32 @@ fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
         ..Default::default()
     };
     edit
+}
+
+#[test]
+fn what_stretches_tears_in_its_own_way_since_film_model_8() {
+    let film = metal();
+    let size = [480, 360];
+    let rgba = [150, 130, 110, 255].repeat(480 * 360);
+    for (id, stretches) in [
+        ("linen", true),
+        ("cotton", true),
+        ("wool", true),
+        ("gloss", false),
+        ("platinum", false),
+    ] {
+        let render = |film_model: u32, tears: u32| {
+            let mut edit = mounted(id, 0, 0.0);
+            edit.film.film_model = film_model;
+            edit.mount.tears = tears;
+            let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+            let [width, height] = edit.framed(size);
+            film.read_rgb(&mut image, &edit, size, SEED, [0, 0, width, height], None)
+                .unwrap()
+        };
+        assert!(render(7, 0) == render(8, 0), "{id} without big tears");
+        assert_eq!(render(7, 4) != render(8, 4), stretches, "{id}");
+    }
 }
 
 #[test]
@@ -1899,20 +1947,14 @@ fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
         })
         .collect();
     for (id, folds) in [
-        ("soft", 1),
-        ("warm", 0),
         ("gloss", 0),
         ("matte", 0),
-        ("cinema", 0),
-        ("silver", 0),
+        ("cinema", 1),
         ("fibre", 2),
-        ("warm-fibre", 0),
         ("platinum", 3),
-        ("cyanotype", 2),
         ("cotton", 2),
         ("linen", 2),
         ("wool", 0),
-        ("leather", 2),
     ] {
         let edit = mounted(id, folds, 0.8);
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();

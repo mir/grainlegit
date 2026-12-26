@@ -1,4 +1,4 @@
-// Ink on cloth and leather, which have a colour of their own, for print.wgsl. Other sheets have solid.wgsl instead.
+// Ink on cloth, which has a colour of its own, for print.wgsl. Other sheets have solid.wgsl instead.
 
 // How much of the warp is on top, threads to the middle of the nearest warp and weft, and colour.
 @group(0) @binding(11) var lay: texture_2d<f32>;
@@ -21,7 +21,7 @@ fn along(point: vec2<i32>, middle: vec2<f32>, axis: vec2<f32>) -> vec3<f32> {
 
 // Ink runs along the thread it lands on, and stops at its sides.
 fn soaked(point: vec2<i32>) -> vec3<f32> {
-    // Leather has a colour, but no threads.
+    // Without any bleed, it stays where it landed.
     if info.wick.x == 0.0 { return received(point); }
     let thread = textureLoad(lay, point, 0);
     var sum = vec3(0.0);

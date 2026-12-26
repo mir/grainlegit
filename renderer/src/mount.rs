@@ -79,9 +79,15 @@ enum Kind {
     Baryta,
     Rag,
     Cloth,
-    Hide,
     /// Hardly frays, and springs back from a fold.
     Wool,
+}
+
+impl Kind {
+    /// Whether it gives a lot before it tears.
+    fn stretches(self) -> bool {
+        matches!(self, Self::Cloth | Self::Wool)
+    }
 }
 
 /// Table that shows around a sheet, for its shadow and its loose threads.
@@ -105,7 +111,6 @@ fn kind(paper: &Paper) -> Kind {
         Make::Plastic(_) => Kind::Plastic,
         Make::Baryta { .. } => Kind::Baryta,
         Make::Rag { .. } => Kind::Rag,
-        Make::Hide(_) => Kind::Hide,
         Make::Cloth(cloth) if cloth.nap.is_some() => Kind::Wool,
         Make::Cloth(_) => Kind::Cloth,
     }
@@ -171,7 +176,8 @@ impl Edit {
     pub(crate) fn first_tear(&self, size: f64, seed: u64) -> Option<(usize, f64)> {
         let kind = kind(paper(&self.film)?);
         let mut dice = Dice::new(seed, self.mount.torn, 10);
-        let [first, ..] = rips(&mut dice, [size; 2], &self.mount, kind, 0.0);
+        let stretched = self.film.stretches() && kind.stretches();
+        let [first, ..] = rips(&mut dice, [size; 2], &self.mount, kind, 0.0, stretched);
         (first.side >= 0.0).then_some((first.side as usize, f64::from(first.along)))
     }
 
@@ -264,7 +270,8 @@ pub struct Params {
     salts: [u32; 2],
     upright: u32,
     exposed: u32,
-    unused: [u32; 2],
+    stretched: u32,
+    unused: u32,
     marks: [[f32; 4]; MARKS],
     rips: [Rip; RIPS],
 }
@@ -390,8 +397,6 @@ fn marks(
         let large = dice.unit().powf(1.5);
         let lean = dice.miss(0.1, 0.7);
         let (depth, reach) = match kind {
-            // Hide is tough.
-            TEAR if sheet == Kind::Hide => (1.8 + 2.2 * large, 5.0),
             TEAR => (2.2 + 3.6 * large, 5.0),
             _ => {
                 let depth = 0.8 + 1.2 * large;
@@ -480,16 +485,28 @@ fn meet(one: &Path, other: &Path, spare: f64) -> bool {
 }
 
 /// The most that a big tear strays from its smooth line; see wear.wgsl.
-fn strays(sheet: Kind) -> f64 {
+fn strays(sheet: Kind, stretched: bool) -> f64 {
+    if stretched {
+        return match sheet {
+            // With how far a thread is from straight.
+            Kind::Cloth => 4.0,
+            _ => 1.5,
+        };
+    }
     4.1 * match sheet {
         Kind::Cloth | Kind::Wool => 0.16,
-        Kind::Hide => 0.45,
         _ => 1.0,
     }
 }
 
 /// Takes away the small tears that would run into big ones.
-fn clear(marks: &mut [[f32; 4]; MARKS], rips: &[Rip; RIPS], size: [f64; 2], sheet: Kind) {
+fn clear(
+    marks: &mut [[f32; 4]; MARKS],
+    rips: &[Rip; RIPS],
+    size: [f64; 2],
+    sheet: Kind,
+    stretched: bool,
+) {
     let paths: Vec<_> = rips
         .iter()
         .filter(|rip| rip.side >= 0.0)
@@ -515,7 +532,9 @@ fn clear(marks: &mut [[f32; 4]; MARKS], rips: &[Rip; RIPS], size: [f64; 2], shee
                 mark[3].into(),
                 0.0,
             );
-            !paths.iter().any(|rip| meet(rip, &own, strays(sheet) + 2.0))
+            !paths
+                .iter()
+                .any(|rip| meet(rip, &own, strays(sheet, stretched) + 2.0))
         })
         .collect();
     *marks = [[-1.0; 4]; MARKS];
@@ -529,6 +548,7 @@ fn rips(
     mount: &Mount,
     sheet: Kind,
     fray: f64,
+    stretched: bool,
 ) -> [Rip; RIPS] {
     let none = Rip {
         side: -1.0,
@@ -557,10 +577,12 @@ fn rips(
             let [lean, bend] = [dice.miss(0.0, 0.6), dice.miss(0.1, 0.5)];
             let lip = dice.side() * scale * dice.between(0.25, 1.1);
             let salt = dice.between(200.0, 900.0);
-            // Threads lead a tear in cloth straight in, and hide gives way only a little.
+            // Threads lead a tear in cloth straight in.
             let (depth, open, turn) = match sheet {
+                // Pulled, they open, and only felt lets a tear go where it wants.
+                Kind::Cloth if stretched => (depth, 0.008 + 1.6 * open, 0.03),
+                Kind::Wool if stretched => (depth, 0.01 + 1.6 * open, 0.6),
                 Kind::Cloth | Kind::Wool => (depth, open, 0.12),
-                Kind::Hide => (0.7 * depth, 0.8 * open, 0.8),
                 _ => (depth, open, 1.0),
             };
             // They get shorter as long as there is no room for them.
@@ -578,7 +600,7 @@ fn rips(
                 lean,
                 bend,
             );
-            let spare = 2.0 * strays(sheet) + 2.0;
+            let spare = 2.0 * strays(sheet, stretched) + if stretched { 4.0 } else { 2.0 };
             let meets = paths.iter().any(|other| meet(other, &own, spare));
             if attempt + 1 < ATTEMPTS && (meets || rips[..index].iter().any(near)) {
                 continue;
@@ -609,7 +631,6 @@ fn body(kind: Kind, yarn: [f64; 2], film: &Settings) -> [f64; 3] {
         Kind::Rag => [0.9, 0.42, 0.0],
         // Loose, thick threads fall out of the weave more easily.
         Kind::Cloth => [1.2, 0.8 * yarn[1], (0.9 + 2.0 * yarn[1]).min(2.4)],
-        Kind::Hide => [1.5, 0.75, 0.0],
         // Here it is the longest hair at the cut.
         Kind::Wool => {
             let made = &film.making;
@@ -633,11 +654,10 @@ fn yarn(paper: &Paper, film: &Settings) -> [f64; 2] {
     }
 }
 
-/// Light from the inside of a torn sheet: brown pulp, white pulp between plastic, or rough hide.
+/// Light from the inside of a torn sheet: brown pulp, or white pulp between plastic.
 fn core(kind: Kind) -> [f32; 4] {
     match kind {
         Kind::Baryta => [0.60, 0.52, 0.41, 0.0],
-        Kind::Hide => [0.44, 0.29, 0.17, 0.0],
         _ => [0.74, 0.71, 0.65, 0.0],
     }
 }
@@ -677,6 +697,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         _ => (0.0, 0.0),
     };
     let [bend, thick, fray] = body(kind, yarn, film);
+    let stretched = film.stretches() && kind.stretches();
     let mut marks = marks(&mut Dice::new(seed, 0, 9), size, wide, kind, fray);
     let rips = rips(
         &mut Dice::new(seed, mount.torn, 10),
@@ -684,8 +705,9 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         mount,
         kind,
         fray,
+        stretched,
     );
-    clear(&mut marks, &rips, size, kind);
+    clear(&mut marks, &rips, size, kind, stretched);
     let linear = |code: u8| {
         let code = f32::from(code) / 255.0;
         if code <= 0.04045 {
@@ -730,7 +752,8 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         salts: [edge_salt, fold_salt],
         upright: u32::from(size[1] > size[0]),
         exposed,
-        unused: [0; 2],
+        stretched: u32::from(stretched),
+        unused: 0,
         marks,
         rips,
     };
@@ -766,12 +789,12 @@ mod tests {
             ..Mount::default()
         };
         let frame = [2540, 1690];
-        assert_eq!(printed("soft", border(0.0)).framed(frame), frame);
+        assert_eq!(printed("cinema", border(0.0)).framed(frame), frame);
         // Ten pixels to a millimetre.
-        assert_eq!(printed("soft", border(10.0)).inset(frame), 170);
+        assert_eq!(printed("cinema", border(10.0)).inset(frame), 170);
         // It grows out of nothing.
-        assert!(printed("soft", border(0.5)).inset(frame) < 20);
-        let mut scan = printed("soft", border(10.0));
+        assert!(printed("cinema", border(0.5)).inset(frame) < 20);
+        let mut scan = printed("cinema", border(10.0));
         scan.film.paper = 0;
         assert_eq!(scan.inset(frame), 0, "a scan has no sheet");
     }
@@ -812,7 +835,6 @@ mod tests {
             (Kind::Baryta, 0.0),
             (Kind::Rag, 0.0),
             (Kind::Cloth, 2.4),
-            (Kind::Hide, 0.0),
             (Kind::Wool, 2.2),
         ];
         for (sheet, fray) in sheets {
@@ -855,23 +877,24 @@ mod tests {
                 torn,
                 ..Mount::default()
             };
-            rips(&mut Dice::new(5, torn, 10), size, &mount, sheet, 2.0)
+            rips(
+                &mut Dice::new(5, torn, 10),
+                size,
+                &mount,
+                sheet,
+                2.0,
+                sheet.stretches(),
+            )
         };
         let count = |rips: &[Rip]| rips.iter().filter(|rip| rip.side >= 0.0).count();
-        for sheet in [
-            Kind::Plastic,
-            Kind::Rag,
-            Kind::Cloth,
-            Kind::Hide,
-            Kind::Wool,
-        ] {
+        for sheet in [Kind::Plastic, Kind::Rag, Kind::Cloth, Kind::Wool] {
             for torn in 0..300 {
                 for tears in [0, 1, 4, 99] {
                     let rips = rolled(tears, torn, 12.0, sheet);
                     assert_eq!(count(&rips), tears.min(4) as usize);
                     for rip in &rips[..count(&rips)] {
                         assert!(rip.depth > 8.0 && rip.depth < 0.43 * (169.0 + 24.0));
-                        assert!(rip.half > 0.02 && rip.half < 1.2, "{rip:?}");
+                        assert!(rip.half > 0.02 && rip.half < 2.0, "{rip:?}");
                     }
                 }
                 assert_eq!(count(&rolled(3, torn, 0.0, sheet)), 0);
@@ -909,13 +932,7 @@ mod tests {
             [1000.0, 700.0],
             [120.0, 254.0],
         ] {
-            for sheet in [
-                Kind::Plastic,
-                Kind::Rag,
-                Kind::Cloth,
-                Kind::Hide,
-                Kind::Wool,
-            ] {
+            for sheet in [Kind::Plastic, Kind::Rag, Kind::Cloth, Kind::Wool] {
                 for torn in 0..150 {
                     for border in [2.0, 7.3, 12.0, 20.0] {
                         let mount = Mount {
@@ -924,10 +941,18 @@ mod tests {
                             torn,
                             ..Mount::default()
                         };
-                        let rips = rips(&mut Dice::new(5, torn, 10), size, &mount, sheet, 2.0);
+                        let stretched = sheet.stretches();
+                        let rips = rips(
+                            &mut Dice::new(5, torn, 10),
+                            size,
+                            &mount,
+                            sheet,
+                            2.0,
+                            stretched,
+                        );
                         let mut marks =
                             marks(&mut Dice::new(torn.into(), 0, 9), size, border, sheet, 2.0);
-                        clear(&mut marks, &rips, size, sheet);
+                        clear(&mut marks, &rips, size, sheet, stretched);
                         let big = rips.map(|rip| {
                             let at = [rip.side, rip.along, rip.depth, rip.lean, rip.bend];
                             line(size, border, at).collect::<Vec<_>>()
@@ -950,7 +975,7 @@ mod tests {
                             for other in &big[..i] {
                                 let gap = apart(one, other);
                                 assert!(
-                                    gap > 2.0 * strays(sheet),
+                                    gap > 2.0 * strays(sheet, stretched),
                                     "{gap} {size:?} {sheet:?} {torn}"
                                 );
                             }
@@ -958,7 +983,10 @@ mod tests {
                         for one in small {
                             for other in &big {
                                 let gap = apart(&one, other);
-                                assert!(gap > strays(sheet), "{gap} {size:?} {sheet:?} {torn}");
+                                assert!(
+                                    gap > strays(sheet, stretched),
+                                    "{gap} {size:?} {sheet:?} {torn}"
+                                );
                             }
                         }
                     }
@@ -992,7 +1020,7 @@ mod tests {
         use crate::film::{CORNER_PITCH, CORNER_SEED, MOUNT_SIZE};
         // Twenty millimetres of the picture at the least.
         assert!(424.0 * CORNER_PITCH - WIDEST - TABLE > 20.0);
-        for sheet in [Kind::Plastic, Kind::Cloth, Kind::Hide, Kind::Wool] {
+        for sheet in [Kind::Plastic, Kind::Cloth, Kind::Wool] {
             let marks = marks(
                 &mut Dice::new(CORNER_SEED, 0, 9),
                 [MOUNT_SIZE; 2],
@@ -1020,7 +1048,7 @@ mod tests {
                 border,
                 ..Mount::default()
             };
-            printed("soft", mount).region([0, 0], frame, frame, true)
+            printed("cinema", mount).region([0, 0], frame, frame, true)
         };
         assert_eq!(region(0.5), region(20.0));
         assert_eq!(region(0.0), None);

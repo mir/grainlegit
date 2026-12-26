@@ -5,8 +5,6 @@
 //! from the black of the paper to its white.
 
 use crate::cloth::{Cloth, Detail, Knots, Nap, PLAIN, TWILL, Threads};
-use crate::hide::{Hide, Net};
-use crate::iron::Process;
 use crate::mill::{Make, Pattern};
 use crate::settings::Settings;
 
@@ -21,7 +19,6 @@ pub enum Image {
     Silver {
         warmth: f64,
     },
-    PrussianBlue,
 }
 
 #[derive(Clone, Copy)]
@@ -38,8 +35,8 @@ pub struct Paper {
 
     // From here on for `darkroom`.
     pub(crate) image: Image,
-    /// The chemistry of a paper that is coated with iron, since film model 4.
-    pub(crate) process: Option<Process>,
+    /// Whether the image is made with iron, whose chemistry is simulated since film model 4.
+    pub(crate) iron: bool,
     /// Whether gelatin holds the image above the paper, or it lies in the fibres.
     pub(crate) coated: bool,
     /// Density of the deepest black above the base, without the light from the surface.
@@ -69,53 +66,10 @@ const fn pattern(spacing: f64, height: f64) -> Pattern {
     Pattern { spacing, height }
 }
 
-/// The papers to choose from. Settings hold the place in this list plus one, so only append.
+/// The papers to choose from. Settings hold the place in this list plus one, and saved edits
+/// the id.
 /// The tones, tints and surfaces were chosen by eye and are not measurements of real papers.
-pub static PAPERS: [Paper; 14] = [
-    Paper {
-        id: "soft",
-        name: "Soft",
-        black_code: [26.0, 26.0, 27.0],
-        white: [239.0, 238.0, 235.0],
-        contrast: 2.0,
-        saturation: 0.96,
-        image: Image::Dyes,
-        process: None,
-        coated: true,
-        black: 2.31,
-        grade: 0.6,
-        grey: 0.235,
-        purity: 0.93,
-        roughness: 0.19,
-        cells: 2.5,
-        slope: 0.03,
-        scatter: 14.0,
-        granularity: 0.008,
-        make: Make::Plastic(pattern(0.28, 4.0)),
-        shine: 1.0,
-    },
-    Paper {
-        id: "warm",
-        name: "Warm",
-        black_code: [33.0, 27.0, 23.0],
-        white: [246.0, 236.0, 217.0],
-        contrast: 2.0,
-        saturation: 0.94,
-        image: Image::Dyes,
-        process: None,
-        coated: true,
-        black: 2.26,
-        grade: 0.6,
-        grey: 0.24,
-        purity: 0.93,
-        roughness: 0.2,
-        cells: 2.0,
-        slope: 0.035,
-        scatter: 14.0,
-        granularity: 0.008,
-        make: Make::Plastic(pattern(0.36, 5.0)),
-        shine: 1.0,
-    },
+pub static PAPERS: [Paper; 8] = [
     Paper {
         id: "gloss",
         name: "Gloss",
@@ -124,7 +78,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 3.6,
         saturation: 1.06,
         image: Image::Dyes,
-        process: None,
+        iron: false,
         coated: true,
         black: 2.7,
         grade: 0.77,
@@ -146,7 +100,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 1.2,
         saturation: 0.84,
         image: Image::Dyes,
-        process: None,
+        iron: false,
         coated: true,
         black: 1.83,
         grade: 0.56,
@@ -168,7 +122,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 3.2,
         saturation: 0.92,
         image: Image::Dyes,
-        process: None,
+        iron: false,
         coated: true,
         black: 2.4,
         grade: 0.73,
@@ -183,28 +137,6 @@ pub static PAPERS: [Paper; 14] = [
         shine: 1.0,
     },
     Paper {
-        id: "silver",
-        name: "Silver",
-        black_code: [17.0, 18.0, 20.0],
-        white: [240.0, 240.0, 236.0],
-        contrast: 4.6,
-        saturation: 0.42,
-        image: Image::Dyes,
-        process: None,
-        coated: true,
-        black: 2.5,
-        grade: 0.88,
-        grey: 0.25,
-        purity: 0.43,
-        roughness: 0.17,
-        cells: 2.5,
-        slope: 0.025,
-        scatter: 14.0,
-        granularity: 0.012,
-        make: Make::Plastic(pattern(0.24, 3.0)),
-        shine: 1.0,
-    },
-    Paper {
         id: "fibre",
         name: "Fibre",
         black_code: [22.0, 22.0, 23.0],
@@ -212,7 +144,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 2.6,
         saturation: 0.0,
         image: Image::Silver { warmth: 0.05 },
-        process: None,
+        iron: false,
         coated: true,
         black: 2.44,
         grade: 0.65,
@@ -230,31 +162,6 @@ pub static PAPERS: [Paper; 14] = [
         shine: 1.0,
     },
     Paper {
-        id: "warm-fibre",
-        name: "Warm fibre",
-        black_code: [32.0, 27.0, 22.0],
-        white: [243.0, 234.0, 217.0],
-        contrast: 2.4,
-        saturation: 0.0,
-        image: Image::Silver { warmth: 0.25 },
-        process: None,
-        coated: true,
-        black: 2.26,
-        grade: 0.58,
-        grey: 0.23,
-        purity: 1.0,
-        roughness: 0.2,
-        cells: 0.9,
-        slope: 0.03,
-        scatter: 18.0,
-        granularity: 0.015,
-        make: Make::Baryta {
-            ripple: pattern(1.1, 7.0),
-            grain: pattern(0.16, 1.7),
-        },
-        shine: 1.0,
-    },
-    Paper {
         id: "platinum",
         name: "Platinum",
         black_code: [55.0, 48.0, 43.0],
@@ -262,7 +169,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 1.6,
         saturation: 0.0,
         image: Image::Silver { warmth: 0.3 },
-        process: Some(Process::Metal),
+        iron: true,
         coated: false,
         black: 1.78,
         grade: 0.56,
@@ -280,31 +187,6 @@ pub static PAPERS: [Paper; 14] = [
         shine: 1.0,
     },
     Paper {
-        id: "cyanotype",
-        name: "Cyanotype",
-        black_code: [13.0, 42.0, 80.0],
-        white: [237.0, 238.0, 228.0],
-        contrast: 2.6,
-        saturation: 0.0,
-        image: Image::PrussianBlue,
-        process: Some(Process::Cyanotype),
-        coated: false,
-        black: 1.8,
-        grade: 0.65,
-        grey: 0.25,
-        purity: 1.0,
-        roughness: 0.24,
-        cells: 1.1,
-        slope: 0.035,
-        scatter: 60.0,
-        granularity: 0.03,
-        make: Make::Rag {
-            felt: pattern(1.0, 12.0),
-            press: 0.45,
-        },
-        shine: 1.0,
-    },
-    Paper {
         id: "cotton",
         name: "Cotton",
         black_code: [44.0, 43.0, 43.0],
@@ -312,7 +194,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 1.6,
         saturation: 0.9,
         image: Image::Dyes,
-        process: None,
+        iron: false,
         coated: false,
         black: 1.85,
         grade: 0.57,
@@ -380,7 +262,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 1.5,
         saturation: 0.86,
         image: Image::Dyes,
-        process: None,
+        iron: false,
         coated: false,
         black: 1.8,
         grade: 0.56,
@@ -443,7 +325,7 @@ pub static PAPERS: [Paper; 14] = [
         contrast: 1.4,
         saturation: 0.86,
         image: Image::Dyes,
-        process: None,
+        iron: false,
         coated: false,
         black: 1.75,
         grade: 0.55,
@@ -494,6 +376,7 @@ pub static PAPERS: [Paper; 14] = [
                 cover: 0.88,
                 length: 0.9,
                 curl: 1.0,
+                ringlets: 0.0,
                 tangle: 1.2,
             }),
             detail: Some(Detail {
@@ -509,82 +392,17 @@ pub static PAPERS: [Paper; 14] = [
         }),
         shine: 0.3,
     },
-    Paper {
-        id: "leather",
-        name: "Leather",
-        black_code: [40.0, 34.0, 30.0],
-        white: [233.0, 216.0, 192.0],
-        contrast: 2.0,
-        saturation: 0.92,
-        image: Image::Dyes,
-        process: None,
-        coated: false,
-        black: 1.95,
-        grade: 0.6,
-        grey: 0.23,
-        purity: 0.93,
-        roughness: 0.23,
-        cells: 1.4,
-        slope: 0.04,
-        scatter: 35.0,
-        granularity: 0.0,
-        make: Make::Hide(Hide {
-            nets: [
-                Net {
-                    size: [0.75, 0.6],
-                    angle: 0.35,
-                    width: 0.045,
-                    depth: 4.8,
-                    gaps: 0.3,
-                },
-                Net {
-                    size: [2.4, 4.2],
-                    angle: 0.2,
-                    width: 0.16,
-                    depth: 19.0,
-                    gaps: 0.42,
-                },
-                Net {
-                    size: [30.0, 42.0],
-                    angle: 0.9,
-                    width: 0.9,
-                    depth: -30.0,
-                    gaps: 0.6,
-                },
-            ],
-            pores: 0.21,
-            pore: 0.022,
-            pore_depth: 5.0,
-            dark: 3.0,
-            coat: 5.0,
-            patches: 0.022,
-            tan: 0.016,
-            loose: 0.4,
-            scars: 0.12,
-            scar_depth: 0.03,
-            strain: 0.135,
-            pucker: 0.012,
-        }),
-        shine: 0.7,
-    },
 ];
 
 impl Paper {
     /// The paper as film model 5 prints on it.
     pub(crate) fn measured(self) -> Self {
-        match (self.image, self.process) {
-            // Its silver comes on top of the dyes of an ordinary paper, with `paper_silver`.
-            (Image::Dyes, _) if self.id == "silver" => Self {
-                black: 2.31,
-                grade: 0.61,
-                purity: 0.93,
-                ..self
-            },
+        match (self.image, self.iron) {
             // Ilford's data sheet for Multigrade FB Classic has this black. The grade is that of a
             // normal negative, which has just the range of light that paper of grade 2 is made
             // for: 0.94, over 1.41 from the black of the scene to its white. The rest of the
             // contrast is that of the paper.
-            (Image::Silver { .. }, None) => Self {
+            (Image::Silver { .. }, false) => Self {
                 black: 2.1,
                 grade: 0.67,
                 ..self

@@ -1,6 +1,6 @@
 //! The settings of the film, as edits and exports store them, and the stocks to choose from.
 
-use crate::iron::{HUMIDITY, Process};
+use crate::iron::HUMIDITY;
 use crate::mill::Make;
 use crate::paper::{Image, PAPERS};
 use serde::{Deserialize, Serialize};
@@ -39,18 +39,6 @@ pub struct Making {
     pub colours: f64,
     /// Balls of tangled fibre.
     pub pills: f64,
-    /// Size of the pores and creases of leather.
-    pub pebble: f64,
-    /// Depth of its pores.
-    pub pores: f64,
-    /// Depth of the fine creases around its pebbles.
-    pub creases: f64,
-    /// Depth of its long folds.
-    pub wrinkles: f64,
-    /// How many healed scratches it has.
-    pub scars: f64,
-    /// How cloudy its tan is.
-    pub patina: f64,
     /// Size of the pattern that a roller leaves in the plastic of a paper.
     pub pattern: f64,
     /// Height of the ripples in gelatin that dried in the air.
@@ -84,12 +72,6 @@ impl Default for Making {
             tangle: 1.0,
             colours: 1.0,
             pills: 1.0,
-            pebble: 1.0,
-            pores: 1.0,
-            creases: 1.0,
-            wrinkles: 1.0,
-            scars: 1.0,
-            patina: 1.0,
             pattern: 1.0,
             ripples: 1.0,
             ripple: 1.0,
@@ -131,9 +113,11 @@ pub struct Settings {
     pub negative_stock: u32,
     /// 1 is the film and lens model of app version 0.19, which edits and exports without this
     /// field keep. 2 is the current film and lens with papers that are tone curves. 3 simulates
-    /// the papers. 4 also simulates the chemistry of platinum and cyanotype. 5 corrects it, and has
+    /// the papers. 4 also simulates the chemistry of platinum. 5 corrects it, and has
     /// measured push development, silver that stays in colour paper, and grades of silver paper. 6
-    /// makes the sheets as a paper mill does, and prints with the spectra of the film.
+    /// makes the sheets as a paper mill does, and prints with the spectra of the film. 7 has stronger
+    /// faults of the lens. 8 curls wool much more at the end of the slider, and tears cloth
+    /// and wool like sheets that were pulled apart.
     pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
@@ -157,9 +141,6 @@ pub struct Settings {
     pub paper_palladium: f64,
     /// Relative humidity of a platinum print when it is exposed, in percent.
     pub paper_humidity: f64,
-    /// How much of the Prussian white in the shadows of a cyanotype stays, from none (0), as in a
-    /// dry print, to all of it (1), as when the light goes out.
-    pub paper_reversal: f64,
     /// How much of its silver a colour paper keeps, from none (0) to all of it (1), as when the
     /// bleach is skipped.
     pub paper_silver: f64,
@@ -167,7 +148,7 @@ pub struct Settings {
     pub paper_press: f64,
     /// Patches and strokes of the brush in a coating by hand; 1 is a careful one.
     pub paper_coating: f64,
-    /// Only for cloth and leather.
+    /// How the sheet was made.
     pub making: Making,
     /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
     pub filter: u32,
@@ -226,7 +207,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 7;
+pub const FILM_MODEL: u32 = 8;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -296,7 +277,6 @@ impl Default for Settings {
             paper_grain: 1.0,
             paper_palladium: 0.0,
             paper_humidity: HUMIDITY,
-            paper_reversal: 0.0,
             paper_silver: 0.0,
             paper_press: 0.0,
             paper_coating: 1.0,
@@ -348,6 +328,16 @@ impl Settings {
         self.film_model >= 7
     }
 
+    /// Whether wool with more curl than usual has ringlets.
+    pub fn ringlets(&self) -> bool {
+        self.film_model >= 8
+    }
+
+    /// Whether cloth and wool tear like sheets that were pulled apart.
+    pub fn stretches(&self) -> bool {
+        self.film_model >= 8
+    }
+
     /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.
     pub fn on_rag(&self) -> bool {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
@@ -373,12 +363,13 @@ impl Settings {
             && self.paper_strength > 0.0
     }
 
-    /// The chemistry of the print, if it is simulated.
-    pub fn process(&self) -> Option<Process> {
-        if self.film_model < 4 || !self.darkroom() {
-            return None;
-        }
-        PAPERS.get(self.paper as usize - 1)?.process
+    /// Whether the print is made with iron, and its chemistry is simulated.
+    pub fn iron(&self) -> bool {
+        self.film_model >= 4
+            && self.darkroom()
+            && PAPERS
+                .get(self.paper as usize - 1)
+                .is_some_and(|paper| paper.iron)
     }
 
     /// Whether the print is on a colour paper that can keep its silver.
@@ -405,7 +396,6 @@ impl Settings {
             paper_grain: scan.paper_grain,
             paper_palladium: scan.paper_palladium,
             paper_humidity: scan.paper_humidity,
-            paper_reversal: scan.paper_reversal,
             paper_silver: scan.paper_silver,
             paper_press: scan.paper_press,
             paper_coating: scan.paper_coating,
