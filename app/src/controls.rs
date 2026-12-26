@@ -94,6 +94,7 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
         .filter(|tool| !(mono && coloured.contains(tool)))
         .filter(|tool| simulated || !SHEET.contains(tool))
         .filter(|tool| match tool {
+            Tool::ClothWrinkles => film.wrinkles(),
             Tool::PaperPalladium | Tool::PaperHumidity => film.iron(),
             Tool::PaperSilver => film.keeps_silver(),
             Tool::PaperPress | Tool::PaperCoating => film.on_rag(),

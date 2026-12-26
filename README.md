@@ -60,13 +60,13 @@ In the Print tab, your picture becomes an object.
 | **Platinum** | Iron, sunlight and rag paper. Mix in palladium for a browner print. |
 | **Cotton**, **Linen**, **Wool** | Cloth, with ink that runs along the threads. |
 
-None of these textures is a photo laid over yours. Threads are woven, wool is brushed and rag paper is pressed, a little differently for every picture. Each sheet has controls of its own, such as **Neps** for cotton, **Straw** for linen and **Curl** for wool. Or choose **None**, and keep a clean scan of the negative.
+None of these textures is a photo laid over yours. Threads are woven, wool is felted and rag paper is pressed, a little differently for every picture. Each sheet has controls of its own, such as **Neps** for cotton, **Straw** for linen and **Curl** for wool, and all cloth has soft **Wrinkles**. Or choose **None**, and keep a clean scan of the negative.
 
 ### Edges, folds and tears
 
 ![Three corners, enlarged. Platinum paper has a rough edge and brush strokes, linen loses threads, and wool has loose hairs](docs/readme/edges.webp)
 
-- **Border** shows the whole sheet, lying on a table. Rag paper is ragged, linen frays and wool has loose hairs. Up to ten short tears and rubbed places show that the print was handled.
+- **Border** shows the whole sheet, lying on a table. Rag paper is ragged, cotton and linen fray into single threads, and wool has a soft mist of fibres. Up to ten short tears and rubbed places show that the print was handled.
 - **Border style** adds the black line of a filed negative carrier to fibre paper, or brush strokes to platinum.
 - **Folds** go from a fresh crease, which only catches the light, to one where the picture cracks and the sheet splits.
 - **Big tears** rips a print with a border up to four times. Move the slider again, and it rips in other places.
@@ -127,17 +127,6 @@ You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**.
 
 The app is tuned for Snapdragon 8 Elite Gen 5 and has been tested only on the Xiaomi 17 Ultra. TalkBack doesn't work yet.
 
-### On a Mac
-
-There is also a light editor for the browser, for photos that aren't on a phone. It has the same looks, films, papers and lens, and your photos never leave the computer. It needs Chrome, or Safari 26 or later, and [Rust](https://rustup.rs) and [uv](https://docs.astral.sh/uv/) to build it:
-
-```sh
-scripts/web setup    # once
-scripts/web run      # then open http://localhost:8137
-```
-
-It has no curves, white balance picker or HDR, and doesn't keep your edits. Chrome can't open HEIC photos.
-
 ## How real is it?
 
 The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where we found them. The rest is estimated or tuned by eye, including the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step with drawings, and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
@@ -150,7 +139,6 @@ The app is all Rust, with no Java, Kotlin, Gradle or UI framework. The interface
 | --- | --- |
 | [`renderer/`](renderer) | Film, lens, grain, enlarger and paper. Knows nothing of the app. |
 | [`app/`](app) | Interface, gallery, export and Android packaging. |
-| [`web/`](web) | The editor for a browser. |
 | [`profiles/`](profiles) | The films' parameters and how they were calibrated. |
 | [`docs/`](docs) | How the film, paper and cloth work, and how the code does. |
 | [`scripts/`](scripts) | Build, release, and tools that fit the films and measure speed. |

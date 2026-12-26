@@ -17,7 +17,7 @@ const STRIPE: u32 = 12_000_000;
 const TILE: [u32; 2] = [1024, 384];
 
 /// The tiles of a picture (left, top, right, bottom), by rows.
-pub fn tiles([width, height]: [u32; 2]) -> impl Iterator<Item = [u32; 4]> {
+fn tiles([width, height]: [u32; 2]) -> impl Iterator<Item = [u32; 4]> {
     let stripe = (STRIPE / (width * 3)).clamp(1, TILE[1]);
     (0..height).step_by(stripe as usize).flat_map(move |top| {
         let bottom = (top + stripe).min(height);
@@ -27,7 +27,7 @@ pub fn tiles([width, height]: [u32; 2]) -> impl Iterator<Item = [u32; 4]> {
 }
 
 /// The pixels of the picture that a tile of its print needs. A border needs at least the closest.
-pub fn around(
+fn around(
     [left, top, right, bottom]: [u32; 4],
     picture: [u32; 2],
     inset: u32,
@@ -280,7 +280,7 @@ impl Job<'_> {
 }
 
 /// The film settings and seed as XMP, in the Kotlin app's format.
-pub fn grain_metadata(edit: &Edit, seed: u64, edge: u32) -> Option<String> {
+fn grain_metadata(edit: &Edit, seed: u64, edge: u32) -> Option<String> {
     let film = &edit.film;
     if film.grain <= 1e-6 {
         return None;

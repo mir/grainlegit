@@ -493,7 +493,7 @@ fn wick(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 4] {
     let Make::Cloth(cloth) = paper.make else {
         return [0.0; 4];
     };
-    let cloth = cloth.made(&settings.making);
+    let cloth = cloth.chosen(settings);
     let pitch = pitch(edge, settings) / 1000.0;
     cloth.detail.map_or([0.0; 4], |detail| {
         let [warp, weft] = [cloth.warp, cloth.weft].map(|own| SOAK * own.spacing / pitch);

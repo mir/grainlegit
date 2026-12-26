@@ -40,7 +40,7 @@ pub use edit::{Adjust, Edit, Lens};
 pub use emulsion::auto_grain_size;
 pub use film::{CloseUp, Developed, Export, Film, Pixels, Subject, Tile};
 pub use gain::Gain;
-pub use gpu::{Reading, interrupt};
+pub use gpu::interrupt;
 pub use memo::Memo;
 pub use mount::{BorderStyle, FOLDS, GROUNDS, Mount, Region};
 pub use paper::{PAPERS, Paper};

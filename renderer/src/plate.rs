@@ -184,16 +184,11 @@ impl PlatePipeline {
         cache.truncate(4);
         let _span = crate::trace::span("grain tables");
         let [first, second] = &keys;
-        let made = if cfg!(target_family = "wasm") {
-            // A web page has no threads.
-            Ok([first.emulsion(), second.emulsion()])
-        } else {
-            std::thread::scope(|scope| {
-                let other = scope.spawn(|| second.emulsion());
-                let first = first.emulsion();
-                other.join().map(|second| [first, second])
-            })
-        };
+        let made = std::thread::scope(|scope| {
+            let other = scope.spawn(|| second.emulsion());
+            let first = first.emulsion();
+            other.join().map(|second| [first, second])
+        });
         let made = made.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         for (key, emulsion) in keys.into_iter().zip(made) {
             cache.push_front((key, Rc::new(Plate::new(gpu, emulsion))));

@@ -127,6 +127,11 @@ impl Settings {
         paper(self).is_some_and(|paper| kind(paper) != Kind::Wool)
     }
 
+    /// Whether its sheet has soft wrinkles.
+    pub fn wrinkles(&self) -> bool {
+        self.limp() && paper(self).is_some_and(|paper| kind(paper).stretches())
+    }
+
     /// The other border that its paper can have, besides a plain one.
     pub fn border_style(&self) -> Option<BorderStyle> {
         match kind(paper(self)?) {
@@ -271,7 +276,7 @@ pub struct Params {
     upright: u32,
     exposed: u32,
     stretched: u32,
-    unused: u32,
+    limp: u32,
     marks: [[f32; 4]; MARKS],
     rips: [Rip; RIPS],
 }
@@ -284,6 +289,13 @@ pub struct Mounting {
     /// Light from what it lies on, and from its inside where it is torn.
     ground: [f32; 4],
     core: [f32; 4],
+}
+
+impl Params {
+    /// Whether the shader needs the code of limp cloth.
+    pub fn limp(&self) -> bool {
+        self.limp != 0
+    }
 }
 
 impl Mounting {
@@ -647,7 +659,7 @@ fn body(kind: Kind, yarn: [f64; 2], film: &Settings) -> [f64; 3] {
 fn yarn(paper: &Paper, film: &Settings) -> [f64; 2] {
     match paper.make {
         Make::Cloth(cloth) => {
-            let cloth = cloth.made(&film.making);
+            let cloth = cloth.chosen(film);
             [cloth.warp.spacing, cloth.weft.spacing]
         }
         _ => [1.0; 2],
@@ -691,7 +703,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     let yarn = yarn(paper, film);
     let (strain, wander) = match paper.make {
         Make::Cloth(cloth) => {
-            let cloth = cloth.made(&film.making);
+            let cloth = cloth.chosen(film);
             (cloth.strain, cloth.wander)
         }
         _ => (0.0, 0.0),
@@ -753,7 +765,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         upright: u32::from(size[1] > size[0]),
         exposed,
         stretched: u32::from(stretched),
-        unused: 0,
+        limp: u32::from(film.wrinkles()),
         marks,
         rips,
     };

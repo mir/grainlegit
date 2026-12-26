@@ -25,6 +25,8 @@ pub struct Making {
     pub straw: f64,
     /// How far cloth is out of shape.
     pub stretch: f64,
+    /// Height of its soft wrinkles, since film model 9.
+    pub wrinkles: f64,
     /// How far ink runs along the threads.
     pub bleed: f64,
     /// How much brushed fibre covers the weave of wool.
@@ -65,6 +67,7 @@ impl Default for Making {
             gaps: 1.0,
             straw: 1.0,
             stretch: 1.0,
+            wrinkles: 1.0,
             bleed: 1.0,
             fluff: 1.0,
             length: 1.0,
@@ -117,7 +120,8 @@ pub struct Settings {
     /// measured push development, silver that stays in colour paper, and grades of silver paper. 6
     /// makes the sheets as a paper mill does, and prints with the spectra of the film. 7 has stronger
     /// faults of the lens. 8 curls wool much more at the end of the slider, and tears cloth
-    /// and wool like sheets that were pulled apart.
+    /// and wool like sheets that were pulled apart. 9 wrinkles them, draws the loose threads of
+    /// cloth, and has finer linen and wool that is felted.
     pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
@@ -207,7 +211,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 8;
+pub const FILM_MODEL: u32 = 9;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
@@ -336,6 +340,12 @@ impl Settings {
     /// Whether cloth and wool tear like sheets that were pulled apart.
     pub fn stretches(&self) -> bool {
         self.film_model >= 8
+    }
+
+    /// Whether cloth is limp and wrinkles, its loose threads are drawn one by one, linen is finer,
+    /// and wool is felted.
+    pub fn limp(&self) -> bool {
+        self.film_model >= 9
     }
 
     /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.

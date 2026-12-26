@@ -124,6 +124,7 @@ tools! {
     ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false;
     ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false;
     ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false;
+    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false;
     WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false;
     WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true;
     WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false;
@@ -326,6 +327,7 @@ pub fn making(paper: usize) -> &'static [Tool] {
             ClothUneven,
             ClothNeps,
             ClothStretch,
+            ClothWrinkles,
             ClothBleed,
         ],
         "linen" => &[
@@ -335,6 +337,7 @@ pub fn making(paper: usize) -> &'static [Tool] {
             ClothGaps,
             ClothStraw,
             ClothStretch,
+            ClothWrinkles,
             ClothBleed,
         ],
         "wool" => &[
@@ -344,6 +347,7 @@ pub fn making(paper: usize) -> &'static [Tool] {
             WoolTangle,
             WoolColours,
             WoolPills,
+            ClothWrinkles,
         ],
         // Too smooth for a pattern to show.
         "gloss" => &[PaperGloss, PaperGrain],
@@ -489,15 +493,9 @@ impl Edit {
         self.film_model < 7 && self.get(Tool::LensAperture) < Tool::LensAperture.spec().max
     }
 
-    /// Whether film model 8 would change its sheet: the ringlets of curly wool, or big tears in what
-    /// stretches.
+    /// Whether it is on cloth from before film model 9, which changed all of it.
     pub fn has_older_cloth(&self) -> bool {
-        let id = paper_id(self.paper);
-        let curly = id == "wool" && self.get(Tool::WoolCurl) > Tool::WoolCurl.spec().initial;
-        let torn = matches!(id, "linen" | "cotton" | "wool")
-            && self.get(Tool::Border) > 0.0
-            && self.get(Tool::Tears) > 0.0;
-        self.film_model < 8 && (curly || torn)
+        self.film_model < 9 && matches!(paper_id(self.paper), "linen" | "cotton" | "wool")
     }
 
     /// The same settings in the current film model.
@@ -696,6 +694,7 @@ impl Edit {
                 straw: wide(Tool::ClothStraw),
                 stretch: wide(Tool::ClothStretch),
                 bleed: wide(Tool::ClothBleed),
+                wrinkles: wide(Tool::ClothWrinkles),
                 fluff: wide(Tool::WoolFluff),
                 length: wide(Tool::WoolLength),
                 curl: wide(Tool::WoolCurl),
@@ -871,9 +870,9 @@ impl Edit {
         if edit.film_model == 6 && !edit.has_older_lens() {
             edit.film_model = 7;
         }
-        // Likewise, only curly wool and torn cloth tell model 7 from 8.
-        if edit.film_model == 7 && !edit.has_older_cloth() {
-            edit.film_model = 8;
+        // Likewise, only cloth tells models 7 and 8 from 9.
+        if matches!(edit.film_model, 7 | 8) && !edit.has_older_cloth() {
+            edit.film_model = 9;
         }
         Some(edit)
     }
@@ -930,23 +929,24 @@ mod tests {
     }
 
     #[test]
-    fn edits_keep_their_cloth_if_it_is_curly_or_torn() {
-        let wool = PAPERS.iter().position(|paper| paper.id == "wool").unwrap() + 1;
-        for (paper, curl, model) in [(wool, 1.0, 8), (wool, 1.5, 7), (wool - 1, 1.5, 8)] {
-            let mut edit = Edit::default().with(Tool::WoolCurl, curl);
-            edit.paper = paper;
-            let mut saved = edit.save();
-            saved["filmModel"] = json!(7);
-            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
-        }
-        for (tears, model) in [(0.0, 8), (1.0, 7)] {
-            let mut edit = Edit::default()
-                .with(Tool::Border, 12.0)
-                .with(Tool::Tears, tears);
-            edit.paper = wool;
-            let mut saved = edit.save();
-            saved["filmModel"] = json!(7);
-            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
+    fn edits_keep_the_cloth_they_were_printed_on() {
+        for (id, own) in [
+            ("cotton", true),
+            ("linen", true),
+            ("wool", true),
+            ("fibre", false),
+        ] {
+            for model in [7, 8] {
+                let mut edit = Edit::default();
+                edit.paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
+                let mut saved = edit.save();
+                saved["filmModel"] = json!(model);
+                let opened = Edit::restore(&saved).unwrap();
+                let expected = if own { model } else { FILM_MODEL };
+                assert_eq!(opened.film_model, expected, "{id}");
+                assert_eq!(opened.has_older_cloth(), own, "{id}");
+                assert!(!opened.updated().has_older_cloth());
+            }
         }
     }
 
@@ -1052,7 +1052,7 @@ mod tests {
                 assert_eq!(Edit::restore(&edit.save()), Some(edit));
             }
         }
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use crate::edit::{Adjust, Edit, Lens};
 use crate::gain::{Gain, StoredGain};
-use crate::gpu::{INTERRUPTED, Reading, SUBMIT_FAILED, Submission};
+use crate::gpu::{INTERRUPTED, SUBMIT_FAILED, Submission};
 use crate::lens::LensLight;
 use crate::memo::{Memo, Recent};
 use crate::pipeline::{Image, Pipeline};
@@ -30,6 +30,8 @@ pub(crate) const MOUNT_SIZE: f64 = 254.0;
 pub(crate) const CORNER_PITCH: f64 = 0.12;
 const CREASE_PITCH: f64 = 0.08;
 const TEAR_PITCH: f64 = 0.16;
+/// Wrinkles are wide, so this shows about half of the print.
+const WRINKLE_PITCH: f64 = 0.3;
 
 /// What a close-up shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +45,8 @@ pub enum Subject {
     Tear,
     /// The middle of the print, where it is folded.
     Crease,
+    /// A large piece of the print, for its soft wrinkles.
+    Wrinkles,
     /// The same piece of a picture on prints of any size.
     Print,
     /// Grey steps from black to white.
@@ -98,6 +102,8 @@ impl Subject {
                 let dark = outline && 3 * x + y < 2 * width;
                 [if dark { DARK } else { PALE }; 3]
             }
+            // No outline, which would look like one more.
+            Self::Wrinkles => [PALE; 3],
             Self::Print | Self::Corner | Self::Tear | Self::Crease => {
                 [if 3 * x + 2 * y < 2 * width {
                     DARK
@@ -165,10 +171,21 @@ impl Subject {
     /// The edit without what would hide the point.
     fn edit(self, edit: &Edit) -> Edit {
         let mut own = *edit;
+        if self != Self::Wrinkles {
+            // They would shade what the others explain.
+            own.film.making.wrinkles = 0.0;
+        }
+        let edit = &own.clone();
         let film = &mut own.film;
         let quiet = film.grain.min(1e-4);
         match self {
             Self::Sheet { .. } => return edit.swatch(),
+            Self::Wrinkles => {
+                own = edit.swatch();
+                own.film.paper_texture = edit.film.paper_texture;
+                own.film.paper_size = MOUNT_SIZE;
+                return own;
+            }
             Self::Corner | Self::Tear | Self::Crease => {
                 own = edit.swatch();
                 own.film.paper_texture = edit.film.paper_texture;
@@ -279,16 +296,7 @@ impl Film {
         format: wgpu::TextureFormat,
         compiled: Option<&Path>,
     ) -> Result<Self, String> {
-        pollster::block_on(Self::opened(adapter, format, compiled))
-    }
-
-    /// [Self::new] for a browser, where nothing can wait.
-    pub async fn opened(
-        adapter: &wgpu::Adapter,
-        format: wgpu::TextureFormat,
-        compiled: Option<&Path>,
-    ) -> Result<Self, String> {
-        let pipeline = Pipeline::open(adapter, compiled).await?;
+        let pipeline = Pipeline::new(adapter, compiled)?;
         let presenter = Presenter::new(&pipeline.gpu, format);
         Ok(Self {
             pipeline,
@@ -564,6 +572,11 @@ impl Film {
                 let frame = (MOUNT_SIZE / CREASE_PITCH).round() as u32;
                 ([frame; 2], extent.map(|side| (frame - side) / 2))
             }
+            Subject::Wrinkles => {
+                let frame = (MOUNT_SIZE / WRINKLE_PITCH).round() as u32;
+                let frame = frame.max(extent[0]).max(extent[1]);
+                ([frame; 2], extent.map(|side| (frame - side) / 2))
+            }
             _ if whole => (extent, [0, 0]),
             _ => {
                 let frame = match subject {
@@ -674,33 +687,6 @@ impl Film {
 
     /// Renders a part of an export as RGB pixels.
     pub fn tile(&self, export: &Export, tile: &Tile) -> Result<Vec<u8>, String> {
-        let (mut image, area) = self.prepare_tile(export, tile)?;
-        let (edit, light) = (&export.edit, export.light.as_ref());
-        self.pipeline
-            .read_rgb(&mut image, edit, export.size, export.seed, area, light)
-    }
-
-    /// Like [Self::tile], without waiting for the GPU.
-    pub fn start_tile(&self, export: &Export, tile: &Tile) -> Result<Reading, String> {
-        let (mut image, area) = self.prepare_tile(export, tile)?;
-        let (edit, light) = (&export.edit, export.light.as_ref());
-        self.pipeline
-            .start_reading(&mut image, edit, export.size, export.seed, area, light)
-    }
-
-    /// Copies a part of a texture (left, top, width and height) of this device to the CPU.
-    pub fn start_reading(
-        &self,
-        texture: &wgpu::Texture,
-        area: [u32; 4],
-    ) -> Result<Reading, String> {
-        let gpu = &self.pipeline.gpu;
-        let (reading, _) = gpu.start_reading(self.encoder(), texture, area)?;
-        Ok(reading)
-    }
-
-    /// The pixels around a tile, and the part of their print to read.
-    fn prepare_tile(&self, export: &Export, tile: &Tile) -> Result<(Image, [u32; 4]), String> {
         let base = tile
             .pixels
             .as_ref()
@@ -732,7 +718,14 @@ impl Film {
             .region(image.origin, extent, export.size, image.roomy)
             .map_or(image.origin.map(|v| v as i32), |region| region.origin);
         let [left, top] = [(left, 0), (top, 1)].map(|(at, i)| at as i32 - inset - corner[i]);
-        Ok((image, [left as u32, top as u32, width, height]))
+        self.pipeline.read_rgb(
+            &mut image,
+            &export.edit,
+            export.size,
+            export.seed,
+            [left as u32, top as u32, width, height],
+            export.light.as_ref(),
+        )
     }
 
     /// Develops the photo. A live render follows a moving slider: it waits only for the one before
