@@ -4,7 +4,7 @@
 
 # Grainlegit
 
-**Turn a phone photo into a film print, from the grain to the frayed edge.**
+**Turn a phone photo into a film print you could almost pick up.**
 
 [![Latest release](https://img.shields.io/github/v/release/mir/grainlegit?label=release&color=5a6b2f)](https://github.com/mir/grainlegit/releases/latest)
 ![Android 16+](https://img.shields.io/badge/Android-16%2B-5a6b2f)
@@ -15,34 +15,47 @@
 
 </div>
 
-![Six prints of the same market on a dark table. Golden has a folded corner, Storm is a black-and-white print folded into quarters, Platinum and Palladium have ragged edges and brushed borders, Faded is on wrinkled linen with a fringe, and Gritty is on cotton](docs/readme/one-photo.webp)
+![Six prints of the same market, each on a pale table with a soft shadow. Golden and Vivid have bent corners, Storm is a folded black-and-white print with a black line around it, Platinum has brush strokes in its border, Faded is on wrinkled linen, and Dream is on wool](docs/readme/six-looks.webp)
 
-<p align="center"><sub>One photo and six looks, on a dark table.</sub></p>
+<p align="center"><sub>One photo, six looks. The lamp stands on the left.</sub></p>
 
-Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. **The grain isn't added to the picture. The picture is made of it.**
+Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. Then it puts the print on a table, beside a lamp. **The grain isn't added to the picture. The picture is made of it.**
 
-It all runs on your phone, as fast as you move a slider. The app has no internet permission, no account and no ads.
+It all runs on your phone and follows your finger. The app has no internet permission, no account and no ads.
 
 <p align="center">
-  <img src="docs/readme/tab-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. A fold crosses a corner of the picture">
-  <img src="docs/readme/tab-film.webp" width="24%" alt="The film stock picker with a large preview of Kodak Gold 200">
-  <img src="docs/readme/tab-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
-  <img src="docs/readme/tab-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
+  <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. The print has a fold across a corner and a soft shadow">
+  <img src="docs/readme/screen-film.webp" width="24%" alt="The film stock picker with a large preview of Kodak Gold 200">
+  <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
+  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
   <br>
   <sub>Looks, film, lens and print.</sub>
 </p>
 
 ## Twenty looks
 
-![A sheet with the same picture in all twenty looks, from Clean and Natural to Palladium and Antique. All but Clean have a border. Some have a faint fold, and some show linen, cotton or wool](docs/readme/twenty-looks.webp)
+![The same picture in all twenty looks, from Clean and Natural to Palladium and Antique. All but Clean are prints with a border. Some have a faint fold, and some are on linen, cotton or wool](docs/readme/every-look.webp)
 
-One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it. Every look but **Clean** has a border, and some have a soft fold, never in the same way on two photos.
+One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it. **Clean** leaves the photo as it is.
 
 ## The print
 
+### In the light of a lamp
+
+![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a clean cut edge with a rubbed spot, dust and a few hairs. Platinum has a soft, ragged edge and a gently bent corner. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](docs/readme/lamp-corners.webp)
+
+Every print lies beside a warm lamp. The light rakes over the surface, corners lift off the table, and there is some dust. The print looks as if it has been carried around for a while. How that shows depends on the material:
+
+- **Gloss** mirrors the window and shows every fine scratch. **Cinema** breaks the reflection up with its pebbles, and **Matte** hides most of it.
+- **Fibre** never dries flat, and its coating cracks where a corner was bent.
+- **Platinum** has no coating to scratch, only soft rag paper.
+- **Cotton**, **linen** and **wool** don't scratch or keep a bent corner. Dust sinks between the threads, and hairs cling to wool.
+
+None of it is a picture laid over yours. It is generated for each photo, so no two prints have the same dust, scratches or corners. There is nothing to set.
+
 ### Paper
 
-![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Cinema has fine pebbles. Matte has a much finer grain and a grey black. Platinum is soft and warm, and shows its cotton fibres](docs/readme/papers.webp)
+![The same door and wall on four papers, enlarged. Gloss is smooth, with a faint reflection in its black. Cinema has fine pebbles. Matte has a finer grain and a greyer black. Platinum is brown and soft](docs/readme/paper-surfaces.webp)
 
 - **Gloss**, **Cinema** and **Matte**: colour papers. Keep the silver in them for deep blacks and pale colours.
 - **Fibre**: black-and-white paper, from soft to hard.
@@ -50,7 +63,7 @@ One tap sets the film, the lens and the print. A slider makes the look weaker or
 
 ### Cloth
 
-![The same corner of an awning on three fabrics, enlarged. Cotton is an even grid. Linen is a denser weave with thick and thin threads. Wool is a felt of short, curly fibres](docs/readme/cloth.webp)
+![The same edge of an awning on three fabrics, enlarged. Cotton is an even grid. Linen has thick and thin threads. Wool is a felt of short, curly fibres](docs/readme/cloth-weaves.webp)
 
 - **Cotton**: fine and even.
 - **Linen**: thick and thin threads, with flecks of straw.
@@ -58,17 +71,13 @@ One tap sets the film, the lens and the print. A slider makes the look weaker or
 
 The app weaves the cloth thread by thread, a little differently for each photo, and the ink runs along the threads. **Wrinkles** go from ironed flat to crumpled.
 
-### Edges
+### Borders, folds and tears
 
-![Three corners, enlarged. Cotton and linen have a fringe of loose threads, and wool has a soft edge with a few long hairs](docs/readme/cloth-edges.webp)
+![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, linen parts along its threads, and wool pulls apart softly](docs/readme/tears-in-light.webp)
 
-The **Border** shows the whole sheet on a table. Make it wider or narrower, or turn it off. Cotton and linen fray, wool has a soft edge, and rag paper is ragged. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
+The **Border** shows the whole sheet on the table. Make it wider or narrower, or turn it off. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
 
-### Folds and tears
-
-![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, linen parts along its threads and leaves loose ends in the gap, and wool pulls apart softly](docs/readme/print-tears.webp)
-
-Fold a print in half, into quarters or across a corner, from a fresh crease to a worn split. Tear a print with a border in up to four places. If you don't like where it tore, move the slider again.
+**Fold** a print in half, into quarters or across a corner, from a fresh crease to a worn split. **Tear** a print with a border in up to four places. If you don't like where it tore, move the slider again.
 
 ## The film
 
@@ -104,13 +113,15 @@ While you move a slider, a small picture shows what it changes: the paper or clo
 
 ## Install
 
-You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**. Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest), open it on the phone and allow the installation. Updates keep your edits.
+You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**. Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest), open it on the phone and allow the installation.
+
+Updates keep your edits, and prints that you saved before keep their old light. To put one beside the lamp, tap **Older light** in its Print tab.
 
 The app has been tested only on the Xiaomi 17 Ultra (Snapdragon 8 Elite Gen 5). TalkBack doesn't work yet.
 
 ## How real is it?
 
-The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where there are any. The rest is estimated or tuned by eye, including the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
+The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where there are any. The rest is estimated or tuned by eye, including the lamp, the dust, the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
 
 ## For developers
 

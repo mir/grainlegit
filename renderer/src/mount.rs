@@ -8,6 +8,7 @@
 
 use crate::darkroom;
 use crate::edit::Edit;
+use crate::lamp;
 use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
 use crate::settings::Settings;
@@ -45,6 +46,8 @@ pub struct Mount {
     pub wear: f64,
     /// What it lies on, as a place in [GROUNDS].
     pub ground: u32,
+    /// Whether a warm lamp lights it from the side, and dust and slight marks show on it.
+    pub lit: bool,
 }
 
 impl Default for Mount {
@@ -59,6 +62,7 @@ impl Default for Mount {
             thickness: 1.0,
             wear: 0.35,
             ground: 0,
+            lit: false,
         }
     }
 }
@@ -163,7 +167,7 @@ impl Region {
 impl Edit {
     fn has_mount(&self) -> bool {
         let folded = self.mount.folds > 0 && self.film.creases();
-        self.film.mounts() && (self.mount.border > 0.0 || folded)
+        self.film.mounts() && (self.mount.border > 0.0 || folded || self.mount.lit)
     }
 
     /// Pixels that a frame of this size gets on each side for the border and what the sheet lies on.
@@ -192,14 +196,16 @@ impl Edit {
         ((WIDEST + TABLE) / pitch).ceil() as u32
     }
 
-    /// Pixels that loose threads stray to the side; see wear.wgsl.
+    /// Pixels to the side that loose threads stray, or that the rim of a lit sheet depends on; see
+    /// wear.wgsl and lamp.wgsl.
     pub(crate) fn strays(&self, frame: [u32; 2]) -> u32 {
         let Some(paper) = paper(&self.film).filter(|_| self.has_mount()) else {
             return 0;
         };
         let [.., fray] = body(kind(paper), yarn(paper, &self.film), &self.film);
         let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film);
-        (1.05 * fray / pitch).ceil() as u32
+        let rim = if self.mount.lit { 0.5 } else { 0.0 };
+        ((1.05 * fray).max(rim) / pitch).ceil() as u32 + u32::from(self.mount.lit)
     }
 
     /// Size of the finished picture for a frame of this size.
@@ -289,6 +295,7 @@ pub struct Mounting {
     /// Light from what it lies on, and from its inside where it is torn.
     ground: [f32; 4],
     core: [f32; 4],
+    pub lamp: Option<lamp::Params>,
 }
 
 impl Params {
@@ -313,14 +320,14 @@ impl Mounting {
 }
 
 /// Random numbers that stay the same for a seed.
-struct Dice(u64);
+pub struct Dice(u64);
 
 impl Dice {
-    fn new(seed: u64, turn: u32, layer: u64) -> Self {
+    pub fn new(seed: u64, turn: u32, layer: u64) -> Self {
         Self(seed ^ (u64::from(turn) << 32) ^ layer.wrapping_mul(0x9e37_79b9_7f4a_7c15))
     }
 
-    fn bits(&mut self) -> u64 {
+    pub fn bits(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -328,11 +335,11 @@ impl Dice {
         z ^ (z >> 31)
     }
 
-    fn unit(&mut self) -> f64 {
+    pub fn unit(&mut self) -> f64 {
         (self.bits() >> 11) as f64 / (1_u64 << 53) as f64
     }
 
-    fn between(&mut self, low: f64, high: f64) -> f64 {
+    pub fn between(&mut self, low: f64, high: f64) -> f64 {
         low + self.unit() * (high - low)
     }
 
@@ -736,6 +743,8 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         Some(BorderStyle::Brushed) => 2,
     };
     let floats = |values: [f64; 2]| values.map(|value| value as f32);
+    // Each look has folds of its own, and so dust of its own.
+    let mut dust = Dice::new(seed, mount.folded, 20);
     let seed = seed ^ crate::emulsion::PRINT_SEED_MASK;
     let params = Params {
         size: floats(size),
@@ -769,11 +778,17 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         marks,
         rips,
     };
+    let ground = [red, green, blue, 0.0];
+    let core = core(kind);
+    let lamp = mount
+        .lit
+        .then(|| lamp::Params::new(&mut dust, size, wide, &paper.material, ground, core));
     Some(Mounting {
         region,
         params,
-        ground: [red, green, blue, 0.0],
-        core: core(kind),
+        ground,
+        core,
+        lamp,
     })
 }
 

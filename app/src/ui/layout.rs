@@ -650,13 +650,14 @@ impl Ui {
         // Model 2 has the current film and lens, except for its development, but its papers were
         // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets. Up to
         // model 6, the faults of the lens are weaker, and up to model 8, cloth has no wrinkles or
-        // loose threads.
+        // loose threads. Up to model 9, prints have no lamp beside them.
         let made = match (edit.film_model, self.state.panel) {
             (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
             (2..6, Panel::Print) if edit.paper > 0 => Some("Older paper"),
             (2..5, Panel::Film) if edit.get(Tool::Development) != 0.0 => Some("Older development"),
             (2..7, Panel::Lens) => Some("Older lens"),
             (6..FILM_MODEL, Panel::Print) if edit.has_older_cloth() => Some("Older cloth"),
+            (6..FILM_MODEL, Panel::Print) if edit.has_older_light() => Some("Older light"),
             _ => None,
         };
         if let Some(made) = made {

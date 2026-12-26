@@ -424,11 +424,11 @@ pub struct Params {
     grain: f32,
     single: u32,
     /// Light from the room that the surface mirrors.
-    room: f32,
+    pub room: f32,
     /// Noise cells per pixel and slope, of two octaves.
     texture: [[f32; 2]; 2],
-    roughness: f32,
-    sheen: f32,
+    pub roughness: f32,
+    pub sheen: f32,
     glint: f32,
     /// How much the slope of the surface shades the picture under it.
     shading: f32,

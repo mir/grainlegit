@@ -152,9 +152,9 @@ At f/5.6 the default lens is completely clean.
 
 ## A print on real paper
 
-![The same corner of an awning on four papers, enlarged. Gloss is smooth with a deep black. Cinema has fine pebbles. Matte has a much finer grain and a grey black. Platinum is soft and warm, and shows its cotton fibres](readme/papers.webp)
+![The same door and wall on four papers, enlarged. Gloss is smooth, with a faint reflection in its black. Cinema has fine pebbles. Matte has a finer grain and a greyer black. Platinum is brown and soft](readme/paper-surfaces.webp)
 
-<p align="center"><sub>A piece of a 25 cm print about 13 mm wide. The blacks are different because the surfaces are.</sub></p>
+<p align="center"><sub>A piece of a print about 19 mm wide. The blacks are different because the surfaces are.</sub></p>
 
 A screen makes black by switching off. Paper can't. Its deepest black still mirrors some of the light in the room, its white is only as bright as the sheet, and light wanders around inside it. Those small losses are much of what makes a print feel like an object, so the app follows the light through all of them:
 
@@ -205,9 +205,9 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 
 ## Prints on cloth
 
-![The same corner of an awning on three fabrics, enlarged. Cotton is an even grid. Linen is a denser weave with thick and thin threads. Wool is a felt of short, curly fibres](readme/cloth.webp)
+![The same edge of an awning on three fabrics, enlarged. Cotton is an even grid. Linen has thick and thin threads. Wool is a felt of short, curly fibres](readme/cloth-weaves.webp)
 
-<p align="center"><sub>A piece of a 25 cm print about 20 mm wide, on cotton, linen and wool.</sub></p>
+<p align="center"><sub>A piece of a print about 19 mm wide, on cotton, linen and wool.</sub></p>
 
 These are not photos of cloth laid over yours either. Each one is made the way the real one is, flaws included:
 
@@ -242,9 +242,11 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ## Borders, edges and folds
 
-![Three corners, enlarged. Cotton and linen have a fringe of loose threads, and wool has a soft edge with a few long hairs](readme/cloth-edges.webp)
+![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a clean cut edge with a rubbed spot, dust and a few hairs. Platinum has a soft, ragged edge and a gently bent corner. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](readme/lamp-corners.webp)
 
 A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Every look but Clean comes with a border, at the middle of the slider. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+
+A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. It has no sliders. Prints that you saved before keep their old light until you tap **Older light**.
 
 What the edge looks like depends on the sheet:
 
@@ -352,6 +354,7 @@ Grainlegit takes the physics seriously, but it is a model. Here is where it stop
 - **The papers share two sets of measurements.** Colour papers have the curves, dyes and colour sensitivity of Kodak's charts for Portra Endura, and silver papers the curves of Ilford's data sheet. All colour films print with the dyes of Portra 400. The tint, surface and scatter of each paper were tuned by eye, and so were the contrast of the colour papers and the filters.
 - **The sheets follow the steps of a paper mill, not its physics.** Fibres are as wide as real cotton, and the relief is as high as that of measured photographic papers. Which paper gets which relief, and how unevenly a brush coats, are estimates.
 - **Cloth is partly judged by eye.** The spacing of linen and cotton threads was measured on scans of real cloth. How strongly a gap darkens is an estimate.
+- **The lamp, dust and marks are chosen by eye.** So is how each material reacts to them. Nothing about them was measured.
 - **Bleach bypass borrows from cinema film.** Its amount is measured there, but not on paper, and its grain is a guess.
 - **There is no cross-processing.** We found no measurements of slide film in the wrong developer, so it would only be a filter.
 - **Platinum follows its chemistry, but not all of it is measured.** The browns in the middle tones come from photographs of step tablets. Substances don't move between neighbouring points of the paper.

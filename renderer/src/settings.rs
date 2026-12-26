@@ -211,7 +211,7 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 9;
+pub const FILM_MODEL: u32 = 10;
 
 #[derive(Deserialize, Serialize)]
 pub struct Stock {

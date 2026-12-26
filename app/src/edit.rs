@@ -498,6 +498,11 @@ impl Edit {
         self.film_model < 9 && matches!(paper_id(self.paper), "linen" | "cotton" | "wool")
     }
 
+    /// Whether it is a print from before film model 10, which put a lamp beside all of them.
+    pub fn has_older_light(&self) -> bool {
+        self.film_model < 10 && self.paper > 0
+    }
+
     /// The same settings in the current film model.
     pub fn updated(&self) -> Self {
         Self {
@@ -757,6 +762,7 @@ impl Edit {
             thickness: wide(Tool::FoldThickness),
             wear: wide(Tool::FoldWear),
             ground: mounted.ground,
+            lit: self.film_model >= 10,
         };
         Native {
             film,
@@ -874,6 +880,10 @@ impl Edit {
         if matches!(edit.film_model, 7 | 8) && !edit.has_older_cloth() {
             edit.film_model = 9;
         }
+        // And only prints tell model 9 from 10.
+        if edit.film_model == 9 && !edit.has_older_light() {
+            edit.film_model = 10;
+        }
         Some(edit)
     }
 }
@@ -942,11 +952,27 @@ mod tests {
                 let mut saved = edit.save();
                 saved["filmModel"] = json!(model);
                 let opened = Edit::restore(&saved).unwrap();
-                let expected = if own { model } else { FILM_MODEL };
+                let expected = if own { model } else { 9 };
                 assert_eq!(opened.film_model, expected, "{id}");
                 assert_eq!(opened.has_older_cloth(), own, "{id}");
                 assert!(!opened.updated().has_older_cloth());
             }
+        }
+    }
+
+    #[test]
+    fn prints_keep_the_light_they_were_saved_with() {
+        for (paper, model) in [(0, FILM_MODEL), (1, 9)] {
+            let mut edit = Edit::plain();
+            edit.paper = paper;
+            assert!(edit.native().mount.lit);
+            let mut saved = edit.save();
+            saved["filmModel"] = json!(9);
+            let opened = Edit::restore(&saved).unwrap();
+            assert_eq!(opened.film_model, model);
+            assert_eq!(opened.has_older_light(), paper > 0);
+            assert_eq!(opened.native().mount.lit, paper == 0);
+            assert!(opened.updated().native().mount.lit);
         }
     }
 
