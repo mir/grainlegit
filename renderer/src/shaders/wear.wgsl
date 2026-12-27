@@ -59,10 +59,11 @@ struct Mount {
     exposed: u32,
     // Not zero if this comes after limp.wgsl.
     limp: u32,
-    unused: u32,
+    // How deep a fold is, from flat (0) to its own depth (1).
+    crease: f32,
     // Slight damage at the sides: the side and four times the kind, the place along it, the depth
     // and the lean. Below zero there is none.
-    marks: array<vec4<f32>, 10>,
+    marks: array<vec4<f32>, 15>,
     rips: array<Rip, 4>,
 }
 
@@ -114,7 +115,7 @@ fn damaged(p: vec2<f32>, whole: f32) -> Edge {
     // It bends without a sharp ridge.
     let soft = info.kind == RAG;
     let cut = vec4(p + info.wide, info.size + info.wide - p);
-    for (var i = 0; i < 10; i++) {
+    for (var i = 0; i < 15; i++) {
         let mark = info.marks[i];
         if mark.x < 0.0 { break; }
         let side = i32(mark.x) % 4;
@@ -715,10 +716,10 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
         let w = info.bend * (1.0 + 0.35 * creased(vec2(f.t / 34.0, 40.0 + f32(i))));
         let u = f.at / w;
         // The halves do not lie flat again.
-        bent += f.across * clamp(u, -1.0, 1.0) * 0.049 * exp(-abs(f.at) / 75.0);
+        bent += info.crease * f.across * clamp(u, -1.0, 1.0) * 0.049 * exp(-abs(f.at) / 75.0);
         if abs(u) > 9.0 { continue; }
         // Cloth is limp, and does not keep a sharp ridge.
-        bent += f.across * u * exp(0.5 - 0.5 * u * u) * select(0.5, 0.2, cloth) * min(1.0, inverseSqrt(info.bend));
+        bent += info.crease * f.across * u * exp(0.5 - 0.5 * u * u) * select(0.5, 0.2, cloth) * min(1.0, inverseSqrt(info.bend));
         // It gives way first at the edge of the sheet, and where another fold crosses it.
         var ends = exp(-max(d, 0.0) / 6.0);
         if info.folds == 2u { ends += exp(-abs(folds[1u - i].at) / 3.0); }

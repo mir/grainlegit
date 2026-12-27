@@ -3,8 +3,8 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    AGING, Adjust, Clouds, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, Negative,
-    PAPERS, Printing, Scan, Settings, Subject, auto_grain_size, negative_stocks,
+    AGING, Adjust, Clouds, Edit as Native, FILTERS, FOLDS, Lens, Making, Mount, Negative, PAPERS,
+    Printing, Scan, Settings, Subject, Table, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -33,6 +33,18 @@ pub struct Spec {
     /// Its name in a panel that says what it belongs to.
     pub chip: &'static str,
     pub shows: Shows,
+    pub follows: Follows,
+}
+
+/// How a setting moves with the strength of a look.
+#[derive(Clone, Copy)]
+pub enum Follows {
+    /// From nothing.
+    Grows,
+    /// From this value, by as many times for each step.
+    From(f32),
+    /// Not at all: it says what kind of thing the look has, or it is not about the look.
+    Stays,
 }
 
 /// What appears above a slider while it moves.
@@ -64,8 +76,20 @@ macro_rules! shows {
     };
 }
 
+macro_rules! follows {
+    (Grows) => {
+        Follows::Grows
+    };
+    (Stays) => {
+        Follows::Stays
+    };
+    (From($weakest:literal)) => {
+        Follows::From($weakest)
+    };
+}
+
 macro_rules! tools {
-    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal $(as $chip:literal)? => $shows:ident $(($what:tt))?;)*) => {
+    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal $(as $chip:literal)? => $shows:ident $(($what:tt))?, $follows:ident $(($weakest:literal))?;)*) => {
         /// The names are part of the saved format.
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Tool { $($name),* }
@@ -79,6 +103,7 @@ macro_rules! tools {
                         name: stringify!($name), title: $title, min: $min, max: $max, initial: $initial,
                         steps: $steps, unit: $unit, logarithmic: $log,
                         chip: chip(&[$title $(, $chip)?]), shows: shows!($shows $(($what))?),
+                        follows: follows!($follows $(($weakest))?),
                     } }),*
                 }
             }
@@ -87,96 +112,105 @@ macro_rules! tools {
 }
 
 // Name, title, least, most, usual, steps, unit, whether it is logarithmic, its name in a panel if that
-// is another one, and what it shows. A new one also needs its line in [Edit::native], and its place in
+// is another one, what it shows, and how it follows the strength of a look. A new one also needs its line in [Edit::native], and its place in
 // a section in controls.rs.
 tools! {
-    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false => Chart(Greys);
-    Brightness "Brightness" -1.0 1.0 0.0 40 "" false => Chart(Greys);
-    Highlights "Highlights" -1.0 1.0 0.0 40 "" false => Chart(Greys);
-    Shadows "Shadows" -1.0 1.0 0.0 40 "" false => Chart(Greys);
-    Contrast "Contrast" -1.0 1.0 0.0 40 "" false => Chart(Greys);
-    Whites "Whites" -1.0 1.0 0.0 40 "" false => Chart(Greys);
-    Blacks "Blacks" -1.0 1.0 0.0 40 "" false => Chart(Greys);
-    Curves "Curves" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    Temperature "Temperature" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    Tint "Tint" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    Saturation "Saturation" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false => Chart(Lines);
-    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false as "Exposure" => Chart(Greys);
-    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false as "Strength" => Chart(Colours);
-    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false => Chart(Wall);
-    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false => Chart(Wall);
-    LensGlow "Glow" 0.0 1.0 0.30 100 "" false => Chart(Lamps);
-    LensHaze "Haze" 0.0 0.12 0.03 12 "" false => Chart(Window);
-    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false => Chart(Mosaic);
-    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false as "Warmth" => Chart(Wall);
-    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false as "Saturation" => Chart(Mosaic);
-    LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false => Chart(Lamps);
-    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false as "Amount" => Chart(Grain);
-    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true as "Size" => Chart(Grain);
-    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false as "Colour" => Chart(Grain);
-    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false as "Strength" => Chart(Grain);
-    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Grain);
-    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false => Chart(Grain);
-    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false => Chart(Grain);
-    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true as "Red size" => Chart(Grain);
-    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true as "Green size" => Chart(Grain);
-    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true as "Blue size" => Chart(Grain);
-    Development "Development" -2.0 2.0 0.0 80 "" false => Chart(Greys);
-    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false => Chart(Lines);
-    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false => Chart(Grain);
-    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false as "Strength" => Chart(Colours);
-    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false as "Contrast" => Chart(Greys);
-    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false as "Brightness" => Chart(Greys);
-    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false as "Blacks" => Chart(Greys);
-    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Colours);
-    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false as "Texture" => CloseUp(0.03);
-    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false as "Surface" => CloseUp(0.03);
-    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false as "Grain" => CloseUp(0.0175);
-    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false => Chart(Print);
-    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false => Chart(Greys);
-    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false => Chart(Greys);
-    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false => Chart(Colours);
-    PaperPress "Press" -1.0 1.0 0.0 40 "" false => CloseUp(0.03);
-    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false => CloseUp(0.16);
-    Border "Border" 0.0 20.0 0.0 40 " mm" false as "Width" => Chart(Corner);
-    Tears "Big tears" 0.0 4.0 1.0 4 "" false => Chart(Tear);
-    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true => Chart(Crease);
-    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false => Chart(Crease);
-    Dust "Dust" 0.0 5.0 1.0 50 "×" false => Chart(Dust);
-    Age "Age" 0.0 1.0 0.5 50 "" false => Photo;
-    ClothAge "Age" 0.0 1.0 0.0 50 "" false => Photo;
-    Yellowing "Yellowing depth" 0.0 1.0 0.2 50 "" false => Photo;
-    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
-    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false => CloseUp(0.05);
-    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
-    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05);
-    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false => CloseUp(0.025);
-    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05);
-    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
-    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01);
-    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false => Chart(Wrinkles);
-    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false => CloseUp(0.03);
-    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true => CloseUp(0.025);
-    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false => CloseUp(0.0175);
-    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false => CloseUp(0.025);
-    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
-    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false => CloseUp(0.1);
-    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
-    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
-    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
-    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false => CloseUp(0.0175);
-    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
-    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.05);
-    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01);
-    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false => Chart(Colours);
-    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false => Photo;
-    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false => Photo;
-    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false => Photo;
-    Stock "Stock" -1.0 1.0 0.0 40 "" false => Chart(Colours);
-    Format "Format" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false => Chart(Greys), Stays;
+    Brightness "Brightness" -1.0 1.0 0.0 40 "" false => Chart(Greys), Stays;
+    Highlights "Highlights" -1.0 1.0 0.0 40 "" false => Chart(Greys), Stays;
+    Shadows "Shadows" -1.0 1.0 0.0 40 "" false => Chart(Greys), Stays;
+    Contrast "Contrast" -1.0 1.0 0.0 40 "" false => Chart(Greys), Stays;
+    Whites "Whites" -1.0 1.0 0.0 40 "" false => Chart(Greys), Stays;
+    Blacks "Blacks" -1.0 1.0 0.0 40 "" false => Chart(Greys), Stays;
+    Curves "Curves" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    Temperature "Temperature" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    Tint "Tint" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    Saturation "Saturation" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false => Chart(Lines), Stays;
+    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false as "Exposure" => Chart(Greys), Grows;
+    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false as "Strength" => Chart(Colours), Grows;
+    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false => Chart(Wall), From(5.6);
+    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false => Chart(Wall), Stays;
+    LensGlow "Glow" 0.0 1.0 0.30 100 "" false => Chart(Lamps), Grows;
+    LensHaze "Haze" 0.0 0.12 0.03 12 "" false => Chart(Window), Stays;
+    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false => Chart(Mosaic), Stays;
+    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false as "Warmth" => Chart(Wall), Stays;
+    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false as "Saturation" => Chart(Mosaic), Stays;
+    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false as "Amount" => Chart(Grain), Grows;
+    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true as "Size" => Chart(Grain), From(0.5);
+    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false as "Colour" => Chart(Grain), Stays;
+    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false as "Strength" => Chart(Grain), Stays;
+    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Grain), Stays;
+    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false => Chart(Grain), Stays;
+    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false => Chart(Grain), Stays;
+    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true as "Red size" => Chart(Grain), Stays;
+    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true as "Green size" => Chart(Grain), Stays;
+    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true as "Blue size" => Chart(Grain), Stays;
+    Development "Development" -2.0 2.0 0.0 80 "" false => Chart(Greys), Grows;
+    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false => Chart(Lines), Stays;
+    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false => Chart(Grain), Stays;
+    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false as "Strength" => Chart(Colours), Grows;
+    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false as "Contrast" => Chart(Greys), Grows;
+    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false as "Brightness" => Chart(Greys), Grows;
+    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false as "Blacks" => Chart(Greys), Grows;
+    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Colours), Grows;
+    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false as "Texture" => CloseUp(0.03), Grows;
+    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false as "Surface" => CloseUp(0.03), Stays;
+    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false as "Grain" => CloseUp(0.0175), Stays;
+    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false => Chart(Print), Stays;
+    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false => Chart(Greys), Stays;
+    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false => Chart(Greys), Stays;
+    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false => Chart(Colours), Stays;
+    PaperPress "Press" -1.0 1.0 0.0 40 "" false => CloseUp(0.03), Stays;
+    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false => CloseUp(0.16), Stays;
+    Border "Border" 0.0 20.0 0.0 40 " mm" false as "Width" => Chart(Corner), Grows;
+    TableLight "Table brightness" 0.0 1.0 0.913_725_5 255 "" false as "Brightness" => Photo, Stays;
+    TableWarmth "Table temperature" -1.0 1.0 0.15 40 "" false as "Temperature" => Photo, Stays;
+    TableColour "Table colour" 0.0 1.0 0.0 50 "" false as "Colour" => Photo, Stays;
+    TableHue "Table hue" 0.0 360.0 250.0 72 "°" false as "Hue" => Photo, Stays;
+    WearMarks "Wear marks" 0.0 3.0 1.0 60 "×" false => Chart(Corner), Grows;
+    Tears "Big tears" 0.0 4.0 1.0 4 "" false => Chart(Tear), Stays;
+    TearLength "Tear depth" 0.0 2.0 1.0 40 "×" false => Chart(Tear), Grows;
+    TearWidth "Tear width" 0.0 3.0 1.0 60 "×" false => Chart(Tear), Stays;
+    TornEdge "Torn edge" 0.0 3.0 1.0 60 "×" false => Chart(Tear), Stays;
+    BentCorners "Bent corners" 0.0 2.0 1.0 40 "×" false => Chart(Corner), Stays;
+    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true => Chart(Crease), Grows;
+    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false => Chart(Crease), Grows;
+    Dust "Dust" 0.0 5.0 1.0 50 "×" false => Chart(Dust), Grows;
+    LampLight "Lamp" 0.0 1.0 1.0 20 "" false => Photo, Grows;
+    Age "Age" 0.0 1.0 0.5 50 "" false => Photo, Stays;
+    ClothAge "Age" 0.0 1.0 0.0 50 "" false => Photo, Stays;
+    Yellowing "Yellowing depth" 0.0 1.0 0.2 50 "" false => Photo, Stays;
+    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03), Stays;
+    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false => CloseUp(0.05), Stays;
+    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1), Stays;
+    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05), Stays;
+    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false => CloseUp(0.025), Stays;
+    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05), Stays;
+    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1), Stays;
+    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01), Stays;
+    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false => Chart(Wrinkles), Stays;
+    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false => CloseUp(0.03), Stays;
+    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true => CloseUp(0.025), Stays;
+    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false => CloseUp(0.0175), Stays;
+    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false => CloseUp(0.025), Stays;
+    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03), Stays;
+    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false => CloseUp(0.1), Stays;
+    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03), Stays;
+    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03), Stays;
+    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03), Stays;
+    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false => CloseUp(0.0175), Stays;
+    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03), Stays;
+    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.05), Stays;
+    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01), Stays;
+    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false => Chart(Colours), Stays;
+    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false => Photo, Stays;
+    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false => Photo, Stays;
+    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false => Photo, Stays;
+    Stock "Stock" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
+    Format "Format" -1.0 1.0 0.0 40 "" false => Chart(Colours), Stays;
 }
 
 /// Rounds halves up, as Kotlin does.
@@ -199,6 +233,29 @@ fn decimals(value: f32, digits: usize) -> String {
     }
 }
 
+/// What a hue in OKLCh is called.
+fn hue_name(hue: f32) -> &'static str {
+    const NAMES: [(f32, &str); 9] = [
+        (10.0, "Pink"),
+        (40.0, "Red"),
+        (75.0, "Orange"),
+        (115.0, "Yellow"),
+        (165.0, "Green"),
+        (220.0, "Teal"),
+        (275.0, "Blue"),
+        (320.0, "Violet"),
+        (361.0, "Pink"),
+    ];
+    let named = NAMES.iter().find(|(end, _)| hue < *end);
+    named.map_or("Pink", |(_, name)| name)
+}
+
+/// The glow that a lens has at an aperture.
+pub(crate) fn usual_glow(aperture: f32) -> f32 {
+    let stops = (aperture / Tool::LensAperture.spec().min).log2();
+    Tool::LensGlow.spec().initial * (1.0 - stops).clamp(0.0, 1.0).powi(2)
+}
+
 impl Tool {
     pub fn display(self, value: f32) -> String {
         let spec = self.spec();
@@ -209,9 +266,13 @@ impl Tool {
             Tool::GrainTone if value < -0.005 => format!("Shadows {}%", round(-value * 100.0)),
             Tool::GrainTone if value > 0.005 => format!("Highlights {}%", round(value * 100.0)),
             Tool::GrainTone => "Even".into(),
-            Tool::PaperTone if value < -0.005 => format!("Cool {}%", round(-value * 100.0)),
-            Tool::PaperTone if value > 0.005 => format!("Warm {}%", round(value * 100.0)),
-            Tool::PaperTone => "Neutral".into(),
+            Tool::PaperTone | Tool::TableWarmth if value < -0.005 => {
+                format!("Cool {}%", round(-value * 100.0))
+            }
+            Tool::PaperTone | Tool::TableWarmth if value > 0.005 => {
+                format!("Warm {}%", round(value * 100.0))
+            }
+            Tool::PaperTone | Tool::TableWarmth => "Neutral".into(),
             Tool::PaperBlack if value < -0.005 => format!("Deep {}%", round(-value * 100.0)),
             Tool::PaperBlack if value > 0.005 => format!("Faded {}%", round(value * 100.0)),
             Tool::PaperGloss if value < -0.005 => format!("Matte {}%", round(-value * 100.0)),
@@ -221,8 +282,18 @@ impl Tool {
             Tool::PaperPress if value > 0.005 => format!("Rough {}%", round(value * 100.0)),
             Tool::PaperPress => "As made".into(),
             Tool::Border if value == 0.0 => "Off".into(),
-            Tool::Tears | Tool::Dust if value == 0.0 => "None".into(),
+            Tool::Tears
+            | Tool::Dust
+            | Tool::WearMarks
+            | Tool::BentCorners
+            | Tool::TornEdge
+            | Tool::TableColour
+                if value == 0.0 =>
+            {
+                "None".into()
+            }
             Tool::Age | Tool::ClothAge if value == 0.0 => "New".into(),
+            Tool::TableHue => format!("{} {}°", hue_name(value), round(value)),
             Tool::Tears => decimals(value, 0),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
@@ -230,13 +301,21 @@ impl Tool {
         }
     }
 
-    /// Whether it is about the print as an object. A look has folds of its own, but the border, the
-    /// number of tears, the dust and the age stay when it changes.
+    /// Whether it is about the print as an object. What was set by hand stays with the next look.
     pub fn mounts(self) -> bool {
         matches!(
             self,
             Tool::Border
+                | Tool::TableLight
+                | Tool::TableWarmth
+                | Tool::TableColour
+                | Tool::TableHue
+                | Tool::WearMarks
                 | Tool::Tears
+                | Tool::TearLength
+                | Tool::TearWidth
+                | Tool::TornEdge
+                | Tool::BentCorners
                 | Tool::FoldThickness
                 | Tool::FoldWear
                 | Tool::Dust
@@ -315,15 +394,43 @@ pub struct Mounted {
     pub folded: u32,
     /// Changes with every move of the slider for tears.
     pub torn: u32,
-    pub ground: u32,
+    pub handled: u32,
+    pub dusted: u32,
+    pub sheet: u32,
     pub aging: u32,
     pub aging_turn: u32,
 }
 
+impl Mounted {
+    /// Makes the print anew: another sheet, with other marks, dust, tears, places of its folds and
+    /// damage of its years.
+    pub fn roll(&mut self, turn: u32) {
+        self.folded = turn;
+        self.torn = turn;
+        self.handled = turn;
+        self.dusted = turn;
+        self.sheet = turn;
+        self.aging_turn = turn;
+    }
+
+    /// The highest turn that it has.
+    pub fn turn(&self) -> u32 {
+        let turns = [
+            self.folded,
+            self.torn,
+            self.handled,
+            self.dusted,
+            self.sheet,
+            self.aging_turn,
+        ];
+        turns.into_iter().fold(0, u32::max)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
-    /// Only values that differ from their default.
-    values: BTreeMap<Tool, f32>,
+    /// Only what was changed by hand. The rest comes from the look; see [Edit::base].
+    pub(crate) values: BTreeMap<Tool, f32>,
     /// Zero is the generic negative.
     pub stock: usize,
     pub format: usize,
@@ -333,6 +440,8 @@ pub struct Edit {
     pub paper: usize,
     /// The look that it began with, as its place in [LOOKS].
     pub(crate) look: Option<usize>,
+    /// Whether it is from before looks had wear of their own.
+    pub(crate) older: bool,
     pub balance: [f32; 3],
     /// RGB, red, green and blue, each at five fixed points.
     pub curves: [[f32; 5]; 4],
@@ -340,6 +449,17 @@ pub struct Edit {
     pub mounted: Mounted,
     pub stock_grain_mix: bool,
 }
+
+/// Settings that change the tones of film and paper.
+const TONES: [Tool; 7] = [
+    Tool::CameraExposure,
+    Tool::Development,
+    Tool::PaperContrast,
+    Tool::PaperBrightness,
+    Tool::PaperBlack,
+    Tool::PaperTone,
+    Tool::PaperSilver,
+];
 
 pub const NEUTRAL_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
@@ -522,6 +642,7 @@ impl Edit {
             filter: 0,
             paper: 0,
             look: None,
+            older: false,
             balance: [1.0; 3],
             curves: [NEUTRAL_CURVE; 4],
             geometry: Geometry::default(),
@@ -563,10 +684,7 @@ impl Edit {
         let spec = tool.spec();
         match tool {
             Tool::StockStrength => spec.initial * self.top(tool) / spec.max,
-            Tool::LensGlow => {
-                let aperture = self.get(Tool::LensAperture) / Tool::LensAperture.spec().min;
-                spec.initial * (1.0 - aperture.log2()).clamp(0.0, 1.0).powi(2)
-            }
+            Tool::LensGlow => usual_glow(self.get(Tool::LensAperture)),
             _ => spec.initial,
         }
     }
@@ -576,12 +694,22 @@ impl Edit {
             // A strength may have been saved before its stock's range was capped.
             Some(value) if tool == Tool::StockStrength => value.min(self.top(tool)),
             Some(value) => *value,
-            None => self.initial(tool),
+            None => self.base(tool),
         }
     }
 
+    /// What it was set to by hand.
+    pub fn own(&self, tool: Tool) -> Option<f32> {
+        self.values.contains_key(&tool).then(|| self.get(tool))
+    }
+
+    /// Gives a setting back to the look.
+    pub fn forget(&mut self, tool: Tool) {
+        self.values.remove(&tool);
+    }
+
     pub fn set(&mut self, tool: Tool, value: f32) {
-        if value == self.initial(tool) {
+        if value == self.base(tool) {
             self.values.remove(&tool);
         } else {
             self.values.insert(tool, value);
@@ -590,23 +718,16 @@ impl Edit {
 
     /// Without what else changes the tones, which could hide what this tool does.
     pub fn alone(&self, tool: Tool) -> Self {
-        const TONES: [Tool; 7] = [
-            Tool::CameraExposure,
-            Tool::Development,
-            Tool::PaperContrast,
-            Tool::PaperBrightness,
-            Tool::PaperBlack,
-            Tool::PaperTone,
-            Tool::PaperSilver,
-        ];
         let mut edit = self.clone();
         edit.balance = Self::plain().balance;
         edit.curves = [NEUTRAL_CURVE; 4];
-        edit.values.retain(|&other, _| {
+        for &other in Tool::ALL {
             // A look is made of tones.
             let tones = tool != Tool::LookStrength && TONES.contains(&other);
-            other == tool || !(other.adjusts() || tones)
-        });
+            if other != tool && (other.adjusts() || tones) {
+                edit.set(other, other.spec().initial);
+            }
+        }
         edit
     }
 
@@ -617,10 +738,6 @@ impl Edit {
 
     pub fn with_stock(mut self, stock: usize) -> Self {
         if stock != self.stock {
-            // Clean has no grain, but a film that is put in its place brings its own.
-            if self.look() == Some(CLEAN) && self.get(Tool::Grain) == 0.0 {
-                self.values.remove(&Tool::Grain);
-            }
             self.stock = stock;
             self.values.remove(&Tool::StockStrength);
         }
@@ -644,6 +761,17 @@ impl Edit {
             return frame;
         }
         self.native().framed(frame)
+    }
+
+    /// What the print lies on.
+    pub fn table(&self) -> Table {
+        let wide = |tool| f64::from(self.get(tool));
+        Table {
+            light: wide(Tool::TableLight),
+            warmth: wide(Tool::TableWarmth),
+            colour: wide(Tool::TableColour),
+            hue: wide(Tool::TableHue),
+        }
     }
 
     pub fn native(&self) -> Native {
@@ -756,7 +884,6 @@ impl Edit {
                 softness: get(Tool::LensSoftness),
                 warmth: get(Tool::LensWarmth),
                 saturation: get(Tool::LensSaturation),
-                ghosts: get(Tool::LensGhosts),
             }
         } else {
             Lens::default()
@@ -764,21 +891,30 @@ impl Edit {
         let mounted = self.mounted;
         // A sheet that gets old in only one way needs no choice, just an age, which is new at first.
         let (aging, aging_turn, age) = match film.print.agings() {
-            &[only] => (only, 0, Tool::ClothAge),
+            &[only] => (only, mounted.aging_turn, Tool::ClothAge),
             _ => (mounted.aging, mounted.aging_turn, Tool::Age),
         };
         let mount = Mount {
+            sheet: mounted.sheet,
             border: wide(Tool::Border),
             exposed: mounted.exposed,
+            handling: wide(Tool::WearMarks),
+            handled: mounted.handled,
             folds: mounted.folds,
             folded: mounted.folded,
             tears: self.get(Tool::Tears) as u32,
             torn: mounted.torn,
+            tear_length: wide(Tool::TearLength),
+            tear_width: wide(Tool::TearWidth),
+            torn_edge: wide(Tool::TornEdge),
+            corners: wide(Tool::BentCorners),
             thickness: wide(Tool::FoldThickness),
             wear: wide(Tool::FoldWear),
-            ground: mounted.ground,
+            table: self.table(),
             lit: true,
+            light: wide(Tool::LampLight),
             dust: wide(Tool::Dust),
+            dusted: mounted.dusted,
             aging,
             aging_turn,
             age: wide(age),
@@ -793,13 +929,14 @@ impl Edit {
     }
 
     pub fn save(&self) -> Value {
-        let values: Map<_, _> = self
+        let changed: Map<_, _> = self
             .values
             .iter()
             .map(|(tool, value)| (tool.spec().name.to_owned(), json!(f64::from(*value))))
             .collect();
         json!({
-            "values": values,
+            "changed": changed,
+            "older": self.older,
             "stock": stock_id(self.stock),
             "format": self.format,
             "filter": FILTERS[self.filter].id,
@@ -813,12 +950,13 @@ impl Edit {
                 "folds": self.mounted.folds,
                 "folded": self.mounted.folded,
                 "torn": self.mounted.torn,
-                "ground": self.mounted.ground,
+                "handled": self.mounted.handled,
+                "dusted": self.mounted.dusted,
+                "sheet": self.mounted.sheet,
                 "aging": self.mounted.aging,
                 "aging_turn": self.mounted.aging_turn,
             },
             "useCoarseProfile": self.stock_grain_mix,
-            "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
         })
     }
 
@@ -829,11 +967,15 @@ impl Edit {
         };
         let id = saved["stock"].as_str()?;
         let curves = saved["curves"].as_array()?;
-        let mut edit = Self {
+        // Edits used to have all values that differ from the usual ones, also those of their look.
+        let older = !saved["changed"].is_object();
+        let look = LOOKS.iter().position(|look| saved["look"] == look.name);
+        let edit = Self {
             values: Tool::ALL
                 .iter()
                 .filter_map(|&tool| {
-                    let value = saved["values"].get(tool.spec().name)?.as_f64()?;
+                    let values = &saved[if older { "values" } else { "changed" }];
+                    let value = values.get(tool.spec().name)?.as_f64()?;
                     Some((tool, value as f32))
                 })
                 .collect(),
@@ -847,7 +989,8 @@ impl Edit {
             paper: (0..=PAPERS.len())
                 .find(|&paper| saved["paper"] == paper_id(paper))
                 .unwrap_or(0),
-            look: LOOKS.iter().position(|look| saved["look"] == look.name),
+            look: look.filter(|_| !older),
+            older: saved["older"].as_bool().unwrap_or(false),
             balance: numbers(&saved["balance"])?.try_into().ok()?,
             curves: curves
                 .iter()
@@ -864,13 +1007,25 @@ impl Edit {
                     folds: number("folds").min(FOLDS.len() as u32 - 1),
                     folded: number("folded"),
                     torn: number("torn"),
-                    ground: number("ground").min(GROUNDS.len() as u32 - 1),
+                    handled: number("handled"),
+                    // Dust used to turn with the folds.
+                    dusted: number(if older { "folded" } else { "dusted" }),
+                    sheet: number("sheet"),
                     aging: number("aging").min(AGING.len() as u32 - 1),
                     aging_turn: number("aging_turn"),
                 }
             },
             stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
         };
+        if older {
+            return Some(edit.updated(saved).on_older_look(look));
+        }
+        Some(edit)
+    }
+
+    /// Makes up for what changed since an older edit was saved.
+    fn updated(self, saved: &Value) -> Self {
+        let mut edit = self;
         // A strength left at its default is not saved. If the default has changed since, which
         // was 1 for every stock, the edit keeps the look it had.
         let default = saved["stockStrengthDefault"].as_f64().unwrap_or(1.0) as f32;
@@ -887,11 +1042,21 @@ impl Edit {
         if let Some(gone) = saved["paper"].as_str().and_then(Gone::find) {
             gone.replace(&mut edit);
         }
+        // There were three tables to choose from: off-white, white and dark.
+        let table = match saved["mounted"]["ground"].as_u64() {
+            Some(1) => Some([1.0, 0.0]),
+            Some(2) => Some([43.0 / 255.0, 0.35]),
+            _ => None,
+        };
+        if let Some([light, warmth]) = table {
+            edit.set(Tool::TableLight, light);
+            edit.set(Tool::TableWarmth, warmth);
+        }
         // Prints with a border from before there were big tears stay whole.
         if saved["mounted"]["torn"].is_null() && edit.get(Tool::Border) > 0.0 {
             edit.set(Tool::Tears, 0.0);
         }
-        Some(edit)
+        edit
     }
 }
 
@@ -915,7 +1080,7 @@ mod tests {
             }], "stockStrengthDefault": 1, "filmModel": 2
         });
         let edit = Edit::restore(&saved).expect("a valid edit");
-        assert_eq!(stock_name(edit.stock), "Kodak Portra 400");
+        assert_eq!(stock_name(edit.stock), "Portra 400");
         // The default strength was 1 when this was saved.
         assert_eq!(edit.get(Tool::StockStrength), 1.0);
         let native = edit.native();
@@ -932,6 +1097,98 @@ mod tests {
         assert_eq!(Edit::restore(&edit.save()), Some(edit));
     }
 
+    /// An edit as it was saved when it had all values of its look, and every look had the same wear.
+    fn saved_before(edit: &Edit) -> Value {
+        let mut saved = edit.save();
+        let object = saved.as_object_mut().unwrap();
+        object.remove("changed");
+        object.remove("older");
+        let mounted = object["mounted"].as_object_mut().unwrap();
+        mounted.remove("handled");
+        mounted.remove("dusted");
+        // Its print was folded.
+        if object["look"] == "Palladium" {
+            object["mounted"]["folds"] = json!(1);
+        }
+        let framed = edit.look.is_some_and(|look| look != CLEAN);
+        let mut values = Map::new();
+        for &tool in Tool::ALL {
+            let value = match tool {
+                Tool::Border if framed => edit.own(tool).unwrap_or(10.0),
+                Tool::Tears if framed => edit.own(tool).unwrap_or(0.0),
+                Tool::Dust => edit.own(tool).unwrap_or(1.0),
+                Tool::WearMarks | Tool::TearLength | Tool::LampLight => continue,
+                // These did not follow the strength.
+                Tool::PaperTexture | Tool::FoldThickness | Tool::FoldWear => {
+                    let full = edit.clone().with(Tool::LookStrength, 1.0);
+                    full.get(tool)
+                }
+                _ => edit.get(tool),
+            };
+            // Usual values were left out.
+            if value != edit.initial(tool) {
+                values.insert(tool.spec().name.into(), json!(f64::from(value)));
+            }
+        }
+        object.insert("values".into(), values.into());
+        object.insert(
+            "stockStrengthDefault".into(),
+            json!(f64::from(edit.initial(Tool::StockStrength))),
+        );
+        saved
+    }
+
+    #[test]
+    fn older_edits_open_as_they_were_and_let_go_with_the_next_look() {
+        use Tool::*;
+        for look in 1..LOOKS.len() {
+            for strength in [1.0, 0.5, 1.5] {
+                let edit = Edit::plain().with_look(look).with(LookStrength, strength);
+                let mut saved = saved_before(&edit);
+                saved["mounted"]["folded"] = json!(7);
+                let old = Edit::restore(&saved).unwrap();
+                let mount = old.native().mount;
+                assert_eq!([mount.border, mount.dust, mount.handling], [10.0, 1.0, 1.0]);
+                assert_eq!([mount.light, mount.tear_length], [1.0, 1.0]);
+                assert_eq!((mount.tears, mount.dusted, mount.handled), (0, 7, 0));
+                assert_eq!(old.get(PaperTexture), 1.0);
+                assert_eq!(old.native().film.negative, edit.native().film.negative);
+                assert_eq!(old.native().film.clouds, edit.native().film.clouds);
+                assert_eq!(old.native().lens, edit.native().lens);
+                // Its film and tones are those of the look, so its slider still moves them.
+                for tool in [Grain, StockStrength, PaperContrast, PaperStrength, LensGlow] {
+                    assert_eq!(old.own(tool), None, "{} {tool:?}", LOOKS[look].name);
+                }
+                assert_eq!(Edit::restore(&old.save()), Some(old.clone()));
+                for next in 1..LOOKS.len() {
+                    let mut fresh = Edit::plain().with_look(next);
+                    let folds = fresh.mounted.folds;
+                    fresh.mounted = old.mounted;
+                    fresh.mounted.folds = folds;
+                    assert_eq!(old.with_look(next), fresh, "{}", LOOKS[look].name);
+                }
+            }
+        }
+        // What was chosen by hand stays.
+        let edit = Edit::plain()
+            .with_look(2)
+            .with(Border, 15.0)
+            .with(Tears, 2.0);
+        let old = Edit::restore(&saved_before(&edit)).unwrap().with_look(7);
+        assert_eq!(
+            [old.get(Border), old.get(Tears), old.get(Dust)],
+            [15.0, 2.0, 0.0]
+        );
+        // Looks had no border for a while. It comes with the next one.
+        let bare = Edit::plain()
+            .with_look(2)
+            .with(Border, 0.0)
+            .with(Tears, 1.0);
+        let old = Edit::restore(&saved_before(&bare)).unwrap();
+        assert_eq!([old.get(Border), old.get(Tears)], [0.0, 1.0]);
+        assert_eq!(old.with_look(1).get(Border), 10.0);
+    }
+
     #[test]
     fn edits_of_older_versions_open_with_the_current_look() {
         let edit = Edit::plain().with_look(1).with(Tool::LensAperture, 2.0);
@@ -940,7 +1197,7 @@ mod tests {
             // Versions up to 0.40 saved these.
             saved["filmModel"] = json!(model);
             saved["medium"] = json!(1);
-            saved["values"]["Enlargement"] = json!(12.0);
+            saved["changed"]["Enlargement"] = json!(12.0);
             let opened = Edit::restore(&saved).unwrap();
             assert_eq!(opened, edit, "{model}");
             assert!(opened.native().mount.lit);
@@ -950,7 +1207,7 @@ mod tests {
     #[test]
     fn papers_that_are_gone_open_on_the_closest_one() {
         let open = |id: &str, edit: &Edit| {
-            let mut saved = edit.save();
+            let mut saved = saved_before(edit);
             saved["paper"] = id.into();
             Edit::restore(&saved).unwrap()
         };
@@ -981,7 +1238,11 @@ mod tests {
                 .with(Tool::PaperBrightness, before[1])
                 .with(Tool::PaperTone, before[2])
                 .with(Tool::PaperBlack, 0.0);
-            assert_eq!(open(id, &old), now, "{name}");
+            let opened = open(id, &old);
+            assert_eq!(opened.look(), Some(look), "{name}");
+            for tool in TONES {
+                assert_eq!(opened.own(tool), None, "{name} {tool:?}");
+            }
         }
     }
 
@@ -1045,37 +1306,35 @@ mod tests {
             .with_look(1)
             .with(Tool::Border, 12.0)
             .with(Tool::Tears, 4.0)
-            .with(Tool::FoldWear, 0.8);
+            .with(Tool::FoldWear, 0.8)
+            .with(Tool::TableLight, 0.4)
+            .with(Tool::TableColour, 0.6)
+            .with(Tool::TableHue, 30.0);
         edit.mounted = Mounted {
             exposed: true,
             folds: 2,
             folded: 7,
             torn: 9,
-            ground: 1,
+            handled: 3,
+            dusted: 5,
+            sheet: 6,
             aging: 2,
             aging_turn: 4,
         };
         assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
-        // The folds are those of the look, and the tears are in other places.
-        let other = edit.with_look(2).native().mount;
-        let own = edit.native().mount;
-        assert_eq!(
-            Mount {
-                folds: own.folds,
-                folded: own.folded,
-                torn: own.torn,
-                thickness: own.thickness,
-                wear: own.wear,
-                ..other
-            },
-            own
-        );
+        // All of it was set by hand, but for what the look brings by itself.
+        let other = edit.with_look(2);
+        assert_eq!(other.mounted, edit.mounted);
+        for tool in [Tool::Border, Tool::Tears, Tool::FoldWear, Tool::TableHue] {
+            assert_eq!(other.get(tool), edit.get(tool));
+        }
+        assert_ne!(other.get(Tool::Dust), edit.get(Tool::Dust));
         assert_eq!(edit.native().mount.tears, 4);
         // A new border comes with a tear, but an old one does not get any.
         let new = Edit::plain().with(Tool::Border, 12.0);
         assert_eq!(new.native().mount.tears, 1);
         assert_eq!(Edit::restore(&new.save()), Some(new.clone()));
-        let mut old = new.save();
+        let mut old = saved_before(&new);
         old["mounted"].as_object_mut().unwrap().remove("torn");
         assert_eq!(Edit::restore(&old).unwrap().native().mount.tears, 0);
         let mut old = edit.save();
@@ -1084,6 +1343,21 @@ mod tests {
         let frame = [4000, 3000];
         assert_eq!(Edit::default().framed(frame), frame);
         assert!(edit.framed(frame)[0] > 4000);
+    }
+
+    #[test]
+    fn the_tables_of_older_edits_became_sliders() {
+        let table = |ground: u32| {
+            let mut saved = saved_before(&Edit::plain());
+            saved["mounted"]["ground"] = ground.into();
+            let edit = Edit::restore(&saved).unwrap();
+            assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
+            edit.native().mount.table.codes()
+        };
+        let apart = table(0).into_iter().zip(Table::default().codes());
+        assert!(apart.map(|(a, b)| (a - b).abs()).all(|gap| gap < 1e-5));
+        assert_eq!(table(1), [1.0; 3]);
+        assert!(table(2).iter().all(|code| (0.14..0.18).contains(code)));
     }
 
     #[test]

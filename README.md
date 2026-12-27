@@ -25,7 +25,7 @@ It all runs on your phone and follows your finger. The app has no internet permi
 
 <p align="center">
   <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. The print has a fold across a corner and a soft shadow">
-  <img src="docs/readme/screen-film.webp" width="24%" alt="The film stock picker with a large preview of Kodak Gold 200">
+  <img src="docs/readme/screen-film.webp" width="24%" alt="The film stock picker with a large preview of Gold 200">
   <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
   <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
   <br>
@@ -36,7 +36,7 @@ It all runs on your phone and follows your finger. The app has no internet permi
 
 ![The same picture in all twenty looks, from Clean and Natural to Palladium and Antique. All but Clean are prints with a border. Some have a faint fold, and some are on linen, cotton or wool](docs/readme/every-look.webp)
 
-One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it, in the order in which light passes them: the photo, the lens, the film, the print, and the table it lies on. A dot marks what you changed since you chose the look, and one tap on its arrow takes that back. **Clean** leaves the photo as it is.
+One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, from your photo at 0% to a print with more of everything. Some looks are fresh from the lab, others have dust, folds or a tear, and each tap on a look makes another print with marks of its own. The other tabs change any part of it, in the order in which light passes them: the photo, the lens, the film, the print, and the table it lies on. A dot marks what you changed since you chose the look, and one tap on its arrow takes that back. **Clean** leaves the photo as it is.
 
 ## The print
 
@@ -51,7 +51,7 @@ Every print lies beside a warm lamp. The light rakes over the surface, corners l
 - **Platinum** has no coating to scratch, only soft rag paper.
 - **Cotton**, **linen** and **wool** don't scratch or keep a bent corner. Dust sinks between the threads, and hairs cling to wool.
 
-None of it is a picture laid over yours. It is generated for each photo, so no two prints have the same dust, scratches or corners. **Dust & scratches** goes from none to a print that was forgotten in the attic.
+None of it is a picture laid over yours. It is generated for each photo, so no two prints have the same dust, scratches or corners. Tap the look again for others. **Dust & scratches** goes from none to a print that was forgotten in the attic.
 
 ### Paper
 
@@ -75,7 +75,7 @@ The app weaves the cloth thread by thread, a little differently for each photo, 
 
 ![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, linen parts along its threads, and wool pulls apart softly](docs/readme/tears-in-light.webp)
 
-The **Border** shows the whole sheet on the table. Make it wider or narrower, or turn it off. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
+The **Border** shows the whole sheet on the table. Make it wider or narrower, or turn it off, and give the table any colour. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
 
 **Fold** a print in half, into quarters or across a corner, from a fresh crease to a worn split. **Tear** a print with a border in up to four places. If you don't like where it tore, move the slider again.
 
@@ -87,8 +87,8 @@ The **Border** shows the whole sheet on the table. Make it wider or narrower, or
 
 There are eleven films:
 
-- **Colour:** Kodak Portra 160, 400 and 800, Ektar 100, Gold 200, UltraMax 400, Vision3 500T, and Fujicolor Superia X-TRA 400.
-- **Black and white:** Kodak Tri-X 400, T-Max 400 and T-Max P3200, with colour filters.
+- **Colour:** Portra 160, 400 and 800, Ektar 100, Gold 200, UltraMax 400, Vision3 500T, and Superia X-TRA 400.
+- **Black and white:** Tri-X 400, T-Max 400 and T-Max P3200, with colour filters.
 
 Pick a negative from Super 16 to 8×10. The smaller it is, the bigger the grain. You can also push or pull the development.
 

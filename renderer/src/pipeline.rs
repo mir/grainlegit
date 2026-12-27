@@ -572,7 +572,7 @@ impl Pipeline {
             encoder,
             image.shown(),
             image.origin,
-            shot.seed,
+            shot.edit.mount.sheet_seed(shot.seed),
             negative,
             shot.edit.film.print.paper,
             print,

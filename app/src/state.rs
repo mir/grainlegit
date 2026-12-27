@@ -14,7 +14,6 @@ pub enum Sheet {
     Filter,
     Paper,
     Folds,
-    Ground,
     Aging,
     Ratio,
     Save,
@@ -50,6 +49,8 @@ pub struct State {
     redo: Vec<Edit>,
     /// The edit before a slider moved.
     before: Option<Edit>,
+    /// The last turn of a print, also of one that was undone.
+    turn: u32,
 }
 
 impl State {
@@ -64,6 +65,7 @@ impl State {
             undo: Vec::new(),
             redo: Vec::new(),
             before: None,
+            turn: 0,
         }
     }
 
@@ -114,6 +116,21 @@ impl State {
             }
             _ => self.tool = tool,
         }
+    }
+
+    /// Chooses a look, whose print is always another one. Choosing the same look again changes nothing
+    /// else.
+    pub fn select_look(&mut self, look: usize) {
+        let mut edit = if self.edit.look() == Some(look) {
+            self.edit.clone()
+        } else {
+            self.edit.with_look(look)
+        };
+        if edit.paper > 0 {
+            self.turn = self.turn.max(edit.mounted.turn()).wrapping_add(1);
+            edit.mounted.roll(self.turn);
+        }
+        self.commit(edit);
     }
 
     pub fn select_stock(&mut self, stock: usize) {
@@ -193,12 +210,6 @@ impl State {
 
     pub fn begin(&mut self) {
         self.before = Some(self.edit.clone());
-    }
-
-    pub fn set_look_strength(&mut self, strength: f32) {
-        // From where the drag began, so that passing through zero does not lose any changes.
-        let start = self.before.as_ref().unwrap_or(&self.edit);
-        self.edit = start.with_look_strength(strength);
     }
 
     /// Everything since [Self::begin] becomes one undo step.

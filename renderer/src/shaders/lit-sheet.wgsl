@@ -101,7 +101,8 @@ fn add_sheet(at: Spot, below: Stack) -> Stack {
     // Fibres catch the light even where the cloth itself is dark, most of all if they face it.
     shine += lamp.touch.y * clamp(1.0 - 2.0 * dot(slope, to_lamp), 0.0, 2.0);
 
-    let light = max(relief + rim, 0.0) * tint * (at.room + at.strength * at.key);
+    let light = mix(vec3(1.0), max(relief + rim, 0.0) * tint * (at.room + at.strength * at.key), lamp.share);
+    shine *= lamp.share;
     let bare = max(at.state.y, worn.z);
     stack.scale = at.cover * (1.0 - bare) * light;
     stack.add = mix(stack.add, bare * lamp.core.rgb * light + at.strength * shine * lamp.key.rgb, at.cover);

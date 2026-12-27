@@ -2,7 +2,9 @@
 
 use crate::photos::{LARGE, SMALL};
 use crate::stage::Stage;
+use grainlegit_app::edit::{Edit, Tool};
 use grainlegit_app::engine::Grain;
+use grainlegit_app::looks::LOOKS;
 use grainlegit_app::scene::Explained;
 use grainlegit_renderer::{CloseUp, Mount, PAPERS, Subject};
 use std::time::Duration;
@@ -130,6 +132,31 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
     Scenario {
+        name: "look-slider",
+        live: true,
+        about: "a live frame while the strength of a worn look on fibre paper moves",
+        step: |stage, step| strengthen(stage, "Storm", step),
+        ..USUAL
+    },
+    Scenario {
+        name: "look-slider-cotton",
+        live: true,
+        about: "the same for a worn look on cotton",
+        step: |stage, step| strengthen(stage, "Gritty", step),
+        ..USUAL
+    },
+    Scenario {
+        name: "table-slider",
+        live: true,
+        about: "a live frame on glossy paper while the colour of the table changes",
+        step: |stage, step| {
+            mount(stage, "gloss", 0);
+            stage.scene.edit.mount.table.colour = spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
         name: "dust-slider",
         live: true,
         about: "a live frame on glossy paper while its dust grows",
@@ -243,6 +270,17 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
 ];
+
+/// Moves the slider of a look, which also changes its border and what happened to its sheet.
+fn strengthen(stage: &mut Stage, look: &str, step: u32) -> Outcome {
+    let place = LOOKS.iter().position(|other| other.name == look);
+    let edit = Edit::plain().with_look(place.ok_or("There is no such look")?);
+    // There and back again, each in 120 frames.
+    let way = step % 240;
+    let strength = 1.5 * way.min(240 - way) as f32 / 120.0;
+    stage.scene.edit = edit.with(Tool::LookStrength, strength).native();
+    stage.frame(Grain::Live)
+}
 
 /// Puts the picture on a sheet with a border and folds.
 fn mount(stage: &mut Stage, paper: &str, folds: u32) {

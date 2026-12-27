@@ -7,9 +7,7 @@ struct Lens {
     softness: f32,
     warmth: f32,
     saturation: f32,
-    ghosts: f32,
     centre_softness: f32,
-    ghost_growth: f32,
     softness_radius: f32,
 }
 
@@ -17,9 +15,7 @@ struct Lens {
 @group(0) @binding(1) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> lens: Lens;
 @group(0) @binding(3) var glow_map: texture_2d<f32>;
-@group(0) @binding(4) var<storage, read> highlight: vec4<f32>;
 @group(0) @binding(5) var light: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(6) var<storage, read_write> brightest: vec4<f32>;
 @group(0) @binding(7) var linear_sampler: sampler;
 
 const LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -96,43 +92,6 @@ fn glow_y(@builtin(global_invocation_id) at: vec3<u32>) {
     blur(at.xy, vec2(0.0, 1.0), false);
 }
 
-var<workgroup> peaks: array<f32, 64>;
-var<workgroup> locations: array<u32, 64>;
-
-@compute @workgroup_size(64)
-fn find_highlight(@builtin(local_invocation_index) lane: u32) {
-    let size = textureDimensions(input);
-    var peak = 0.0;
-    var index = lane;
-    for (var i = lane; i < size.x * size.y; i += 64u) {
-        let point = vec2<i32>(i32(i % size.x), i32(i / size.x));
-        let luma = dot(textureLoad(input, point, 0).rgb, LUMA);
-        if luma > peak {
-            peak = luma;
-            index = i;
-        }
-    }
-    peaks[lane] = peak;
-    locations[lane] = index;
-    workgroupBarrier();
-    for (var offset = 32u; offset > 0u; offset >>= 1u) {
-        if lane < offset {
-            let other = lane + offset;
-            if peaks[other] > peaks[lane] ||
-                (peaks[other] == peaks[lane] && locations[other] < locations[lane]) {
-                peaks[lane] = peaks[other];
-                locations[lane] = locations[other];
-            }
-        }
-        workgroupBarrier();
-    }
-    if lane == 0u {
-        let i = locations[0];
-        let uv = (vec2<f32>(f32(i % size.x), f32(i / size.x)) + 0.5) / vec2<f32>(size);
-        brightest = vec4(uv, smoothstep(0.68, 0.98, peaks[0]), 0.0);
-    }
-}
-
 const SOFTNESS_TAPS = 32u;
 const GOLDEN_ANGLE = 2.39996323;
 
@@ -163,12 +122,6 @@ fn softened(texel: vec2<i32>, frame_pixel: vec2<u32>, size: vec2<i32>, radius: f
         weight += w;
     }
     return sum / weight;
-}
-
-fn ghost_disc(point: vec2<f32>, center: vec2<f32>, radius: f32) -> f32 {
-    let distance = length(point - center) / radius;
-    return 0.55 * (1.0 - smoothstep(0.0, 1.0, distance))
-        + 0.45 * (1.0 - smoothstep(0.08, 0.22, abs(distance - 0.75)));
 }
 
 struct Traced {
@@ -206,13 +159,6 @@ fn trace_lens(at: vec2<u32>) -> Traced {
     if lens.glow > 0.0 {
         let glow = textureSampleLevel(glow_map, linear_sampler, uv, 0.0).rgb;
         colour += lens.glow * glow * (1.0 - clamp(dot(colour, LUMA), 0.0, 1.0));
-    }
-    if lens.ghosts > 0.0 {
-        let source = (highlight.xy - 0.5) * aspect;
-        let near = ghost_disc(position, -0.42 * source, 0.024 * (1.0 + lens.ghost_growth));
-        let far = ghost_disc(position, -0.84 * source, 0.045 * (1.0 + lens.ghost_growth));
-        colour += lens.ghosts * highlight.z *
-            (near * vec3(0.07, 0.12, 0.08) + far * vec3(0.10, 0.065, 0.045));
     }
     return Traced(colour, uv);
 }

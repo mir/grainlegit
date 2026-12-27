@@ -81,7 +81,7 @@ impl Ui {
                 self.rows[PICTURE_ROW].offset = step * selected as f32;
             }
             Action::CloseSheet => state.sheet = None,
-            Action::Look(look) => state.commit(state.edit.with_look(look)),
+            Action::Look(look) => state.select_look(look),
             Action::Paper(paper) => state.select_paper(paper),
             Action::Filter(filter) => {
                 let mut edit = state.edit.clone();
@@ -103,12 +103,6 @@ impl Ui {
             }
             Action::Fold(folds) => state.fold(folds),
             Action::Aging(aging) => state.set_aging(aging),
-            Action::Ground(ground) => {
-                let mut edit = state.edit.clone();
-                edit.mounted.ground = ground;
-                state.commit(edit);
-                state.sheet = None;
-            }
             Action::Ratio(ratio) => {
                 self.change_crop(|geometry| geometry.ratio = ratio);
                 self.state.sheet = None;

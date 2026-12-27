@@ -41,7 +41,11 @@ impl Ui {
 
     fn panel_height(&self) -> f32 {
         if self.state.section == Section::Looks {
-            let ruler = self.state.edit.look().map_or(0.0, |_| LOOK_RULER);
+            let ruler = if self.state.edit.has_strength() {
+                LOOK_RULER
+            } else {
+                0.0
+            };
             return ruler + 10.0 + LOOK_WIDTH * 1.25 + LOOK_LABEL + 4.0;
         }
         let coarse = self.state.slider() == Some(Tool::CoarseFraction);
@@ -152,10 +156,7 @@ impl Ui {
                     }
                 }
             }
-            let usual = match tool {
-                Tool::LookStrength => edit.with_look_strength(edit.initial(tool)),
-                _ => edit.clone().with(tool, edit.initial(tool)),
-            };
+            let usual = edit.clone().with(tool, edit.initial(tool));
             let middle = place.center()[1];
             canvas.fill(
                 Rect::new(place.x, middle - self.dp(0.75), side, self.dp(1.5)),
@@ -588,7 +589,7 @@ impl Ui {
         if self.state.section == Section::Looks {
             let selected = edit.look();
             let mut top = panel.y;
-            if selected.is_some() {
+            if edit.has_strength() {
                 let strength = Tool::LookStrength;
                 let [value, initial] = [edit.get(strength), edit.initial(strength)];
                 let row = Rect::new(panel.x, top, panel.width, self.dp(LOOK_RULER));
@@ -706,9 +707,16 @@ impl Ui {
             headings.push((section.title(), open, changed, action));
         }
         let inner = row.inset(self.dp(10.0), 0.0);
-        let width = inner.width / headings.len() as f32;
-        for (index, (title, open, changed, action)) in headings.into_iter().enumerate() {
-            let slot = Rect::new(inner.x + index as f32 * width, row.y, width, row.height);
+        // The same gap between all of them, since the mark of a change has to fit there.
+        let texts = headings
+            .iter()
+            .map(|&(title, open, ..)| canvas.text_width(title, BODY, open));
+        let spare = (inner.width - texts.sum::<f32>()) / headings.len() as f32;
+        let mut left = inner.x;
+        for (title, open, changed, action) in headings {
+            let width = canvas.text_width(title, BODY, open) + spare;
+            let slot = Rect::new(left, row.y, width, row.height);
+            left += width;
             let [x, middle] = slot.center();
             let color = if open { ACCENT } else { MUTED };
             canvas.centered(title, [x, middle], BODY, open, color);
@@ -775,6 +783,7 @@ impl Ui {
             self.dp(1.0),
             [1.0, 1.0, 1.0, 0.16],
         );
+        self.lay_out_paints(canvas, track, tool, top);
         let aperture = tool == Tool::LensAperture;
         let (ticks, major) = if aperture { (12, 3) } else { (14, 7) };
         for tick in 0..=ticks {
@@ -813,6 +822,32 @@ impl Ui {
                 initial,
             }),
         );
+    }
+
+    /// For a slider of the table, the colour that it has at each place.
+    fn lay_out_paints(&self, canvas: &mut Canvas<Target>, track: Rect, tool: Tool, top: f32) {
+        const PAINTS: usize = 48;
+        let mut table = self.state.edit.table();
+        let width = track.width / PAINTS as f32;
+        for index in 0..PAINTS {
+            let value = tool.drag_value((index as f32 + 0.5) / PAINTS as f32, top);
+            match tool {
+                Tool::TableLight => table.light = value.into(),
+                Tool::TableWarmth => table.warmth = value.into(),
+                Tool::TableColour => table.colour = value.into(),
+                Tool::TableHue => table.hue = value.into(),
+                _ => return,
+            }
+            let [red, green, blue] = table.codes();
+            let height = self.dp(12.0);
+            let paint = Rect {
+                x: track.x + index as f32 * width,
+                y: track.center()[1] - height / 2.0,
+                width,
+                height,
+            };
+            canvas.fill(paint, 0.0, [red, green, blue, 1.0]);
+        }
     }
 
     /// `clip` is the glass that holds the row.
@@ -1056,13 +1091,12 @@ const CLOSE_UP: f32 = 148.0;
 const LABEL: Color = [0.07, 0.07, 0.07, 0.72];
 
 /// The faults that a lens loses as it stops down.
-const FAULTS: [Tool; 6] = [
+const FAULTS: [Tool; 5] = [
     Tool::LensVignette,
     Tool::LensHaze,
     Tool::LensSoftness,
     Tool::LensWarmth,
     Tool::LensSaturation,
-    Tool::LensGhosts,
 ];
 
 /// Matches the slope limiter in adjust.wgsl. A local extremum has a horizontal tangent.

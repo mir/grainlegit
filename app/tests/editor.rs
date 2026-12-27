@@ -698,11 +698,117 @@ fn stocks_have_previews_and_change_the_photo() {
     editor.settle();
     assert_eq!(editor.ui.state.sheet, Some(Sheet::Stock));
     editor.screenshot("stocks.ppm");
-    editor.press("Kodak Gold 200");
+    editor.press("Gold 200");
     editor.settle();
     assert_eq!(editor.ui.state.sheet, None);
     assert_eq!(editor.ui.state.edit.stock, 2);
     assert!(editor.screenshot("gold.ppm") != before);
+}
+
+#[test]
+fn a_tap_on_a_look_makes_another_print() {
+    let mut editor = Editor::new(pictured());
+    let height = |editor: &mut Editor| {
+        editor.settle();
+        editor.panel().height
+    };
+    let clean = height(&mut editor);
+    editor.press("Clean");
+    assert!(
+        !editor.ui.state.can_undo(),
+        "Clean has nothing to make anew"
+    );
+    editor.press("Golden");
+    assert!(height(&mut editor) > clean, "only Clean has no slider");
+    let edit = editor.ui.state.edit.clone();
+    let edit = edit.with(Tool::LookStrength, 1.3).with(Tool::Tears, 2.0);
+    editor.ui.state.commit(edit.clone());
+    let previews = editor.settle().thumbnails;
+    let first = editor.screenshot("tap-first.ppm");
+    editor.press("Golden");
+    assert_eq!(editor.settle().thumbnails, previews);
+    let second = editor.ui.state.edit.clone();
+    assert!(editor.screenshot("tap-second.ppm") != first);
+    let mut same = second.clone();
+    same.mounted = edit.mounted;
+    assert_eq!(same, edit, "only the print is another one");
+    editor.ui.state.undo();
+    assert_eq!(editor.ui.state.edit, edit);
+    // One that was undone does not come back.
+    editor.press("Golden");
+    let turns = [&edit, &second, &editor.ui.state.edit].map(|edit| edit.mounted.torn);
+    assert!(turns[0] < turns[1] && turns[1] < turns[2], "{turns:?}");
+}
+
+/// Each part of a new print by itself, so that none is forgotten.
+#[test]
+fn another_print_changes_all_that_is_random() {
+    let mut editor = Editor::new(chart([900, 1200]));
+    for paper in 1..=PAPERS.len() {
+        let mut edit = printed().with(Tool::Border, 10.0);
+        edit.paper = paper;
+        edit.set(Tool::ClothAge, 0.6);
+        edit.mounted.folds = 1;
+        edit.mounted.aging = 2;
+        edit.set(Tool::Age, 0.6);
+        let id = PAPERS[paper - 1].id;
+        let (before, _) = export(&mut editor, &edit, "print");
+        let print = edit.native().film.print;
+        type Turn = fn(&mut grainlegit_app::edit::Mounted);
+        let turns: [(&str, bool, Turn); 6] = [
+            ("sheet", true, |mounted| mounted.sheet = 5),
+            ("dust", true, |mounted| mounted.dusted = 5),
+            ("marks", true, |mounted| mounted.handled = 5),
+            ("tears", true, |mounted| mounted.torn = 5),
+            ("folds", print.creases(), |mounted| mounted.folded = 5),
+            ("years", !print.agings().is_empty(), |mounted| {
+                mounted.aging_turn = 5;
+            }),
+        ];
+        for (what, has, turn) in turns {
+            let mut other = edit.clone();
+            turn(&mut other.mounted);
+            let (after, _) = export(&mut editor, &other, "print");
+            assert!(!has || after != before, "{id}: {what}");
+            let mut rolled = edit.mounted;
+            rolled.roll(5);
+            let mut all = rolled;
+            turn(&mut all);
+            assert_eq!(all, rolled, "a tap forgets the {what}");
+        }
+    }
+}
+
+/// The slider of a look begins at the photo, without a jump.
+#[test]
+fn a_look_grows_out_of_the_photo() {
+    let mut editor = Editor::new(chart([1500, 2000]));
+    for name in ["Vivid", "Golden", "Storm", "Gritty", "Antique", "Dream"] {
+        let look = LOOKS.iter().position(|look| look.name == name).unwrap();
+        let mut of = |strength: f32| {
+            let edit = Edit::plain()
+                .with_look(look)
+                .with(Tool::LookStrength, strength);
+            let (rgb, _) = export(&mut editor, &edit, &format!("grows-{name}-{strength}"));
+            let [width, height] = edit.framed([1500, 2000]);
+            // The picture, away from its sides.
+            let mut picture = Vec::new();
+            for y in 200..1800 {
+                let at =
+                    ((y + (height - 2000) / 2) * width + (width - 1500) / 2 + 200) as usize * 3;
+                picture.extend_from_slice(&rgb[at..at + 1100 * 3]);
+            }
+            picture
+        };
+        let [none, little] = [of(0.0), of(0.02)];
+        let apart = none
+            .iter()
+            .zip(&little)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)));
+        let mean = apart.sum::<f64>() / none.len() as f64;
+        assert!(mean < 3.0, "{name} jumps by {mean:.1}");
+        println!("{name}: {mean:.2}");
+    }
 }
 
 #[test]
@@ -845,13 +951,29 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
         ("platinum", Tool::Tears, "Big tears"),
         ("cotton", Tool::Tears, "Big tears"),
         ("wool", Tool::Tears, "Big tears"),
+        ("fibre", Tool::TearLength, "Tear depth"),
+        ("cotton", Tool::TearLength, "Tear depth"),
+        ("fibre", Tool::TearWidth, "Tear width"),
+        ("cotton", Tool::TearWidth, "Tear width"),
+        ("fibre", Tool::TornEdge, "Torn edge"),
+        ("fibre", Tool::WearMarks, "Wear marks"),
+        ("fibre", Tool::BentCorners, "Bent corners"),
         ("fibre", Tool::FoldThickness, "Fold thickness"),
         ("cinema", Tool::FoldWear, "Fold wear"),
         ("linen", Tool::FoldWear, "Fold wear"),
     ] {
         let mut edit = Edit::default();
         edit.paper = paper(id);
-        if tool == Tool::Tears {
+        let of_edge = matches!(
+            tool,
+            Tool::Tears
+                | Tool::TearLength
+                | Tool::TearWidth
+                | Tool::TornEdge
+                | Tool::WearMarks
+                | Tool::BentCorners
+        );
+        if of_edge {
             edit.set(Tool::Border, 12.0);
         } else if tool.mounts() && tool != Tool::Border {
             edit.mounted.folds = if id == "linen" { 2 } else { 3 };
@@ -859,7 +981,8 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
         editor.ui.state.commit(edit);
         editor.ui.state.select_section(match tool {
             Tool::Border => Section::Border,
-            Tool::Tears | Tool::FoldThickness | Tool::FoldWear => Section::Folds,
+            Tool::FoldThickness | Tool::FoldWear => Section::Folds,
+            _ if of_edge => Section::Folds,
             Tool::Dust => Section::Age,
             _ => Section::Texture,
         });
@@ -949,7 +1072,7 @@ fn charts_change(section: Section, id: &str, tools: &[Tool]) {
             .map(|(a, b)| a.abs_diff(*b))
             .collect();
         let mean = apart.iter().map(|&v| f64::from(v)).sum::<f64>() / apart.len() as f64;
-        // Ghosts are small, but clear.
+        // A change may be small, but clear.
         let clear = apart.iter().filter(|&&apart| apart > 12).count();
         if mean < 0.7 && 200 * clear < apart.len() {
             dull.push((tool, mean, clear));
@@ -1025,7 +1148,7 @@ fn sliders_of_the_lens_have_charts() {
     charts_change(
         Section::Glass,
         "cinema",
-        &[LensAperture, LensGlow, LensHaze, LensGhosts],
+        &[LensAperture, LensGlow, LensHaze],
     );
     charts_change(
         Section::Edges,
@@ -1215,7 +1338,7 @@ fn the_menu_keeps_its_place_and_takes_changes_back() {
     let mut editor = Editor::new(pictured());
     // Clean has no sheet to put on the table, and offers one there.
     editor.press("Table");
-    assert!(editor.offers("Choose a paper to make a print"));
+    assert!(editor.offers("Choose a material to make a print"));
     editor.screenshot("table-empty.ppm");
     editor.press("None");
     assert_eq!(editor.ui.state.sheet, Some(Sheet::Paper));
@@ -1360,7 +1483,7 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
     editor.settle();
     assert!(editor.ui.state.edit.get(Tool::Border) > 5.0);
     assert!(editor.screenshot("mount-border.ppm") != plain);
-    editor.press("Folds & tears");
+    editor.press("Tears & folds");
     assert!(!editor.ready("Fold wear"), "nothing is folded");
     editor.press("Folds");
     editor.settle();
@@ -1375,10 +1498,26 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
     editor.settle();
     assert!(editor.screenshot("mount-again.ppm") != folded);
     assert!(editor.ready("Fold wear"));
-    editor.press("Border");
     editor.press("Behind");
-    editor.settle();
-    editor.press("Dark");
+    assert!(
+        editor.ready("Brightness") && !editor.ready("Hue"),
+        "no colour yet"
+    );
+    for (name, share) in [
+        ("Brightness", 0.5),
+        ("Colour", 0.8),
+        ("Hue", 0.4),
+        ("Temperature", 0.3),
+    ] {
+        let before = editor.screenshot("mount-table.ppm");
+        editor.press(name);
+        editor.settle();
+        let [from, to] = [0.05, share].map(|share| editor.slider(share));
+        editor.drag(from, to);
+        editor.settle();
+        assert!(editor.screenshot(&format!("mount-table-{name}.ppm")) != before);
+    }
+    assert!(editor.ready("Hue"));
 
     // The left end of the sheet in full size.
     editor.full_size([0.0, 800.0]);
@@ -1492,7 +1631,7 @@ fn every_move_of_the_slider_tears_the_print_in_other_ways() {
     let mut edit = printed();
     editor.ui.state.commit(edit.clone());
     editor.press("Table");
-    editor.press("Folds & tears");
+    editor.press("Tears & folds");
     assert!(!editor.ready("Big tears"), "without a border");
     edit.set(Tool::Border, 12.0);
     editor.ui.state.commit(edit.clone());
@@ -1551,7 +1690,7 @@ fn a_border_of_zero_turns_its_simulation_off() {
     let (plain, _) = export(&mut editor, &edit, "off-plain");
     // What belongs to the border changes nothing without one.
     edit.mounted.exposed = true;
-    edit.mounted.ground = 2;
+    edit.set(Tool::TableLight, 0.2);
     assert!(export(&mut editor, &edit, "off").0 == plain);
     // A fold still shows, in a picture of the same size.
     edit.mounted.folds = 1;

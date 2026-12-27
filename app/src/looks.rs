@@ -1,6 +1,6 @@
 //! Ready-made combinations of film, lens and print.
 
-use crate::edit::{Edit, Tool};
+use crate::edit::{Edit, Follows, Tool, usual_glow};
 use grainlegit_renderer::{FILTERS, PAPERS, negative_stocks};
 
 /// How the print of a look is folded.
@@ -37,14 +37,55 @@ const fn diagonal(thickness: f32, wear: f32) -> Crease {
     folded(3, thickness, wear)
 }
 
+/// The border of a look, in millimetres, and what happened to its print, 1 for the usual amount.
+#[derive(Clone, Copy)]
+struct Wear {
+    border: f32,
+    dust: f32,
+    marks: f32,
+    tears: f32,
+}
+
+/// Clean has no print. This is what one gets that is made from it by hand.
+const OWN: Wear = Wear {
+    border: 0.0,
+    dust: 1.0,
+    marks: 1.0,
+    tears: 1.0,
+};
+/// Fresh from the lab, and cut to the picture.
+const BARE: Wear = Wear {
+    border: 0.0,
+    dust: 0.0,
+    marks: 0.0,
+    tears: 0.0,
+};
+/// The same with its border.
+const FRESH: Wear = Wear {
+    border: 10.0,
+    ..BARE
+};
+const HANDLED: Wear = Wear {
+    dust: 0.5,
+    marks: 0.6,
+    ..FRESH
+};
+const WORN: Wear = Wear {
+    dust: 1.5,
+    marks: 1.6,
+    ..FRESH
+};
+const TORN: Wear = Wear { tears: 1.0, ..WORN };
+
 pub struct Look {
     pub name: &'static str,
     /// Ids, as saved edits have them.
     stock: &'static str,
     filter: &'static str,
     paper: &'static str,
+    wear: Wear,
     crease: Crease,
-    /// Changes from the defaults, in this order: some defaults depend on the tools before.
+    /// What else differs from the usual.
     values: &'static [(Tool, f32)],
 }
 
@@ -52,6 +93,7 @@ const fn look(
     name: &'static str,
     stock: &'static str,
     paper: &'static str,
+    wear: Wear,
     crease: Crease,
     values: &'static [(Tool, f32)],
 ) -> Look {
@@ -60,6 +102,7 @@ const fn look(
         stock,
         filter: "none",
         paper,
+        wear,
         crease,
         values,
     }
@@ -78,6 +121,7 @@ pub static LOOKS: [Look; 20] = [
         "Clean",
         "generic",
         "none",
+        OWN,
         flat(0.42, 0.35),
         &[(Tool::Grain, 0.0)],
     ),
@@ -85,6 +129,7 @@ pub static LOOKS: [Look; 20] = [
         "Natural",
         "portra-400",
         "cinema",
+        FRESH,
         flat(0.42, 0.3),
         &[
             (Tool::StockStrength, 1.0),
@@ -98,6 +143,7 @@ pub static LOOKS: [Look; 20] = [
         "Golden",
         "gold-200",
         "cinema",
+        HANDLED,
         diagonal(0.3, 0.22),
         &[
             (Tool::StockStrength, 1.2),
@@ -111,6 +157,7 @@ pub static LOOKS: [Look; 20] = [
         "Overcast",
         "superia-xtra-400",
         "wool",
+        HANDLED,
         flat(0.42, 0.2),
         &[(Tool::PaperTone, -0.35), (Tool::PaperContrast, -0.1)],
     ),
@@ -118,6 +165,7 @@ pub static LOOKS: [Look; 20] = [
         "Smooth",
         "t-max-400",
         "fibre",
+        FRESH,
         flat(0.35, 0.15),
         &[
             (Tool::PaperContrast, -0.3),
@@ -129,6 +177,7 @@ pub static LOOKS: [Look; 20] = [
         "Portrait",
         "portra-160",
         "cinema",
+        BARE,
         flat(0.35, 0.1),
         &[
             (Tool::StockStrength, 1.5),
@@ -142,6 +191,7 @@ pub static LOOKS: [Look; 20] = [
         "Airy",
         "portra-400",
         "linen",
+        FRESH,
         flat(0.3, 0.18),
         &[
             (Tool::StockStrength, 1.0),
@@ -155,6 +205,7 @@ pub static LOOKS: [Look; 20] = [
         "Vivid",
         "ektar-100",
         "gloss",
+        BARE,
         flat(0.35, 0.25),
         &[(Tool::StockStrength, 1.0), (Tool::PaperContrast, -0.15)],
     ),
@@ -162,6 +213,7 @@ pub static LOOKS: [Look; 20] = [
         "Summer",
         "ultramax-400",
         "cotton",
+        HANDLED,
         flat(0.3, 0.2),
         &[
             (Tool::StockStrength, 1.3),
@@ -174,14 +226,23 @@ pub static LOOKS: [Look; 20] = [
         "Faded",
         "superia-xtra-400",
         "linen",
+        WORN,
         flat(0.3, 0.3),
         &[(Tool::PaperBlack, 0.3), (Tool::PaperTone, 0.15)],
     ),
-    look("Cinema", "vision3-500t", "cinema", flat(0.42, 0.3), &[]),
+    look(
+        "Cinema",
+        "vision3-500t",
+        "cinema",
+        BARE,
+        flat(0.42, 0.3),
+        &[],
+    ),
     look(
         "Night",
         "vision3-500t",
         "cinema",
+        WORN,
         half(0.3, 0.2),
         &[
             (Tool::LensGlow, 0.45),
@@ -193,6 +254,7 @@ pub static LOOKS: [Look; 20] = [
         "Dream",
         "portra-160",
         "wool",
+        HANDLED,
         flat(0.42, 0.2),
         &[
             (Tool::LensAperture, 1.8),
@@ -206,6 +268,7 @@ pub static LOOKS: [Look; 20] = [
         "Silver",
         "portra-800",
         "cinema",
+        HANDLED,
         diagonal(0.3, 0.25),
         &[
             (Tool::PaperSilver, 1.0),
@@ -215,13 +278,14 @@ pub static LOOKS: [Look; 20] = [
             (Tool::PaperTone, -0.45),
         ],
     ),
-    look("Classic", "tri-x-400", "fibre", half(0.3, 0.2), &[]),
+    look("Classic", "tri-x-400", "fibre", WORN, half(0.3, 0.2), &[]),
     filtered(
         "red",
         look(
             "Storm",
             "tri-x-400",
             "fibre",
+            WORN,
             quarter(0.3, 0.3),
             &[(Tool::PaperContrast, 0.45)],
         ),
@@ -230,6 +294,7 @@ pub static LOOKS: [Look; 20] = [
         "Gritty",
         "t-max-p3200",
         "cotton",
+        WORN,
         flat(0.3, 0.3),
         &[
             (Tool::GrainSize, 1.58),
@@ -237,12 +302,20 @@ pub static LOOKS: [Look; 20] = [
             (Tool::PaperContrast, 0.5),
         ],
     ),
-    look("Platinum", "t-max-400", "platinum", flat(0.42, 0.3), &[]),
+    look(
+        "Platinum",
+        "t-max-400",
+        "platinum",
+        FRESH,
+        flat(0.42, 0.3),
+        &[],
+    ),
     look(
         "Palladium",
         "t-max-400",
         "platinum",
-        half(0.3, 0.18),
+        FRESH,
+        flat(0.3, 0.18),
         &[(Tool::PaperPalladium, 1.0)],
     ),
     filtered(
@@ -251,6 +324,7 @@ pub static LOOKS: [Look; 20] = [
             "Antique",
             "tri-x-400",
             "platinum",
+            TORN,
             quarter(0.3, 0.32),
             &[
                 (Tool::LensAperture, 2.0),
@@ -267,134 +341,154 @@ fn stock(id: &str) -> usize {
     place.map_or(0, |place| place + 1)
 }
 
-/// A setting of a look at no strength, where the photo is as it came from the camera. The further
-/// the look is from it, the more its slider moves the setting. What the look leaves alone stays.
-fn weakest(tool: Tool, full: f32) -> f32 {
-    match tool {
-        Tool::StockStrength
-        | Tool::CameraExposure
-        | Tool::Development
-        | Tool::Grain
-        | Tool::LensGlow
-        | Tool::PaperStrength
-        | Tool::PaperContrast
-        | Tool::PaperBrightness
-        | Tool::PaperBlack
-        | Tool::PaperTone => 0.0,
-        Tool::GrainSize => 0.5,
-        // Stopped down, a lens has no faults. Opening it brings them out, each as much as the look
-        // has of it. Most looks leave it stopped down.
-        Tool::LensAperture => tool.spec().max,
-        // What kind of film and lens it is.
-        _ => full,
+impl Look {
+    /// What it sets a tool to at full strength. None leaves the usual value.
+    fn lists(&self, tool: Tool) -> Option<f32> {
+        Some(match tool {
+            Tool::Border => self.wear.border,
+            Tool::Dust => self.wear.dust,
+            Tool::WearMarks => self.wear.marks,
+            Tool::Tears => self.wear.tears,
+            Tool::FoldThickness => self.crease.thickness,
+            Tool::FoldWear => self.crease.wear,
+            _ => self.values.iter().find(|(other, _)| *other == tool)?.1,
+        })
     }
 }
 
-/// A setting on the way from its weakest value (0) to that of the look (1), and beyond.
+/// Stops of the slider in the strength of 1.
+const STOPS: f32 = 20.0;
+
+/// A setting on the way from no look (0) to all of it (1), and beyond.
 fn at_strength(tool: Tool, full: f32, strength: f32) -> f32 {
-    let weakest = weakest(tool, full);
-    if strength == 1.0 || weakest == full {
-        full
-    } else if matches!(tool, Tool::GrainSize | Tool::LensAperture) {
-        weakest * (full / weakest).powf(strength)
-    } else {
-        weakest + (full - weakest) * strength
+    match tool.spec().follows {
+        _ if strength == 1.0 => full,
+        Follows::Stays => full,
+        Follows::Grows => full * strength,
+        Follows::From(weakest) => weakest * (full / weakest).powf(strength),
     }
-}
-
-/// Turns the folds and tears of one print into those of another look. Doing it again turns them back,
-/// so a look always has the same ones, whichever looks were chosen before it.
-fn reroll(look: Option<usize>) -> u32 {
-    (look.unwrap_or(CLEAN) as u32).wrapping_mul(0x9e37_79b9)
-}
-
-/// The border and the number of big tears that come with a look. The border is in the middle of its
-/// slider. Clean leaves the photo as it is, and a border that is added to it brings a tear.
-fn framing(look: Option<usize>) -> [(Tool, f32); 2] {
-    let (border, tears) = match look {
-        None | Some(CLEAN) => (0.0, Tool::Tears.spec().initial),
-        Some(_) => (Tool::Border.spec().max / 2.0, 0.0),
-    };
-    [(Tool::Border, border), (Tool::Tears, tears)]
 }
 
 impl Edit {
-    /// Takes the film, lens and print of a look. The adjustments and the crop stay, and so do a
-    /// border and a number of tears that were chosen by hand. Each look has folds and tears of its
-    /// own.
-    pub fn with_look(&self, look: usize) -> Self {
-        let Look {
-            stock: film,
-            filter,
-            paper,
-            crease,
-            values,
-            ..
-        } = &LOOKS[look];
+    /// What a tool is set to unless it was changed by hand: that of the look at its strength.
+    pub(crate) fn base(&self, tool: Tool) -> f32 {
+        let Some(place) = self.look else {
+            return self.initial(tool);
+        };
+        let look = &LOOKS[place];
+        // Another film brings its own strength, and also grain where the look has no film.
+        let of_film = tool == Tool::StockStrength || (tool == Tool::Grain && place == CLEAN);
+        let listed = look
+            .lists(tool)
+            .filter(|_| !of_film || self.stock == stock(look.stock));
+        let full = match tool {
+            // It depends on how far the lens is open at full strength.
+            Tool::LensGlow => listed.unwrap_or_else(|| {
+                let aperture = self.own(Tool::LensAperture);
+                let aperture = aperture.or(look.lists(Tool::LensAperture));
+                usual_glow(aperture.unwrap_or(Tool::LensAperture.spec().initial))
+            }),
+            _ => listed.unwrap_or_else(|| self.initial(tool)),
+        };
+        let spec = tool.spec();
+        if place == CLEAN || matches!(spec.follows, Follows::Stays) {
+            return full;
+        }
+        let least = match spec.follows {
+            // Flatter than the slider goes.
+            Follows::Grows => spec.min.min(0.0),
+            _ => spec.min,
+        };
+        let mut strength = self.get(Tool::LookStrength);
+        if tool.mounts() || matches!(tool, Tool::PaperTexture | Tool::LampLight) {
+            // The sheet and its light take most of a frame, so they only change at the stops of the
+            // slider. Between them, the film and its tones move alone.
+            strength = (strength * STOPS).round() / STOPS;
+        }
+        at_strength(tool, full, strength).clamp(least, self.top(tool))
+    }
+
+    /// Takes the film, lens and print of a look, at full strength. The adjustments and the crop stay,
+    /// and so does what was done to the print by hand.
+    pub fn with_look(&self, place: usize) -> Self {
+        let look = &LOOKS[place];
         let mut edit = Self::plain();
-        edit.look = Some(look);
+        edit.look = Some(place);
         edit.balance = self.balance;
         edit.curves = self.curves;
         edit.geometry = self.geometry;
         edit.mounted = self.mounted;
-        let other = reroll(self.look) ^ reroll(Some(look));
-        edit.mounted.folded ^= other;
-        edit.mounted.torn ^= other;
-        edit.stock = stock(film);
-        edit.filter = FILTERS.iter().position(|f| f.id == *filter).unwrap_or(0);
+        edit.stock = stock(look.stock);
+        edit.filter = FILTERS
+            .iter()
+            .position(|filter| filter.id == look.filter)
+            .unwrap_or(0);
         edit.paper = PAPERS
             .iter()
-            .position(|p| p.id == *paper)
-            .map_or(0, |p| p + 1);
-        for &tool in Tool::ALL
-            .iter()
-            .filter(|tool| tool.adjusts() || tool.mounts())
-        {
-            edit.set(tool, self.get(tool));
-        }
-        // Looks had no border for a while, so an edit without one may only be older.
-        let bare = framing(None)
-            .iter()
-            .all(|&(tool, value)| self.get(tool) == value);
-        for ((tool, before), (_, after)) in framing(self.look).into_iter().zip(framing(Some(look)))
-        {
-            if bare || self.get(tool) == before {
-                edit.set(tool, after);
+            .position(|paper| paper.id == look.paper)
+            .map_or(0, |paper| paper + 1);
+        for &tool in Tool::ALL {
+            if let Some(value) = self.own(tool)
+                && (tool.adjusts() || tool.mounts())
+                && !self.came_with_older_look(tool, value)
+            {
+                edit.set(tool, value);
             }
         }
-        for &(tool, value) in *values {
-            edit.set(tool, value);
+        if self.mounted.folds == self.folds_of_look() {
+            edit.mounted.folds = look.crease.folds;
         }
-        edit.mounted.folds = crease.folds;
-        edit.set(Tool::FoldThickness, crease.thickness);
-        edit.set(Tool::FoldWear, crease.wear);
         edit
     }
 
-    /// The settings of a look at a strength.
-    fn look_settings(&self, look: usize, strength: f32) -> Vec<(Tool, f32)> {
-        let full = self.with_look(look);
-        let setting = |&tool: &Tool| {
-            let value = at_strength(tool, full.get(tool), strength);
-            (tool, value.clamp(tool.spec().min, full.top(tool)))
-        };
-        Tool::ALL.iter().map(setting).collect()
+    /// The folds that its look brought.
+    fn folds_of_look(&self) -> u32 {
+        match self.look {
+            Some(look) if self.older && LOOKS[look].name == "Palladium" => 1,
+            Some(look) => LOOKS[look].crease.folds,
+            None => 0,
+        }
     }
 
-    /// Moves the settings of its look to another strength, except those that were changed since.
-    pub fn with_look_strength(&self, strength: f32) -> Self {
-        let Some(look) = self.look() else {
-            return self.clone();
+    /// Whether an edit from before looks had wear of their own has a value only because every look
+    /// had it. Such an edit has it as if it was set by hand, to open as it was.
+    fn came_with_older_look(&self, tool: Tool, value: f32) -> bool {
+        let Some(look) = self.look.filter(|_| self.older) else {
+            return false;
         };
-        let before = self.look_settings(look, self.get(Tool::LookStrength));
-        let after = self.look_settings(look, strength);
-        let mut edit = self.clone();
-        for ((tool, before), (_, after)) in before.into_iter().zip(after) {
-            if self.get(tool) == before {
-                edit.set(tool, after);
+        // Those from when looks had no border at all have neither of these.
+        let bare = self.get(Tool::Border) == 0.0 && self.get(Tool::Tears) == 1.0;
+        match tool {
+            Tool::Border => value == 10.0 || bare,
+            Tool::Tears => value == 0.0 || bare,
+            Tool::Dust | Tool::WearMarks | Tool::TearLength => value == 1.0,
+            Tool::FoldThickness | Tool::FoldWear => LOOKS[look].lists(tool) == Some(value),
+            _ => false,
+        }
+    }
+
+    /// An edit that has all its values as its own, now as changes of a look.
+    pub(crate) fn on_older_look(self, look: Option<usize>) -> Self {
+        let mut edit = Self {
+            look,
+            older: look.is_some(),
+            values: Default::default(),
+            ..self.clone()
+        };
+        if look.is_some_and(|look| look != CLEAN) {
+            edit.set(Tool::LookStrength, self.get(Tool::LookStrength));
+        }
+        // Its turn did nothing to a sheet that gets old in only one way.
+        if edit.native().film.print.agings().len() == 1 {
+            edit.mounted.aging_turn = 0;
+        }
+        // The glow is compared with that of the aperture, so the aperture comes first in the list.
+        for &tool in Tool::ALL {
+            if tool != Tool::LookStrength {
+                edit.set(tool, self.get(tool));
             }
         }
-        edit.with(Tool::LookStrength, strength)
+        edit
     }
 
     /// What it was before anything was changed by hand: its look, at the strength that it has now.
@@ -403,7 +497,7 @@ impl Edit {
         match self.look {
             Some(look) => plain
                 .with_look(look)
-                .with_look_strength(self.get(Tool::LookStrength)),
+                .with(Tool::LookStrength, self.get(Tool::LookStrength)),
             None => plain,
         }
     }
@@ -411,9 +505,14 @@ impl Edit {
     /// The look that it began with, unless it has another film, filter or paper by now.
     pub fn look(&self) -> Option<usize> {
         self.look.filter(|&look| {
-            let full = self.with_look(look);
+            let full = Self::plain().with_look(look);
             [full.stock, full.filter, full.paper] == [self.stock, self.filter, self.paper]
         })
+    }
+
+    /// Whether it has a look that can be weaker or stronger. Clean has nothing of that.
+    pub fn has_strength(&self) -> bool {
+        self.look().is_some_and(|look| look != CLEAN)
     }
 }
 
@@ -466,92 +565,146 @@ mod tests {
         assert_eq!(next.with_stock(0).look(), None);
     }
 
-    #[test]
-    fn each_look_folds_and_tears_in_its_own_way() {
-        let mut edit = Edit::plain()
-            .with_look(1)
-            .with(Tool::Border, 12.0)
-            .with(Tool::Tears, 3.0);
-        edit.mounted.folded = 5;
-        edit.mounted.torn = 8;
-        let all: Vec<_> = (0..LOOKS.len()).map(|look| edit.with_look(look)).collect();
-        for (index, one) in all.iter().enumerate() {
-            let mount = one.native().mount;
-            assert_eq!(mount.tears, 3);
-            assert!(mount.thickness < 0.6, "{}", LOOKS[index].name);
-            for other in &all[..index] {
-                let other = other.native().mount;
-                assert!(mount.folded != other.folded && mount.torn != other.torn);
-            }
-            // Whichever look was there before.
-            for (look, other) in all.iter().enumerate() {
-                assert_eq!(&one.with_look(look), other);
-            }
-        }
-        assert_eq!(all[1].mounted, edit.mounted);
-        for folds in 0..4 {
-            assert!(all.iter().any(|edit| edit.mounted.folds == folds));
-        }
-        // Wool does not keep a fold.
-        for edit in &all {
-            assert!(edit.mounted.folds == 0 || edit.native().film.print.creases());
-        }
+    /// How strongly a look has something: nothing, less, as listed, and more.
+    const STRENGTHS: [f32; 4] = [0.0, 0.5, 1.0, 1.5];
+
+    fn named(name: &str) -> Edit {
+        let look = LOOKS.iter().position(|look| look.name == name);
+        Edit::plain().with_look(look.unwrap())
     }
 
     #[test]
-    fn looks_bring_a_border_unless_one_was_chosen() {
-        let framed = |edit: &Edit| [edit.get(Tool::Border), edit.get(Tool::Tears)];
-        let clean = Edit::default();
-        assert_eq!(framed(&clean), [0.0, 1.0]);
-        for look in 1..LOOKS.len() {
-            let edit = clean.with_look(look);
-            assert_eq!(framed(&edit), [10.0, 0.0], "{}", LOOKS[look].name);
-            assert!(edit.get(Tool::FoldWear) <= 0.35, "{}", LOOKS[look].name);
-            assert_eq!(edit.with_look(CLEAN), clean);
-        }
-        let edit = clean.with_look(1);
-        let [none, wide] = [0.0, 15.0].map(|border| edit.clone().with(Tool::Border, border));
-        assert_eq!(framed(&none.with_look(2)), [0.0, 0.0]);
-        assert_eq!(framed(&wide.with_look(2)), [15.0, 0.0]);
-        let dustless = edit.clone().with(Tool::Dust, 0.0);
-        assert_eq!(dustless.with_look(2).get(Tool::Dust), 0.0);
-        let torn = edit.clone().with(Tool::Tears, 3.0);
-        assert_eq!(framed(&torn.with_look(2)), [10.0, 3.0]);
-        // From when looks had no border. It gets one with the next look, but not by itself.
-        let older = none.with(Tool::Tears, 1.0);
-        assert_eq!(framed(&Edit::restore(&older.save()).unwrap()), [0.0, 1.0]);
-        assert_eq!(framed(&older.with_look_strength(0.5)), [0.0, 1.0]);
-        assert_eq!(framed(&older.with_look(2)), [10.0, 0.0]);
-    }
-
-    #[test]
-    fn the_strength_of_a_look_moves_its_settings() {
-        for (index, look) in LOOKS.iter().enumerate() {
+    fn a_look_has_only_the_wear_that_it_lists() {
+        let mut kinds = std::collections::BTreeSet::new();
+        for (index, look) in LOOKS.iter().enumerate().skip(1) {
             let full = Edit::plain().with_look(index);
-            let none = full.with_look_strength(0.0);
+            assert!(full.values.is_empty(), "a look leaves nothing by hand");
+            let [border, dust, marks, tears] =
+                [Tool::Border, Tool::Dust, Tool::WearMarks, Tool::Tears].map(|tool| full.get(tool));
+            kinds.insert([
+                border > 0.0,
+                dust > 0.0,
+                full.mounted.folds > 0,
+                tears > 0.0,
+            ]);
+            // Without a border, there is no edge to handle.
+            assert!(border > 0.0 || marks + tears == 0.0, "{}", look.name);
+            assert_eq!(dust > 0.0, marks > 0.0, "{}", look.name);
+            // Wool does not keep a fold.
+            assert!(full.mounted.folds == 0 || full.native().film.print.creases());
+            for strength in STRENGTHS {
+                let mount = full
+                    .clone()
+                    .with(Tool::LookStrength, strength)
+                    .native()
+                    .mount;
+                let grown = f64::from(strength);
+                assert_eq!(mount.border, f64::from(border) * grown, "{}", look.name);
+                assert!((mount.dust - f64::from(dust) * grown).abs() < 1e-6);
+                assert!((mount.handling - f64::from(marks) * grown).abs() < 1e-6);
+                assert_eq!(mount.folds, full.mounted.folds);
+                assert_eq!(mount.tears, tears as u32);
+                assert_eq!(mount.tear_length, grown);
+            }
+        }
+        assert!(kinds.len() >= 5, "looks are all alike: {kinds:?}");
+    }
+
+    #[test]
+    fn what_was_done_by_hand_stays() {
+        let hand = [
+            (Tool::Border, 15.0),
+            (Tool::Dust, 2.0),
+            (Tool::Tears, 3.0),
+            (Tool::FoldWear, 0.9),
+            (Tool::TableLight, 0.2),
+            (Tool::Exposure, 0.5),
+        ];
+        let mut edit = named("Vivid");
+        for (tool, value) in hand {
+            edit.set(tool, value);
+        }
+        edit.mounted.folds = 2;
+        edit.set(Tool::LensGlow, 0.8);
+        for strength in STRENGTHS {
+            let edit = edit.clone().with(Tool::LookStrength, strength);
+            for (tool, value) in hand.into_iter().chain([(Tool::LensGlow, 0.8)]) {
+                assert_eq!(edit.get(tool), value);
+            }
+            assert_eq!(edit.get(Tool::PaperStrength), strength);
+            assert_eq!(edit.with(Tool::LookStrength, 1.0).values.len(), 7);
+        }
+        // The next look keeps what is about the print and the photo, but not the lens.
+        for look in 0..LOOKS.len() {
+            let next = edit.with_look(look);
+            for (tool, value) in hand {
+                assert_eq!(next.get(tool), value, "{}", LOOKS[look].name);
+            }
+            assert_eq!(next.mounted.folds, 2);
+            assert_eq!(next.own(Tool::LensGlow), None);
+        }
+        // Given back, it is that of the look again.
+        for (tool, _) in hand {
+            edit.forget(tool);
+        }
+        assert_eq!(edit.get(Tool::Border), 0.0);
+        // Without anything by hand, each look brings its own.
+        assert_eq!(named("Vivid").with_look(2), named("Golden"));
+        assert_eq!(named("Storm").with_look(7), named("Vivid"));
+    }
+
+    #[test]
+    fn a_look_at_no_strength_is_the_photo() {
+        for (index, look) in LOOKS.iter().enumerate().skip(1) {
+            let full = Edit::plain().with_look(index);
+            let none = full.clone().with(Tool::LookStrength, 0.0);
             let native = none.native();
             assert_eq!(native.lens, Default::default(), "{}", look.name);
             assert_eq!(native.film.clouds.grain, 0.0);
             assert!(!native.film.print.prints(), "{}", look.name);
+            assert_eq!(none.framed([1000, 700]), [1000, 700]);
             // Black-and-white film has no colours at any strength.
             assert_eq!(native.film.bypass(), !full.is_mono(), "{}", look.name);
-            let half = none.with_look_strength(0.5);
+            let half = none.with(Tool::LookStrength, 0.5);
             assert!(half.get(Tool::GrainSize) < full.get(Tool::GrainSize));
             assert_eq!(half.get(Tool::Grain), 0.5 * full.get(Tool::Grain));
+            assert_eq!(half.get(Tool::PaperTexture), 0.5);
             assert_eq!(Edit::restore(&half.save()).as_ref(), Some(&half));
-            assert_eq!(half.with_look_strength(1.0), full, "{}", look.name);
+            assert_eq!(half.with(Tool::LookStrength, 1.0), full, "{}", look.name);
+            let strong = full.clone().with(Tool::LookStrength, 1.5);
             for &tool in Tool::ALL {
-                let strong = full.with_look_strength(1.5).get(tool);
-                assert!((tool.spec().min..=full.top(tool)).contains(&strong));
+                assert!((tool.spec().min..=full.top(tool)).contains(&strong.get(tool)));
             }
         }
+    }
+
+    #[test]
+    fn the_sheet_moves_at_the_stops_of_the_slider() {
+        let spec = Tool::LookStrength.spec();
+        assert_eq!(STOPS, spec.steps as f32 / (spec.max - spec.min));
+        let of = |strength| named("Antique").with(Tool::LookStrength, strength).native();
+        let [stop, beside, next] = [0.5, 0.52, 0.55].map(of);
+        assert_eq!(stop.mount, beside.mount);
+        assert_eq!(
+            stop.film.print.paper_texture,
+            beside.film.print.paper_texture
+        );
+        assert_ne!(stop.film.clouds, beside.film.clouds);
+        assert_ne!(stop.mount, next.mount);
+    }
+
+    #[test]
+    fn clean_has_no_strength() {
+        assert!(!Edit::default().has_strength() && !Edit::plain().has_strength());
+        assert!((1..LOOKS.len()).all(|look| Edit::plain().with_look(look).has_strength()));
     }
 
     #[test]
     fn the_strength_of_a_look_moves_only_what_it_changes_and_as_much() {
         for (index, look) in LOOKS.iter().enumerate() {
             let full = Edit::plain().with_look(index);
-            let [weak, strong] = [0.5, 1.5].map(|strength| full.with_look_strength(strength));
+            let [weak, strong] =
+                [0.5, 1.5].map(|strength| full.clone().with(Tool::LookStrength, strength));
             for tool in [
                 Tool::LensAperture,
                 Tool::LensGlow,
@@ -573,22 +726,9 @@ mod tests {
         let brightness = |name: &str| {
             let look = LOOKS.iter().position(|look| look.name == name).unwrap();
             let full = Edit::plain().with_look(look);
-            let half = full.with_look_strength(0.5);
+            let half = full.clone().with(Tool::LookStrength, 0.5);
             full.get(Tool::PaperBrightness) - half.get(Tool::PaperBrightness)
         };
         assert!(brightness("Airy") > 2.0 * brightness("Summer"));
-    }
-
-    #[test]
-    fn the_strength_of_a_look_leaves_what_was_changed_since() {
-        let changed = Edit::plain()
-            .with_look(1)
-            .with(Tool::LensGlow, 0.8)
-            .with(Tool::Exposure, 0.5);
-        let half = changed.with_look_strength(0.5);
-        assert_eq!(half.get(Tool::LensGlow), 0.8);
-        assert_eq!(half.get(Tool::Exposure), 0.5);
-        assert_eq!(half.get(Tool::PaperStrength), 0.5);
-        assert_eq!(half.with_look_strength(1.0), changed);
     }
 }

@@ -173,23 +173,39 @@ pub struct Params {
     /// How the cells of the dust and the hairlines lie, and their place in the noise.
     turn: f32,
     salt: u32,
-    unused: [f32; 3],
+    /// How much of this light there is.
+    pub share: f32,
+    unused: [f32; 2],
 }
 
+/// How much there is of what happened to a print, 1 for the usual, and of the light on it.
+#[derive(Clone, Copy)]
+pub struct Amounts {
+    /// Dust, hairs and hairlines.
+    pub dust: f64,
+    /// Bent corners and rubbed sides.
+    pub handling: f64,
+    /// How far the corners are bent, on top of that.
+    pub corners: f64,
+    pub light: f64,
+}
+
+/// More handling than this bends no corner further.
+const BENT: f64 = 1.5;
+
 impl Params {
-    /// `size` is that of the picture, and `wide` its border. `amount` is that of dust, hairs and
-    /// hairlines, 1 for the usual.
+    /// `size` is that of the picture, and `wide` its border.
     pub fn new(
         dice: &mut Dice,
         size: [f64; 2],
         wide: f64,
         material: &Material,
-        amount: f64,
+        amounts: Amounts,
         ground: [f32; 4],
         core: [f32; 4],
     ) -> Self {
         // More than 1 fills the places of a grid more than once.
-        let often = |usual: f64| (usual.min(1.0) * amount) as f32;
+        let often = |usual: f64| (usual.min(1.0) * amounts.dust) as f32;
         let scale = size[0].max(size[1]) / USUAL_SIZE;
         // Beside the print on the left, a little above its middle.
         let (sin, cos) = (212.0 + dice.between(-9.0, 9.0)).to_radians().sin_cos();
@@ -198,10 +214,11 @@ impl Params {
         let stiff = material.bend > 0.0;
         // Without a border, the sheet ends beyond what is seen.
         let shown = (wide / 3.0).min(1.0);
+        let handling = amounts.handling.clamp(0.0, BENT);
         let always = (dice.unit() * 4.0) as usize;
         let corners = std::array::from_fn(|corner| {
             let bent = dice.unit() < 0.45 || corner == always;
-            let strength = material.bend * dice.between(0.55, 1.0);
+            let strength = amounts.corners * handling * material.bend * dice.between(0.55, 1.0);
             [
                 dice.between(4.5, 12.0),
                 dice.between(0.55, 1.05),
@@ -227,7 +244,7 @@ impl Params {
             wear: [
                 material.crack,
                 material.waves,
-                material.rubs * shown as f32,
+                (material.rubs * (handling * shown) as f32).min(1.0),
                 f32::from(stiff),
             ],
             corners,
@@ -245,7 +262,8 @@ impl Params {
             scale: scale as f32,
             turn: dice.between(0.0, std::f64::consts::TAU) as f32,
             salt: dice.bits() as u32,
-            unused: [0.0; 3],
+            share: amounts.light.clamp(0.0, 1.0) as f32,
+            unused: [0.0; 2],
         }
     }
 
@@ -271,7 +289,12 @@ mod tests {
             [250.0, 167.0],
             wide,
             material,
-            amount,
+            Amounts {
+                dust: amount,
+                handling: 1.0,
+                corners: 1.0,
+                light: 1.0,
+            },
             [0.0; 4],
             [0.0; 4],
         )
