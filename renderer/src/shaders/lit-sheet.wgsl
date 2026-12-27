@@ -89,14 +89,14 @@ fn add_sheet(at: Spot, below: Stack) -> Stack {
     let relief = 1.0 + at.made.z - 0.4 * dot(at.made.xy, lamp.touch.x * to_lamp - LAMP) - 0.4 * lamp.touch.x * dot(worn.xy, to_lamp);
     let slope = at.made.xy + worn.xy;
     let miss = slope + 0.468 * to_lamp;
-    let rough_ = lamp.optics.x;
-    shine += min(lamp.optics.y * exp(-dot(miss, miss) / rough_) / rough_, 0.5) + lamp.optics.z;
+    let rough_ = at.optics.x;
+    shine += min(at.optics.y * exp(-dot(miss, miss) / rough_) / rough_, 0.5) + at.optics.z;
     // The window behind the lamp. Every slope moves its reflection, and roughness blurs it.
-    if lamp.optics.w > 0.0 {
+    if at.optics.w > 0.0 {
         let from_it = (at.e - 0.5 * info.size - 95.0 * lamp.scale * to_lamp) * vec2(0.8, 1.0) / (1000.0 * lamp.scale);
         let width = WINDOW * WINDOW + rough_;
         let seen = from_it + slope;
-        shine += lamp.optics.w * MIRRORED * WINDOW / sqrt(width) * exp(-dot(seen, seen) / width);
+        shine += at.optics.w * MIRRORED * WINDOW / sqrt(width) * exp(-dot(seen, seen) / width);
     }
     // Fibres catch the light even where the cloth itself is dark, most of all if they face it.
     shine += lamp.touch.y * clamp(1.0 - 2.0 * dot(slope, to_lamp), 0.0, 2.0);

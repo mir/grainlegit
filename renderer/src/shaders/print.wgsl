@@ -8,8 +8,8 @@
 //
 // Where the blurs are too small to show, `direct` does all of it in one pass.
 //
-// The module goes on in sheet.wgsl, which has what depends on the paper as it was made: `beyond` and
-// `coated`. Then comes threads.wgsl or solid.wgsl, with `soaked` and `based`. Last are surface.wgsl and
+// The module goes on in sheet.wgsl, which has what depends on the paper as it was made: `beyond`.
+// Then comes threads.wgsl, solid.wgsl or aged.wgsl, with `soaked`, `coated` and `based`. Last are surface.wgsl and
 // flat.wgsl for a print that is all picture, or mounted.wgsl and lit.wgsl for a sheet beside a lamp,
 // with `surface`, `held`, `scanned`, `finished` and `gone`.
 struct Print {

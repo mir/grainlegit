@@ -2055,3 +2055,140 @@ fn no_two_prints_are_worn_alike() {
         assert!(specks(&edit, 5).len() < one.len() / 4, "{}", paper.id);
     }
 }
+
+/// A print that was kept in this way, as a place in AGING.
+fn kept(id: &str, aging: u32, age: f64, yellowing: f64) -> Edit {
+    let mut edit = mounted(id, 0, 0.0);
+    edit.mount.tears = 0;
+    edit.mount.exposed = false;
+    edit.mount.lit = true;
+    edit.mount.dust = 0.0;
+    edit.mount.aging = aging;
+    edit.mount.age = age;
+    edit.mount.yellowing = yellowing;
+    edit.film.clouds.grain = 1e-7;
+    edit
+}
+
+#[test]
+fn a_print_gets_old_the_same_in_tiles() {
+    let film = metal();
+    let size = [900, 700];
+    let rgba = [60, 70, 90, 255].repeat(900 * 700);
+    for (id, aging) in [
+        ("gloss", 1),
+        ("cinema", 2),
+        ("fibre", 2),
+        ("cotton", 3),
+        ("linen", 3),
+        ("wool", 3),
+    ] {
+        // Of an ordinary print, and close enough for the blurs of the paper.
+        for length in [250.0, 20.0] {
+            let mut edit = kept(id, aging, 0.9, 0.3);
+            edit.film.print.paper_size = length;
+            edit.mount.border = 0.0;
+            let render = |[x, y, width, height]: [u32; 4]| {
+                let rgba = &rgba[..(4 * width * height) as usize];
+                let mut image = film
+                    .upload([width, height], [x, y], 4 * width, rgba)
+                    .unwrap();
+                film.read_rgb(&mut image, &edit, size, SEED, [0, 0, width, height], None)
+                    .unwrap()
+            };
+            let whole = render([0, 0, 900, 700]);
+            let pad = edit.padding(size).unwrap() as usize;
+            let tile = render([500, 400, 400, 300]);
+            for y in pad..300 {
+                let row = 3 * ((400 + y) * 900 + 500 + pad)..3 * ((401 + y) * 900);
+                let own = 3 * (y * 400 + pad)..3 * ((y + 1) * 400);
+                assert_same(&tile[own], &whole[row], 400 - pad as u32, 3, id);
+            }
+        }
+    }
+}
+
+/// The promises of the two sliders.
+#[test]
+fn age_moves_damage_and_yellowing_only_moves_yellow() {
+    let film = metal();
+    let size = [900, 600];
+    let rgba = [60, 70, 90, 255].repeat(900 * 600);
+    let render = |edit: &Edit| {
+        let mut image = film.upload(size, [0, 0], 3600, &rgba).unwrap();
+        let [width, height] = edit.framed(size);
+        let whole = [0, 0, width, height];
+        let rgb = film.read_rgb(&mut image, edit, size, SEED, whole, None);
+        rgb.unwrap()
+    };
+    let new = render(&kept("cinema", 0, 1.0, 1.0));
+    assert!(render(&kept("cinema", 2, 0.0, 1.0)) == new, "no age");
+    assert!(
+        render(&kept("linen", 2, 1.0, 1.0)) == render(&kept("linen", 0, 1.0, 1.0)),
+        "cloth has no gelatin"
+    );
+    // Behind glass, a place is as it was, or damaged for good. Nothing fades in.
+    let changed = |rgb: &[u8]| -> Vec<bool> {
+        let pairs = rgb.chunks(3).zip(new.chunks(3));
+        pairs
+            .map(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 40))
+            .collect()
+    };
+    let ages = [0.4, 0.7, 1.0].map(|age| changed(&render(&kept("cinema", 1, age, 0.2))));
+    let counts = ages
+        .each_ref()
+        .map(|age| age.iter().filter(|&&gone| gone).count());
+    assert!(counts.is_sorted_by(|a, b| a < b), "{counts:?}");
+    for (young, old) in [(&ages[0], &ages[1]), (&ages[1], &ages[2])] {
+        let healed = young.iter().zip(old).filter(|&(&a, &b)| a && !b).count();
+        let gone = young.iter().filter(|&&gone| gone).count();
+        assert!(healed < gone / 10, "{healed} of {gone} healed");
+    }
+    // Without yellowing, the middle keeps its colour, and what came off is the same.
+    let [little, much] = [0.0, 1.0].map(|depth| render(&kept("cinema", 2, 1.0, depth)));
+    let width = kept("cinema", 2, 1.0, 0.0).framed(size)[0] as usize;
+    let middle = 3 * ((new.len() / 3 / width / 2) * width + width / 2);
+    assert_eq!(little[middle..middle + 3], new[middle..middle + 3]);
+    assert!(much[middle + 2] < new[middle + 2]);
+    let lost = |rgb: &[u8]| -> Vec<bool> {
+        // The picture is dark, and the base is not.
+        let pairs = rgb.chunks(3).zip(new.chunks(3));
+        pairs.map(|(a, b)| b[0] < 110 && a[0] > 150).collect()
+    };
+    let [little, much] = [lost(&little), lost(&much)];
+    let count = little.iter().filter(|&&gone| gone).count();
+    let apart = little.iter().zip(&much).filter(|(a, b)| a != b).count();
+    assert!(count > 100 && apart < count / 10, "{apart} of {count}");
+}
+
+/// Sun and damp come from one side. What the cover kept is as it was.
+#[test]
+fn cloth_fades_and_frays_from_one_side() {
+    let film = metal();
+    let size = [900, 600];
+    let rgba = [60, 70, 90, 255].repeat(900 * 600);
+    let render = |edit: &Edit| {
+        let mut image = film.upload(size, [0, 0], 3600, &rgba).unwrap();
+        let [width, height] = edit.framed(size);
+        let whole = [0, 0, width, height];
+        let rgb = film.read_rgb(&mut image, edit, size, SEED, whole, None);
+        rgb.unwrap()
+    };
+    let light = |rgb: &[u8]| rgb.iter().map(|&v| u64::from(v)).sum::<u64>();
+    for id in ["cotton", "linen", "wool"] {
+        let new = render(&kept(id, 0, 1.0, 0.0));
+        assert!(render(&kept(id, 3, 0.0, 1.0)) == new, "{id}: no age");
+        assert!(render(&kept(id, 2, 1.0, 1.0)) == new, "{id}: no gelatin");
+        let same = |old: &[u8]| {
+            let pairs = old.chunks(3).zip(new.chunks(3));
+            pairs.filter(|(a, b)| a == b).count() as f64 / (new.len() / 3) as f64
+        };
+        let [young, old] = [0.4, 1.0].map(|age| render(&kept(id, 3, age, 0.0)));
+        assert!(same(&old) > 0.4, "{id}: {} is as it was", same(&old));
+        assert!(same(&young) > same(&old) && same(&young) < 0.98, "{id}");
+        // With all of it in the sun, the picture is paler everywhere.
+        let faded = render(&kept(id, 3, 1.0, 1.0));
+        assert!(same(&faded) < 0.3, "{id}: {}", same(&faded));
+        assert!(light(&faded) > light(&new), "{id}");
+    }
+}

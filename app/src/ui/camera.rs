@@ -48,6 +48,12 @@ impl Ui {
         (area.width / frame[0]).min(area.height / frame[1]).min(1.0)
     }
 
+    /// The largest scale. A pixel of the photo is then as large as one of a plain screen, so that also
+    /// a small photo comes closer, and grain can be looked at.
+    pub(super) fn closest(&self) -> f32 {
+        self.density.max(1.0)
+    }
+
     /// Whether there is something that the controls act on.
     pub(super) fn ready(&self) -> bool {
         self.screen != Screen::Opening
@@ -92,7 +98,7 @@ impl Ui {
             Some(zoom) if self.can_zoom() => zoom,
             _ => (frame.map(|v| v / 2.0), fit),
         };
-        let scale = scale.clamp(fit, 1.0);
+        let scale = scale.clamp(fit, self.closest());
         let area = self.area();
         let area = [area.width, area.height];
         let center = std::array::from_fn(|i| {

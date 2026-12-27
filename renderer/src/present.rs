@@ -167,7 +167,7 @@ impl Presenter {
                 gpu.mark(encoder, "lens light");
                 photo.lens_light.keep(light_key, light);
             }
-            let detail = view.scale == 1.0
+            let detail = view.scale >= 1.0
                 && view.warp.is_none()
                 && photo
                     .detail

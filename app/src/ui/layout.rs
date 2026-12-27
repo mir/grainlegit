@@ -3,17 +3,15 @@
 use super::sheet::{LOOK_WIDTH, Pictures, SWATCH_RING};
 use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
-use crate::controls::{chip_title, controls};
-use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Shows, Tool, paper_name, sheet_title, stock_name};
+use crate::controls::{Control, Kind, Panel, Section};
+use crate::edit::{Edit, NEUTRAL_CURVE, Shows, Tool};
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
 use crate::looks::LOOKS;
 use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Explained, Item, Paint, Rect, Scene, Thumbnails};
-use crate::state::{Mode, Panel, Sheet};
-use grainlegit_renderer::{
-    BorderStyle, CloseUp, FILTERS, FOLDS, GROUNDS, PAPERS, Subject, negative_stocks,
-};
+use crate::state::{Mode, Sheet};
+use grainlegit_renderer::{CloseUp, PAPERS, Subject, negative_stocks};
 
 const CHANNELS: [(&str, Color); 4] = [
     ("RGB", ACCENT),
@@ -26,6 +24,8 @@ const CHANNELS: [(&str, Color); 4] = [
 const LOOK_LABEL: f32 = 22.0;
 /// Height of the slider over the looks, in dp.
 const LOOK_RULER: f32 = 46.0;
+/// Height of the headings of the sections, in dp.
+const HEADINGS: f32 = 34.0;
 
 impl Ui {
     pub(super) fn dock_height(&self) -> f32 {
@@ -40,13 +40,13 @@ impl Ui {
     }
 
     fn panel_height(&self) -> f32 {
-        if self.state.panel == Panel::Looks {
+        if self.state.section == Section::Looks {
             let ruler = self.state.edit.look().map_or(0.0, |_| LOOK_RULER);
             return ruler + 10.0 + LOOK_WIDTH * 1.25 + LOOK_LABEL + 4.0;
         }
-        let coarse = self.state.tool == Tool::CoarseFraction;
+        let coarse = self.state.slider() == Some(Tool::CoarseFraction);
         let ruler = !(coarse && self.state.edit.stock_grain_mix);
-        16.0 + 48.0 + if coarse { 38.0 } else { 0.0 } + if ruler { 42.0 } else { 0.0 }
+        16.0 + HEADINGS + 48.0 + if coarse { 38.0 } else { 0.0 } + if ruler { 42.0 } else { 0.0 }
     }
 
     fn glass(&self, canvas: &mut Canvas<Target>, rect: Rect, radius: f32, tint: Color) {
@@ -221,7 +221,7 @@ impl Ui {
                 })
             }),
             // Always in the same order, so that choosing a look does not render them again.
-            _ if self.state.panel == Panel::Looks
+            _ if self.state.section == Section::Looks
                 && self.state.mode.is_none()
                 && !self.browsing() =>
             {
@@ -572,7 +572,7 @@ impl Ui {
 
     fn lay_out_panel(&mut self, canvas: &mut Canvas<Target>, dock: Rect) {
         let edit = self.state.edit.clone();
-        let tool = self.state.tool;
+        let slider = self.state.slider();
         let panel = Rect {
             height: self.dp(self.panel_height()),
             ..dock
@@ -585,7 +585,7 @@ impl Ui {
             ..dock
         };
         self.lay_out_tabs(canvas, tabs);
-        if self.state.panel == Panel::Looks {
+        if self.state.section == Section::Looks {
             let selected = edit.look();
             let mut top = panel.y;
             if selected.is_some() {
@@ -604,7 +604,7 @@ impl Ui {
             }
             let looks = LOOKS.iter().enumerate();
             let pictures = Pictures {
-                row: Panel::Looks as usize,
+                row: Section::Looks as usize,
                 body: Rect {
                     y: top,
                     height: panel.bottom() - top,
@@ -624,7 +624,7 @@ impl Ui {
             return;
         }
         let mut y = panel.y + self.dp(8.0);
-        let coarse = tool == Tool::CoarseFraction;
+        let coarse = slider == Some(Tool::CoarseFraction);
         if coarse {
             let row = Rect::new(panel.x, y, panel.width, self.dp(38.0));
             let color = if edit.stock_grain_mix { ACCENT } else { MUTED };
@@ -644,139 +644,98 @@ impl Ui {
                 panel.width - self.dp(28.0),
                 self.dp(42.0),
             );
-            self.lay_out_ruler(
-                canvas,
-                rect,
-                tool,
-                edit.get(tool),
-                edit.initial(tool),
-                edit.top(tool),
-            );
+            if let Some(tool) = slider {
+                let [value, initial] = [edit.get(tool), edit.initial(tool)];
+                self.lay_out_ruler(canvas, rect, tool, value, initial, edit.top(tool));
+            } else {
+                let hint = self.state.section.hint(&edit);
+                canvas.centered(hint, rect.center(), BODY, false, MUTED);
+            }
             y += rect.height;
         }
 
-        let mut chips = Vec::new();
-        let mono = edit.is_mono();
-        match self.state.panel {
-            Panel::Looks | Panel::Lens => {}
-            Panel::Print => {
-                let strength = Tool::PaperStrength;
-                let label = match edit.paper {
-                    0 => "Paper".into(),
-                    _ => format!("Paper · {}", strength.display(edit.get(strength))),
-                };
-                chips.push(Chip {
-                    selected: tool == strength,
-                    chevron: true,
-                    ..Chip::new(&label, Action::Show(Sheet::Paper)).value(paper_name(edit.paper))
-                });
-            }
-            Panel::Film => {
-                chips.push(Chip {
-                    icon: Some(Icon::Auto),
-                    selected: edit.auto_grain(self.picture()) == edit,
-                    ..Chip::new("", Action::AutoGrain)
-                });
-                let strength = Tool::StockStrength;
-                let label = match edit.stock {
-                    0 => "Stock".into(),
-                    _ => format!("Stock · {}", strength.display(edit.get(strength))),
-                };
-                chips.push(Chip {
-                    selected: tool == strength,
-                    chevron: true,
-                    ..Chip::new(&label, Action::Show(Sheet::Stock)).value(stock_name(edit.stock))
-                });
-                chips.push(Chip {
-                    chevron: true,
-                    ..Chip::new("Format", Action::Show(Sheet::Format)).value(FORMATS[edit.format].0)
-                });
-                if mono {
-                    chips.push(Chip {
-                        chevron: true,
-                        ..Chip::new("Filter", Action::Show(Sheet::Filter))
-                            .value(FILTERS[edit.filter].name)
-                    });
-                }
-            }
-            Panel::Adjust => {
-                chips.push(Chip::new("Crop", Action::Crop));
-            }
-        }
-        let film = edit.native().film;
-        chips.extend(
-            controls(&edit, self.state.panel)
-                .into_iter()
-                .map(|(entry, title)| {
-                    let chip = Chip {
-                        selected: entry == tool,
-                        ..Chip::new(title, Action::Tool(entry))
-                    };
-                    match entry {
-                        Tool::Curves | Tool::WhiteBalance => chip,
-                        Tool::CoarseFraction if edit.stock_grain_mix => chip.value("Stock"),
-                        _ => chip.value(&entry.display(edit.get(entry))),
-                    }
-                }),
-        );
-        if self.state.panel == Panel::Print && film.print.mounts() {
-            let slider = |entry: Tool| {
-                let title = sheet_title(edit.paper, entry).unwrap_or_else(|| chip_title(entry));
-                Chip {
-                    selected: entry == tool,
-                    ..Chip::new(title, Action::Tool(entry))
-                }
-                .value(&entry.display(edit.get(entry)))
-            };
-            let mounted = edit.mounted;
-            chips.push(slider(Tool::Dust));
-            chips.push(slider(Tool::Border));
-            if edit.get(Tool::Border) > 0.0 {
-                if let Some(style) = film.print.border_style() {
-                    let shown = match (mounted.exposed, style) {
-                        (false, _) => "Plain",
-                        (true, BorderStyle::Carrier) => "Black",
-                        (true, BorderStyle::Brushed) => "Brushed",
-                    };
-                    chips.push(Chip::new("Border style", Action::BorderStyle).value(shown));
-                }
-                chips.push(slider(Tool::Tears));
-            }
-            if film.print.creases() {
-                chips.push(Chip {
-                    chevron: true,
-                    ..Chip::new("Folds", Action::Show(Sheet::Folds))
-                        .value(FOLDS[mounted.folds as usize])
-                });
-                if mounted.folds > 0 {
-                    chips.extend([Tool::FoldThickness, Tool::FoldWear].map(slider));
-                }
-            }
-            if edit.get(Tool::Border) > 0.0 || film.print.creases() && mounted.folds > 0 {
-                chips.push(Chip {
-                    chevron: true,
-                    ..Chip::new("Behind", Action::Show(Sheet::Ground))
-                        .value(GROUNDS[mounted.ground as usize].0)
-                });
-            }
-        }
+        let headings = Rect::new(panel.x, y, panel.width, self.dp(HEADINGS));
+        self.lay_out_headings(canvas, headings, &edit);
+        y += headings.height;
+
+        let section = self.state.section;
+        let chips: Vec<Chip> = section
+            .controls(&edit)
+            .into_iter()
+            .map(|control| self.chip(control, slider, &edit))
+            .collect();
         let row = Rect::new(panel.x, y, panel.width, self.dp(48.0));
-        self.lay_out_chips(
-            canvas,
-            row,
-            (panel, radius),
-            self.state.panel as usize,
-            &chips,
-        );
+        self.lay_out_chips(canvas, row, (panel, radius), section as usize, &chips);
+    }
+
+    fn chip(&self, control: Control, slider: Option<Tool>, edit: &Edit) -> Chip {
+        let (action, selected) = match control.kind {
+            Kind::Slider(tool) => (Action::Tool(tool), slider == Some(tool)),
+            Kind::Mode(tool) => (Action::Tool(tool), false),
+            Kind::List(sheet) => (Action::Show(sheet), false),
+            Kind::AutoGrain => (Action::AutoGrain, edit.auto_grain(self.picture()) == *edit),
+            Kind::BorderStyle => (Action::BorderStyle, false),
+        };
+        Chip {
+            label: control.title.into(),
+            value: control.value,
+            icon: (control.kind == Kind::AutoGrain).then_some(Icon::Auto),
+            selected,
+            chevron: matches!(control.kind, Kind::List(_)),
+            action: control.ready.then_some(action),
+        }
+    }
+
+    /// The sections of the open tab. A dot marks one that was changed since its look was chosen, and
+    /// the open one then has an arrow, which takes the changes back.
+    fn lay_out_headings(&self, canvas: &mut Canvas<Target>, row: Rect, edit: &Edit) {
+        let base = edit.untouched();
+        let mut headings = Vec::new();
+        if self.state.panel() == Panel::Adjust {
+            let cropped = edit.geometry != Geometry::default();
+            headings.push(("Crop", false, cropped, Action::Crop));
+        }
+        for &section in self.state.panel().sections() {
+            let open = section == self.state.section;
+            let changed = section.reset(edit, &base) != *edit;
+            let action = if open && changed {
+                Action::Reset(section)
+            } else {
+                Action::Section(section)
+            };
+            headings.push((section.title(), open, changed, action));
+        }
+        let inner = row.inset(self.dp(10.0), 0.0);
+        let width = inner.width / headings.len() as f32;
+        for (index, (title, open, changed, action)) in headings.into_iter().enumerate() {
+            let slot = Rect::new(inner.x + index as f32 * width, row.y, width, row.height);
+            let [x, middle] = slot.center();
+            let color = if open { ACCENT } else { MUTED };
+            canvas.centered(title, [x, middle], BODY, open, color);
+            let half = canvas.text_width(title, BODY, open) / 2.0;
+            if open {
+                let line = Rect::around([x, middle + self.dp(12.0)], 2.0 * half, self.dp(2.0));
+                canvas.fill(line, line.height, ACCENT);
+            }
+            if open && changed {
+                canvas.icon(Icon::Undo, [x + half + self.dp(12.0), middle], 13.0, INK);
+            } else if changed {
+                let dot = [x + half + self.dp(7.0), middle - self.dp(4.0)];
+                let dot = Rect::around(dot, self.dp(5.0), self.dp(5.0));
+                canvas.fill(dot, dot.width, INK);
+            }
+            canvas.target(slot, Target::Act(action));
+        }
     }
 
     fn lay_out_tabs(&self, canvas: &mut Canvas<Target>, bar: Rect) {
         const TABS: [(&str, Icon); Panel::ALL.len()] = [
             ("Looks", Icon::Looks),
+            ("Adjust", Icon::Adjust),
             ("Lens", Icon::Lens),
             ("Film", Icon::Film),
             ("Print", Icon::Print),
-            ("Adjust", Icon::Adjust),
+            ("Table", Icon::Table),
         ];
         self.glass(canvas, bar, bar.height, TINT);
         let inner = bar.inset(self.dp(4.0), self.dp(4.0));
@@ -1012,7 +971,8 @@ struct Chip {
     icon: Option<Icon>,
     selected: bool,
     chevron: bool,
-    action: Action,
+    /// None for one that does nothing yet.
+    action: Option<Action>,
 }
 
 impl Chip {
@@ -1023,7 +983,7 @@ impl Chip {
             icon: None,
             selected: false,
             chevron: false,
-            action,
+            action: Some(action),
         }
     }
 
@@ -1057,24 +1017,35 @@ impl Chip {
         let back = Rect::around(slot.center(), slot.width, height);
         let radius = canvas.dp(12.0);
         canvas.fill(back, radius, if self.selected { SELECTED } else { WELL });
-        let color = if self.selected { ACCENT } else { MUTED };
+        let (ink, color) = match self.action {
+            None => (DISABLED, DISABLED),
+            Some(_) if self.selected => (INK, ACCENT),
+            Some(_) => (INK, MUTED),
+        };
         let [mut x, y] = back.center();
         if let Some(icon) = self.icon {
             canvas.icon(icon, [x, y], 20.0, if self.selected { ACCENT } else { INK });
         }
         if self.chevron {
             let center = [back.right() - canvas.dp(16.0), y];
-            canvas.icon(Icon::Down, center, 13.0, MUTED);
+            let color = if self.action.is_some() {
+                MUTED
+            } else {
+                DISABLED
+            };
+            canvas.icon(Icon::Down, center, 13.0, color);
             x -= canvas.dp(8.5);
         }
         match &self.value {
             Some(value) => {
-                canvas.centered(value, [x, y - canvas.dp(8.0)], BODY, true, INK);
+                canvas.centered(value, [x, y - canvas.dp(8.0)], BODY, true, ink);
                 canvas.centered(&self.label, [x, y + canvas.dp(9.0)], SMALL, true, color);
             }
             None => canvas.centered(&self.label, [x, y], BODY, true, color),
         }
-        canvas.target(slot, Target::Act(self.action));
+        if let Some(action) = self.action {
+            canvas.target(slot, Target::Act(action));
+        }
     }
 }
 

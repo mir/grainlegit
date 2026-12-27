@@ -6,13 +6,14 @@ mod layout;
 mod sheet;
 mod touch;
 
+use crate::controls::{Panel, Section};
 use crate::edit::{Edit, Tool};
 use crate::gallery::Gallery;
 use crate::geometry::Geometry;
 use crate::haptics::{Haptic, Stops};
 use crate::motion::{Scroll, Spring};
 use crate::scene::Rect;
-use crate::state::{Panel, Sheet, State};
+use crate::state::{Sheet, State};
 use touch::{CropDrag, Hold};
 
 /// How far a finger moves before a touch is no longer a tap, in dp.
@@ -35,6 +36,9 @@ pub enum Action {
     Cancel,
     Apply,
     Panel(Panel),
+    Section(Section),
+    /// Takes back the changes in a section.
+    Reset(Section),
     Tool(Tool),
     Crop,
     AutoGrain,
@@ -51,6 +55,7 @@ pub enum Action {
     /// Lays the picture on its sheet again, a little differently.
     Fold(u32),
     Ground(u32),
+    Aging(u32),
     Ratio(usize),
     CropTool(Tool),
     Turn,
@@ -244,7 +249,7 @@ pub struct Ui {
     held: Option<f32>,
     /// A tap on a slider, which waits for a second one.
     tapped: Option<(Ruler, f32, f64)>,
-    rows: [Scroll; 7],
+    rows: [Scroll; PICTURE_ROW + 1],
     list: Scroll,
     thumb: Spring,
     tab: Spring,
@@ -257,10 +262,10 @@ pub struct Ui {
 }
 
 /// The rows that remember how far they scrolled.
-/// The first ones belong to the panels.
-const CROP_ROW: usize = 5;
+/// The first ones belong to the sections.
+const CROP_ROW: usize = Section::COUNT;
 /// The pictures of the open sheet.
-const PICTURE_ROW: usize = 6;
+const PICTURE_ROW: usize = CROP_ROW + 1;
 
 impl Default for Ui {
     fn default() -> Self {
@@ -276,7 +281,7 @@ impl Ui {
             density: 1.0,
             insets: [0.0; 2],
             screen: Screen::Opening,
-            tab: Spring::new(state.panel as usize as f32, 0.8, 500.0),
+            tab: Spring::new(state.panel() as usize as f32, 0.8, 500.0),
             state,
             zoom: None,
             crop_held: ([0.0; 2], 1.0),
@@ -338,7 +343,7 @@ impl Ui {
         self.screen = Screen::Opening;
         self.deletable = deletable;
         self.state = State::new(edit);
-        self.tab.jump(self.state.panel as usize as f32);
+        self.tab.jump(self.state.panel() as usize as f32);
         self.rows = Default::default();
         self.scroll_to_look();
         self.message = None;
@@ -349,14 +354,11 @@ impl Ui {
 
     /// Shows the photo that a swipe went to. Another swipe may have begun already.
     pub fn turn(&mut self, edit: Edit, deletable: bool) {
-        let panel = self.state.panel;
         self.screen = Screen::Opening;
         self.zoom = None;
         self.deletable = deletable;
-        self.state = State::new(edit);
-        if panel != self.state.panel {
-            self.state.select_panel(panel);
-        }
+        let before = std::mem::replace(&mut self.state, State::new(edit));
+        self.state.stay_at(&before);
         self.message = None;
         self.beside = [None; 2];
         if matches!(self.notice, Some(Notice::Saved(_) | Notice::Replaced(_))) {

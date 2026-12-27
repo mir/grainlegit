@@ -6,6 +6,7 @@
 //!
 //! The sizes of folds, fringes and deckles are estimates, chosen by eye.
 
+use crate::age::{self, Age};
 use crate::darkroom;
 use crate::edit::Edit;
 use crate::lamp;
@@ -52,6 +53,13 @@ pub struct Mount {
     pub lit: bool,
     /// How much dust and how many scratches it has there, 1 for the usual.
     pub dust: f64,
+    /// How it was kept, as a place in [age::AGING]. Each number of `aging_turn` damages it elsewhere.
+    pub aging: u32,
+    pub aging_turn: u32,
+    /// How long, from new (0) to as old as it gets (1), and how far an album yellowed it, from the edge
+    /// alone (0) to all of it (1).
+    pub age: f64,
+    pub yellowing: f64,
     /// Width of the layer for tests; see layers.rs.
     #[cfg(test)]
     pub swatch: f64,
@@ -71,6 +79,10 @@ impl Default for Mount {
             ground: 0,
             lit: false,
             dust: 1.0,
+            aging: 0,
+            aging_turn: 0,
+            age: 0.5,
+            yellowing: 0.2,
             #[cfg(test)]
             swatch: 0.0,
         }
@@ -141,6 +153,16 @@ impl Printing {
         paper(self).is_some_and(|paper| kind(paper) != Kind::Wool)
     }
 
+    /// The ways of [age::AGING] in which it gets old, besides none. Gelatin on a smooth base sticks and
+    /// cracks, and cloth fades and frays.
+    pub fn agings(&self) -> &'static [u32] {
+        match paper(self).map(kind) {
+            Some(Kind::Plastic | Kind::Baryta) => &[age::GLASS, age::ALBUM],
+            Some(Kind::Cloth | Kind::Wool) => &[age::SUN],
+            _ => &[],
+        }
+    }
+
     /// Whether its sheet has soft wrinkles.
     pub fn wrinkles(&self) -> bool {
         paper(self).is_some_and(|paper| kind(paper).stretches())
@@ -177,7 +199,14 @@ impl Region {
 impl Edit {
     fn has_mount(&self) -> bool {
         let folded = self.mount.folds > 0 && self.film.print.creases();
-        self.film.print.mounts() && (self.mount.border > 0.0 || folded || self.mount.lit)
+        let wears = self.mount.border > 0.0 || folded || self.mount.lit || self.ages();
+        self.film.print.mounts() && wears
+    }
+
+    /// Whether years left something on its print.
+    fn ages(&self) -> bool {
+        let mount = &self.mount;
+        mount.age > 0.0 && self.film.print.agings().contains(&mount.aging)
     }
 
     /// Pixels that a frame of this size gets on each side for the border and what the sheet lies on.
@@ -204,6 +233,15 @@ impl Edit {
     pub(crate) fn room(&self, frame: [u32; 2]) -> u32 {
         let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film.print);
         ((WIDEST + TABLE) / pitch).ceil() as u32
+    }
+
+    /// Pixels to the side that ink runs further than when it was new, where cloth got wet.
+    pub(crate) fn bleeds(&self, frame: [u32; 2]) -> u32 {
+        if self.ages() && self.mount.aging == age::SUN {
+            darkroom::bleeding(frame[0].max(frame[1]), &self.film.print)
+        } else {
+            0
+        }
     }
 
     /// Pixels to the side that loose threads stray, or that the rim of the sheet depends on; see
@@ -303,6 +341,8 @@ pub struct Mounting {
     pub params: Params,
     pub lamp: lamp::Params,
     pub layers: Layers,
+    /// None for one that is as new.
+    pub age: Option<Age>,
 }
 
 impl Params {
@@ -692,6 +732,17 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         seed,
     });
 
+    let age = edit.ages().then(|| {
+        Age::new(
+            [mount.aging, mount.aging_turn],
+            seed,
+            [size[0], size[1]],
+            wide,
+            pitch,
+            [mount.age, mount.yellowing],
+        )
+    });
+
     let mut dice = Dice::new(seed, 0, 1);
     // Up to a ninth of the border off the middle, and up to a quarter of a degree askew. Without a
     // border there is no room for that.
@@ -789,6 +840,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         params,
         lamp,
         layers,
+        age,
     })
 }
 

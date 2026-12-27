@@ -3,6 +3,7 @@
 //! [Film] holds a photo and renders it. It takes an image through the stages of `pipeline`, each of
 //! which has a module of its own and knows only `gpu`, not the others.
 
+mod age;
 mod compiled;
 mod darkroom;
 mod develop;
@@ -38,6 +39,7 @@ mod cloth;
 #[cfg(all(test, target_os = "macos"))]
 mod pipeline_test;
 
+pub use age::AGING;
 pub use edit::{Adjust, Edit, Lens};
 pub use emulsion::auto_grain_size;
 pub use film::{CloseUp, Developed, Export, Film, Pixels, Subject, Tile};

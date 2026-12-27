@@ -397,6 +397,17 @@ impl Edit {
         edit.with(Tool::LookStrength, strength)
     }
 
+    /// What it was before anything was changed by hand: its look, at the strength that it has now.
+    pub fn untouched(&self) -> Self {
+        let plain = Self::plain();
+        match self.look {
+            Some(look) => plain
+                .with_look(look)
+                .with_look_strength(self.get(Tool::LookStrength)),
+            None => plain,
+        }
+    }
+
     /// The look that it began with, unless it has another film, filter or paper by now.
     pub fn look(&self) -> Option<usize> {
         self.look.filter(|&look| {

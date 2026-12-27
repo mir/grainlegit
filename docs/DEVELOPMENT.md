@@ -29,6 +29,8 @@ The settings of the film are in groups by what reads them (`renderer/src/setting
 
 Compiled shaders stay in `compiled-shaders` in the app's files. Without that file, a launch takes about 0.3 s longer. The shaders for borders, folds and cloth are only compiled on another thread after the launch (`Printer::compile_ahead`), which then saves them too. Compiled on first use, they held up the first look by 1.5 s.
 
+The menu is composed in `app/src/controls.rs`, and nowhere else. A `Panel` is a tab, and a `Section` is a row of controls in it under a heading. `Section::controls` lists them for an edit, and the layout only draws that list. What the film or the paper does not have is not in the list. What waits for another control, such as the wear of a fold that is not there, is in the list but not `ready`, so that it keeps its place. `Section::reset` takes a section back to the look (`Edit::untouched`), and its heading has a dot when that would change something. A setting without a slider needs a line there. Every slider needs a place in one section, which a test checks.
+
 `app/src/android/app.rs` opens and saves photos, and gives slow work to other threads. They answer with `News`. Only `app/src/android/` needs a phone. Everything else also runs in the tests on macOS.
 
 ## Build and run on Android
@@ -164,14 +166,22 @@ Cloth has a shader of its own with the same output: `cloth.rs` with `shaders/clo
 - **A lamp stands beside every print**, also beside one without a border (`Mount::lit`). The table, the light on the sheet, and dust are layers (`layers.rs`). They run after `wear.wgsl`, in one pass in `lamp.wgsl`, and make two plates: what the light of the picture is multiplied with, and what is added to it. `lit.wgsl` applies them in the print. `Printer` keeps the plates until the sheet, its surface, the lamp or a number of a layer changes, so sliders of the film don't pay for them. Everything is drawn in millimetres from the photo's seed and `folded`, so tiles agree and each look of a photo has its own dust. `Mount::dust` is the slider for it. Above the usual, `dust.wgsl` draws more grids over the first, so what was there stays in its place.
 - **Each material takes the lamp in its own way.** `Material` in `lamp.rs` has the numbers. Gloss mirrors the window and shows hairlines most, matte hardly mirrors, fibre paper waves and its coating cracks where a corner is bent, and platinum has no coating to scratch. Cloth has no hairlines, bent corners or cut edge, its fibres catch light, and dust sinks between its threads. All amounts were chosen by eye.
 
-A new kind of wear belongs in `wear.wgsl` if it is about the sheet, in `held` of `mounted.wgsl` if it is about the light that made the print, and in a layer if it is about the light on it, or lies under or over it.
+`age.rs` has what years do to a print (`Mount::aging`, `aging_turn`, `age` and `yellowing`):
+
+- **A history has times, not looks.** `History::new` works out on the CPU when each place touches the glass, how far in it is for air and damp, when each part of a crack got there, and when each piece comes off. It depends only on the photo's seed, the shape of the picture and `aging_turn`, and `Printer` keeps the last one. The sliders change `Params`, which `age.wgsl` compares with the maps. So nothing fades in, and dragging does not work anything out again.
+- **The maps are coarse, and the edges are not.** A map divided by its slope is a distance in millimetres, to which the shader adds its own roughness. Cracks are lines in a buffer, with a list for each cell. The outline of a missing piece is its cracks: `comes_off` looks for a node of the map that no crack parts from the pixel.
+- **The border stretches a history** instead of making a new one, so damage stays in its place while a border grows. Everything also grows with the print.
+- **It runs after `wear.wgsl`** and writes three plates: the sheet with its new shape, what is left of the dyes with the yellowing, and what is left of the surface. `aged.wgsl` stands in for `solid.wgsl` in the print, and `uneven.wgsl` for `even.wgsl` in the lamp. Prints that are as new don't run or bind any of it.
+- **Paper and cloth share `years.wgsl`**, which has the bindings and the maps. After it comes `age.wgsl` for paper, or `weather.wgsl` for cloth, which also writes the `state` of `wear.wgsl` again, because threads break. In the print, `faded.wgsl` stands in for `fast.wgsl` after `threads.wgsl`. `Printing::agings` says which ways a sheet has.
+
+A new kind of wear belongs in `wear.wgsl` if it is about the sheet, in `age.wgsl` if it takes time or changes the dyes, in `held` of `mounted.wgsl` if it is about the light that made the print, and in a layer if it is about the light on it, or lies under or over it.
 
 ### Adding a layer
 
 A layer is anything around the print that scales its light or adds to it, such as tape, a frame, or glass with scratches and reflections. It takes three things:
 
 1. `shaders/NAME.wgsl` with `fn add_NAME(at: Spot, below: Stack) -> Stack`, which gets what lies below and returns it with the layer on top. `Spot` has the place in millimetres, the slope of the sheet and the light there. `cell`, `thin` and `rough` help with random things.
-2. A function in Rust that gives its numbers for a print, or None if the print doesn't have it. `Scene::dice` has random numbers that stay the same for a photo. What the user can change goes into `Mount`, and gets a row in the table of `Tool`.
+2. A function in Rust that gives its numbers for a print, or None if the print doesn't have it. `Scene::dice` has random numbers that stay the same for a photo. What the user can change goes into `Mount`, and gets a row in the table of `Tool` and a place in a section of the Table tab (`controls.rs`).
 3. A line at its place in `LAYERS`, which also says how much room it needs beside the sheet.
 
 The rest is shared: caching, borders, tiles of an export, and tuning with `scripts/perf`, which reads every `const` of a shader. The shader of a print has only the layers that it has, so a layer costs nothing where it is not used. `test-swatch.wgsl` is the smallest example, and only the tests have it. A new set of layers compiles when a print first needs it. If that takes too long on a phone, add it to `Printer::compile_ahead`.

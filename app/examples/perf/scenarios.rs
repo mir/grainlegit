@@ -141,6 +141,42 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
     Scenario {
+        name: "glass-slider",
+        live: true,
+        about: "a live frame on glossy paper while it sticks to glass for longer",
+        step: |stage, step| {
+            mount(stage, "gloss", 0);
+            stage.scene.edit.mount.aging = 1;
+            stage.scene.edit.mount.age = 0.1 + 0.9 * spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
+        name: "album-slider",
+        live: true,
+        about: "a live frame on glossy paper while it gets old in an album",
+        step: |stage, step| {
+            mount(stage, "gloss", 0);
+            stage.scene.edit.mount.aging = 2;
+            stage.scene.edit.mount.age = 0.1 + 0.9 * spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
+        name: "sun-slider",
+        live: true,
+        about: "a live frame on linen while one side fades, stains and frays",
+        step: |stage, step| {
+            mount(stage, "linen", 0);
+            stage.scene.edit.mount.aging = 3;
+            stage.scene.edit.mount.age = 0.1 + 0.9 * spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
         name: "wrinkle-slider",
         live: true,
         about: "a live frame on linen while its wrinkles rise",

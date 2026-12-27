@@ -12,8 +12,3 @@ fn beyond(film: vec3<f32>, exposure: vec3<f32>) -> vec3<f32> {
     let at = clamp((film * info.film - info.film_start) * info.film_scale, vec3(0.0), vec3(1.0));
     return exposure + textureSampleLevel(spectra, between, (at * (nodes - 1.0) + 0.5) / nodes, 0.0).rgb;
 }
-
-fn coated(point: vec2<i32>, density: vec3<f32>) -> vec3<f32> {
-    return density * textureLoad(sheet, point, 0).a;
-}
-
