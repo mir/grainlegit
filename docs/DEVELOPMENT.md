@@ -74,10 +74,11 @@ scripts/perf where slider-chart --step          # the same, and one frame from s
 scripts/perf pass redevelop_negative            # why is this GPU pass slow? runs it alone
 scripts/perf overview                           # is the GPU the bottleneck, and what frame rate does it fit?
 scripts/perf snapshot before                    # keep the present code, also uncommitted...
-scripts/perf compare --since before --in slider # ...and later see how much faster the code became
+scripts/perf compare --since before --in slider,fold* # ...and later see how much faster the code became
 scripts/perf compare LANES=64,128 --in exact    # is a setting faster? add --passes to see where
-scripts/perf compare shaders=HEAD --in slider   # my shaders against those of a commit
+scripts/perf compare shaders=HEAD --in slider   # my shaders against those of a commit or folder
 scripts/perf compare HEAD~1 --in tile           # my code against that of a commit, which needs a build
+scripts/perf pictures --since before            # which of a hundred kinds of print look different now?
 scripts/perf app                                # record the test build on the phone while you use it
 scripts/perf history slider                     # earlier results
 scripts/perf list                               # scenarios and settings
@@ -88,7 +89,9 @@ The first `check` saves its times and pictures as the reference in `local/perf/`
 
 Results are distributions: every step if there are up to 6, quantiles and a small histogram from 20. `--show each`, `quantiles`, `histogram` or `5,50,95` changes that. Bursts repeat until the middle is known to `--error` percent (2), or for about `--seconds`. A burst does not count if a fixed job on the GPU ran slower after it, because then the device was busy or hot. `compare` runs all variants in turns. Two copies of the same app still differ by up to 3% on the phone and 1.5% on the Mac, which its errors include, so use `perf pass` for smaller gains of one pass.
 
-**To optimise something**, start with `overview`, take a `snapshot`, change one thing, and compare `--since` it. A snapshot is a commit without a branch, so nothing else in the repository changes. `snapshot NAME --of FOLDER` takes one of an experiment in another copy of the code. Git drops these commits after about two weeks.
+**To optimise something**, start with `overview`, take a `snapshot`, change one thing, and compare `--since` it. A snapshot is a commit without a branch, so nothing else in the repository changes. `snapshot NAME --of FOLDER` takes one of an experiment in another copy of the code. Git drops these commits after about two weeks. To measure a scenario that the old code does not have yet, just name it: `compare` then builds the old code with the present bench. With several scenarios, a short table at the end sums them up.
+
+**To change how prints look, or to be sure that nothing did**, use `pictures`. It prints the scene of `scripts/prints.py` on every sheet and with every kind of wear, with the old and the new code, and lists which differ. `local/perf/prints/NAME.png` has both beside each other, with the largest change enlarged. Name some prints to get only those. Here and in `check`, a difference of 1 of 255 counts as rounding.
 
 **Live frames overlap:** the CPU prepares one while the GPU draws the one before. So the time of a step is the pace of frames, not how late they are. `overview` and `where` have that as the delay from the start of a step to its picture. Scenarios with live frames need `live: true`, and the bench refuses steps that leave work on the GPU without it.
 
@@ -147,9 +150,9 @@ Cloth has a shader of its own with the same output: `cloth.rs` with `shaders/clo
 
 - **Weave.** A thread is a ridge that shows where it lies on top. Both the ridge and the edges of where it shows have their mean over a pixel in closed form, so a weave finer than the pixels fades away. The `from_afar` tests also look for moiré. `squares` works out the slopes of a weave from the same formulas.
 - **Yarn.** Thickness, dye and slubs belong to a thread and change along it. The thickness varies half as much as the mass that spinners measure: 30% for flax and 13% for cotton ([Qualitative and statistical analysis of cotton-flax blend yarn](https://pmc.ncbi.nlm.nih.gov/articles/PMC9389251)).
-- **Stretch.** `pulled` in `shaders/random.wgsl` moves the place on the sheet that a pixel shows, never the photo. Cloth also has a skew and a bow, and threads that stray by themselves (`strain` and `roam`). The amounts were chosen by eye, and are more than in the scans: the strongest waves of the pattern hold 0.23 of it in linen and 0.25 in cotton, against 0.39 and 0.52 there.
+- **Stretch.** `pulled` in `shaders/random.wgsl` moves the place in the weave that a pixel shows, never the photo. Cloth also has a skew and a bow, and threads that stray by themselves (`strain` and `roam`). The amounts were chosen by eye, and are more than in the scans: the strongest waves of the pattern hold 0.23 of it in linen and 0.25 in cotton, against 0.39 and 0.52 there.
 - **Threads from close by.** `Detail` in `cloth.rs` has the twisted fibres in each thread, the colour of threads and of single fibres, flecks of straw, and dark holes between threads with a soft shadow. Linen has all of it, cotton less, and wool only ink and colour. In wool, each fibre of the nap has a colour of its own. `cloth.wgsl` also writes a second plate, `lay`, with the direction of the top thread, the way to its middle and its colour. With it, `threads.wgsl` runs the ink along the threads before the print is developed. Paper uses `solid.wgsl`, in a module of its own, since even an unused branch changes how the GPU rounds. All these amounts are estimates.
-- **Limp cloth.** The wear of cloth is compiled after `limp.wgsl`, and that of paper after `stiff.wgsl`, so that neither pays for the other. `Cloth::counted` is the slope that the roughness of a cloth already counts. `wrinkled` in `cloth.wgsl` has the slope of the soft wrinkles in closed form. They belong to the sheet, not to `wear.wgsl`, so that they are kept while a border grows. Only a third of their slope reaches the sheen, or whole waves would shine in the dark parts. `clouds_at` has the uneven dye of felted wool. All amounts were chosen by eye.
+- **Limp cloth.** The wear of cloth is compiled after `limp.wgsl`, and that of paper after `stiff.wgsl`, so that neither pays for the other. `Cloth::counted` is the slope that the roughness of a cloth already counts. `wrinkled` in `wrinkles.wgsl` has the height and slope of the soft wrinkles in closed form. `shift.wgsl` works them out, for the light in `cloth.wgsl` and to bend the picture (see [Adding a shift](#adding-a-shift)). They are kept while a border grows. Only a third of their slope reaches the sheen, or whole waves would shine in the dark parts. `clouds_at` has the uneven dye of felted wool. All amounts were chosen by eye.
 - **Calibration.** The spacings of cotton, and the first slopes and contrast of all cloth, come from the CC0 scans `rough_linen`, `stretch_poplin`, `crepe_satin` and `caban` of [Poly Haven](https://polyhaven.com/textures/fabric). None of them ships with the app. Prints of cotton have about as much contrast as the scans, those of wool a sixth less, and those of linen a quarter less, since its darkest holes looked like a pattern. Linen is finer and denser than its scan, and wool is felted instead of brushed, by eye.
 - **Making.** `Making` in `settings.rs` has the controls of the sheets, each relative to an ordinary one. `Cloth::made` and, for paper, `mill::sheet` turn them into a recipe. `making` in the app's `edit.rs` lists which sheet offers which, and `sheet_title` what the shared ones are called there. A control has to change its close-up clearly. Cloudiness, uneven rollers and the width of the brush did not, and are not offered.
 - **No patterns that cloth does not have.** Check each material at pitches from 0.0175 to 0.235 mm, at both ends of its sliders. These gave false ones: a twill with as much weft as warp on top, whose steps look like zigzags; threads that all change at the same places, which makes square patches (each now starts elsewhere); shade around every thread that dives, which draws a maze (holes are now only where four threads meet); fibres with one length and one crimp; and random fields along the axes.
@@ -158,7 +161,7 @@ Cloth has a shader of its own with the same output: `cloth.rs` with `shaders/clo
 
 `mount.rs` has the border and the folds. A print with one of them takes another way:
 
-- **The film does not change.** It has the size of the picture, and the picture stays on its pixels, so its grain is never resampled. The sheet around it is what lies askew. `Edit::framed` is the size with the border, and `Edit::inset` the width of the border in pixels. `View`, tiles of an export and the UI count pixels with the border, and `DetailKey` counts them without it.
+- **The film does not change.** It has the size of the picture, and the picture stays on its pixels unless wrinkles or folds move it, so the grain of a flat print is never resampled. The sheet around it is what lies askew. `Edit::framed` is the size with the border, and `Edit::inset` the width of the border in pixels. `View`, tiles of an export and the UI count pixels with the border, and `DetailKey` counts them without it.
 - **The sheet is made for the whole region**, which `Edit::region` finds for each image. Its places can be negative, which is why the shaders of the sheets read `origin` as signed.
 - **`wear.wgsl` changes the sheet** before the picture is printed on it. It bends the slope, takes off the coating, and cuts threads, which it knows from `lay`. So the lamp, the sheen and the ink need nothing new. It also writes how much of the sheet is there, for the table and the shadow.
 - **Handling marks the sides.** `marks` in `mount.rs` rolls up to fifteen tears and rubbed places from the photo's seed and `handled`, as many as `handling` says, and `damaged` in `wear.wgsl` takes them out of the edge, so its shadow and bevel follow. Each kind of sheet is damaged in its own way there. `rips` and `ripped` do the same for big tears, from the photo's seed and `torn`, which counts the moves of their slider. Cloth and wool tear as if they were pulled apart: `beside_rip` has the line for each, and `thread_at` keeps a tear in cloth on its thread. `cut_threads` ends the weave behind the cut, and `loose_yarn` draws the fringe, the long threads and those across a tear, each from its own number, so tiles agree. It is the slowest part of a frame while the border of cotton or linen moves. `warped` adds the slope of the sheet that curls beside them, so its shade and sheen follow.
@@ -175,7 +178,7 @@ Cloth has a shader of its own with the same output: `cloth.rs` with `shaders/clo
 - **It runs after `wear.wgsl`** and writes three plates: the sheet with its new shape, what is left of the dyes with the yellowing, and what is left of the surface. `aged.wgsl` stands in for `solid.wgsl` in the print, and `uneven.wgsl` for `even.wgsl` in the lamp. Prints that are as new don't run or bind any of it.
 - **Paper and cloth share `years.wgsl`**, which has the bindings and the maps. After it comes `age.wgsl` for paper, or `weather.wgsl` for cloth, which also writes the `state` of `wear.wgsl` again, because threads break. In the print, `faded.wgsl` stands in for `fast.wgsl` after `threads.wgsl`. `Printing::agings` says which ways a sheet has.
 
-A new kind of wear belongs in `wear.wgsl` if it is about the sheet, in `age.wgsl` if it takes time or changes the dyes, in `held` of `mounted.wgsl` if it is about the light that made the print, and in a layer if it is about the light on it, or lies under or over it.
+A new kind of wear belongs in `shifts.rs` if lines bend with it, in `wear.wgsl` if it is about the sheet, in `age.wgsl` if it takes time or changes the dyes, in `held` of `mounted.wgsl` if it is about the light that made the print, and in a layer if it is about the light on it, or lies under or over it.
 
 ### Adding a layer
 
@@ -187,7 +190,22 @@ A layer is anything around the print that scales its light or adds to it, such a
 
 The rest is shared: caching, borders, tiles of an export, and tuning with `scripts/perf`, which reads every `const` of a shader. The shader of a print has only the layers that it has, so a layer costs nothing where it is not used. `test-swatch.wgsl` is the smallest example, and only the tests have it. A new set of layers compiles when a print first needs it. If that takes too long on a phone, add it to `Printer::compile_ahead`.
 
-A layer can't move or blur the picture, as thick or frosted glass does. That needs a pass of its own after the print.
+A layer can't move or blur the picture. What bends the print itself is a shift. Thick or frosted glass over everything needs a pass of its own after the print.
+
+### Adding a shift
+
+A shift moves the print out of its place, so that lines bend. Wrinkles and folds do, seen a little from the side: what stands higher looks further from the eye. `shifts.rs` lists them all, and explains at its top how to add one:
+
+1. `shaders/NAME.wgsl` with `fn move_NAME(at: Place, own: Name) -> Moved`. It gives the height of the sheet there and its slope, or how far the sheet slid to the side, or both.
+2. A line in `SHIFTS` with its numbers for a print, and the most that it moves anything. Tiles of an export are made that much larger.
+
+`shift.wgsl` adds them up in one plate: for each pixel, the way to the place of the flat print that shows there. The weave, the edge, the wear, the years and the picture all look places up with `shifted`, so they stay together. A new effect that reads places through `shifted` moves along, and one that doesn't stays put. The fine texture of paper stays put, since nobody could tell.
+
+- **It is fast** because of `soft`. What changes slowly is worked out every 0.4 mm and read between. Folds are too narrow for that. The plate is kept until the sheet changes, so sliders of the film only pay for reading the picture between its pixels. A print that nothing moves has no plate.
+- **The grain stays.** `between_pixels` in `mounted.wgsl` is sharper than the usual filter, or the grain would look softer in some places. It keeps at least 80% of the contrast of the finest grain, and `RIM` limits the bright lines that this would draw beside edges.
+- **A weak look begins at the photo**, so its strength also scales how far the picture moves.
+- **Without a border,** the sides stay where they are, since there is nothing to show beside them.
+- `test-push.wgsl` is the smallest example, and only the tests have it.
 
 The spectra and curves of `enlarger.rs` were read off the vector drawings in Kodak's E-4050 (Portra 400, January 2025) and E-4021 (Portra Endura, October 2003). E-4050 has only the sum of the three dyes. Three bell curves with uneven sides add up to it with an RMS error of 0.008.
 
@@ -208,8 +226,12 @@ To render photos with chosen edits on macOS, set `GRAINLEGIT_JOBS` to a JSON fil
 ## Test on macOS
 
 ```sh
-cargo test --locked
+scripts/test             # format, build and all tests, in about a minute
+scripts/test from_afar   # only tests with this in their name
+cargo test --locked      # the same tests, one suite after the other
 ```
+
+`scripts/test` also builds the bench of `scripts/perf`, which `cargo test` leaves out.
 
 The app tests drive the whole editor without a phone. Set `GRAINLEGIT_SCREENS` to a folder to get their screenshots.
 

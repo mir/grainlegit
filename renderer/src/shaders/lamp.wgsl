@@ -119,7 +119,8 @@ fn shine(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= textureDimensions(scaled)) { return; }
     let point = vec2<i32>(id.xy);
     let e = (vec2<f32>(info.origin + point) + 0.5) * info.pitch;
-    let p = on_sheet(e);
+    // The light belongs to the pixel, and the sheet to the place that shows there.
+    let p = on_sheet(e + shifted(point).xy);
     let made = textureLoad(bent_sheet, point, 0);
     let state = textureLoad(left, point, 0);
     let key = SHARE * lamp.key.rgb;

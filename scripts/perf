@@ -12,6 +12,7 @@
   perf compare SETTING... [--in S]      is a setting, or another commit, faster?
   perf snapshot NAME                    keep the present code, also uncommitted, to compare with
   perf compare --since NAME             how much faster is the code now?
+  perf pictures --since NAME [PRINT...] which of many prints look different now, and how?
   perf app                              record the installed test app while you use it
   perf report FILE.jsonl                report on a recording again
   perf history [SCENARIO...]            earlier results
@@ -20,7 +21,7 @@
   perf clean                            remove what it left on the phone
 
 A SETTING is NAME=VALUE, NAME=A,B to compare values, NAME=1+OTHER=2 for two at once,
-shaders=COMMIT for the shaders of a commit, or a COMMIT, or the NAME of a snapshot.
+shaders=COMMIT for the shaders of a commit or in a folder, or a COMMIT, or the NAME of a snapshot.
 Everything runs on each connected device, or on the one in --on. Results go to local/perf/.
 Exit codes: 0 fine, 1 slower or different, 2 it could not measure.
 """
@@ -28,6 +29,7 @@ import argparse
 import contextlib
 import difflib
 import fcntl
+import fnmatch
 import hashlib
 import io
 import json
@@ -49,6 +51,7 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
+import prints
 import recording as recordings
 from recording import distribution, quantile
 
@@ -62,6 +65,8 @@ PICTURE = 7
 T = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.20, 2.18, 2.16, 2.14, 2.13]
 # How much longer the fixed job may take before a measurement does not count.
 THROTTLED = 1.15
+# A GPU may round differently after any change of a shader, so this much of 255 is no difference.
+ROUNDED = 1
 
 
 class Failure(Exception):
@@ -301,8 +306,10 @@ def compile_bench(device, tree, target, kept):
         folder = target / "aarch64-linux-android"
     done = subprocess.run([str(part) for part in command], cwd=tree, env=environment, capture_output=True, text=True)
     if done.returncode:
-        raise Failure("The bench does not compile", why="\n".join(done.stderr.strip().splitlines()[:60]),
-                      doing=f"building for the {device.name}")
+        mixed = "-bench-" in tree.name
+        raise Failure("The present bench does not compile with the old code" if mixed else "The bench does not compile",
+                      why="\n".join(done.stderr.strip().splitlines()[:60]), doing=f"building for the {device.name}",
+                      next="Leave out the scenarios that the old code does not have" if mixed else "")
     kept.parent.mkdir(parents=True, exist_ok=True)
     others = sorted(kept.parent.glob(f"{device.name}-*"), key=lambda path: path.stat().st_mtime)
     for old in others[:-5]:
@@ -315,8 +322,8 @@ def compile_bench(device, tree, target, kept):
     part.replace(kept)
 
 
-def shaders(commit=None):
-    """A folder with all shaders of the app, now or in a commit."""
+def shaders(commit=None, own=None):
+    """A folder with all shaders of the app, now or in a commit. Those in the folder `own` replace others."""
     places = ["renderer/src/shaders", "app/src"]
     found = {}
     if commit is None:
@@ -326,6 +333,8 @@ def shaders(commit=None):
         for name in git("ls-tree", "--name-only", commit, *(place + "/" for place in places)).split():
             if name.endswith(".wgsl"):
                 found[Path(name).name] = git("show", f"{commit}:{name}")
+    if own:
+        found.update({path.name: path.read_text() for path in own.glob("*.wgsl")})
     digest = hashlib.sha256(json.dumps(sorted(found.items())).encode()).hexdigest()[:12]
     folder = OUTPUT / "shaders" / f"shaders-{digest}"
     if not folder.exists():
@@ -408,6 +417,49 @@ def checked_out(commit):
         except OSError:
             shutil.rmtree(part)
     return tree
+
+
+SCENARIOS = Path("app/examples/perf/scenarios.rs")
+
+
+def scenarios_in(tree):
+    return re.findall(r'\bname: "([^"]+)"', (tree / SCENARIOS).read_text())
+
+
+def picked(texts):
+    """Scenarios by name or pattern: ["slider,fold*"]. A name that no scenario has stays, for Bench.known."""
+    every, found = scenarios_in(ROOT), []
+    for text in texts or []:
+        for name in text.split(","):
+            if "*" in name and not fnmatch.filter(every, name):
+                raise Failure(f"No scenario is like {name!r}", next="perf list")
+            found += fnmatch.filter(every, name) if "*" in name else [name]
+    return list(dict.fromkeys(found))
+
+
+def tree_of(commit, scenarios=()):
+    """The files of a commit. If its bench lacks one of these scenarios, it gets the present bench."""
+    if not commit:
+        return ROOT
+    tree = checked_out(commit)
+    if not (tree / SCENARIOS).exists() or not set(scenarios) & (set(scenarios_in(ROOT)) - set(scenarios_in(tree))):
+        return tree
+    bench = SCENARIOS.parent
+    digest = hashlib.sha256()
+    for path in sorted((ROOT / bench).rglob("*")):
+        if path.is_file():
+            digest.update(str(path.relative_to(ROOT)).encode() + b"\0" + path.read_bytes() + b"\0")
+    mixed = tree.with_name(f"{tree.name}-bench-{digest.hexdigest()[:12]}")
+    if not mixed.exists():
+        part = mixed.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        shutil.copytree(tree, part)
+        shutil.rmtree(part / bench)
+        shutil.copytree(ROOT / bench, part / bench)
+        try:
+            part.rename(mixed)
+        except OSError:  # Another device did the same.
+            shutil.rmtree(part)
+    return mixed
 
 
 # ---- The bench
@@ -551,14 +603,23 @@ class Variant:
 # ---- Measuring
 
 def spread(values):
-    """The median, and how far off it may be with about 95% confidence. One odd value changes neither much."""
-    if len(values) < 2:
+    """The middle, and how far off it may be with about 95% confidence. One odd value changes neither much.
+
+    A mean without the outer fifths, and Yuen's error for it. The usual deviation from a median is often
+    far too small for a few values.
+    """
+    count = len(values)
+    if count < 2:
         return values[0], math.inf
-    t = T[len(values) - 2] if len(values) - 2 < len(T) else 2.0
-    middle = median(values)
-    # What the standard deviation would be without outliers, and how much less exact a median is than a mean.
-    deviation = 1.4826 * median(abs(value - middle) for value in values)
-    return middle, 1.25 * t * deviation / math.sqrt(len(values))
+    values = sorted(values)
+    cut = count // 5
+    kept = values[cut:count - cut]
+    # The outer ones count as if they were at the edge.
+    pulled = [kept[0]] * cut + kept + [kept[-1]] * cut
+    middle = sum(pulled) / count
+    squares = sum((value - middle) ** 2 for value in pulled)
+    t = T[len(kept) - 2] if len(kept) - 2 < len(T) else 2.0
+    return sum(kept) / len(kept), t * math.sqrt(squares / len(kept) / (len(kept) - 1))
 
 
 def doubt(rounds, share):
@@ -641,7 +702,9 @@ def measure(variants, name, error=0.02, seconds=1.0):
     # Raises the clocks, fills the caches, and tells how long a step takes.
     slowest = max(median(v.send("burst", scenario=name, first=0, steps=3)["times"][1:]) if not paced else 8.33 for v in variants)
     steps = 1 if slowest > 100 else max(3, min(30, round(35 / slowest)))
-    enough = 3 if steps == 1 else 5
+    # A few rounds often agree by chance. With 5 of them, a phone differed from itself in up to 9% of
+    # comparisons, and with 10 in 1%.
+    enough = (3 if steps == 1 else 5) if len(variants) == 1 else (5 if steps == 1 else 10)
     rounds, dropped = [], 0
     start = time.monotonic()
     while True:
@@ -749,6 +812,11 @@ def described(difference, size):
             f"All of them are in x {left}–{right}, y {top}–{bottom} of {size[0]}×{size[1]}")
 
 
+def rounded(difference):
+    """Whether the GPU only rounded differently."""
+    return bool(difference) and difference.get("largest", 255) <= ROUNDED
+
+
 class Pictures:
     """Raw pictures on a device, which the bench compares there."""
 
@@ -788,16 +856,16 @@ class Pictures:
         return variant.send("picture", scenario=scenario, first=PICTURE, **files)
 
     def explain(self, variant, scenario, against, label):
-        """How the picture differs from a file. Returns words, and where to see it."""
+        """How the picture differs from a file. Returns words, where to see it, and what the bench said."""
         said = self.take(variant, scenario, against=against, file=self.file("now"), drawn=self.file("drawn"))
         if not said["difference"]:
-            return None, None
+            return None, None, None
         now, drawn = (self.folder / f"{label}-{part}.png" for part in ("now", "difference"))
         self.keep("now", now, said["size"][0])
         if "rows" in said["difference"]:
-            return described(said["difference"], said["size"]), now
+            return described(said["difference"], said["size"]), now, said["difference"]
         self.keep("drawn", drawn, said["size"][0])
-        return described(said["difference"], said["size"]), drawn
+        return described(said["difference"], said["size"]), drawn, said["difference"]
 
 
 # ---- Commands
@@ -857,10 +925,10 @@ def check(device, options, say):
                 if slow:
                     slower.append(name)
                     text += f"  {' and '.join(slow)} slower?"
-                same = said["hash"] == before["hash"]
-                text += "  same picture" if same else "  DIFFERENT PICTURE"
-                if not same:
-                    failures.append(different(name, before, said, variant, pictures))
+                words, failure = looks(name, before, said, variant, pictures)
+                text += f"  {words}"
+                if failure:
+                    failures.append(failure)
             if result.dropped:
                 text += f"  ({result.dropped} bursts dropped: the {device.name} was slower then)"
             say(text)
@@ -897,20 +965,28 @@ def check(device, options, say):
     return failures
 
 
-def different(name, before, said, variant, pictures):
+def looks(name, before, said, variant, pictures):
+    """How a picture compares with its reference, in words, and a failure if somebody could see it."""
     device = pictures.device
-    what = f"{name} on the {device.name} looks different"
+    if said["hash"] == before["hash"]:
+        return "same picture", None
     if before["pixels"] == said["pixels"]:
-        return Failure(f"{name} on the {device.name} saves another file", why="The pixels are the same, but the JPEG is not",
-                       look="renderer/src/jpeg.rs and the metadata in app/src/export.rs")
+        # Such as the settings in the file, which change with every new one.
+        return "same pixels, another file", None
+    what = f"{name} on the {device.name} looks different"
     old = pictures.folder / f"{name}.png"
     if not old.exists():
-        return Failure(what, why=f"Its reference picture {shown(old)} is missing", next=f"perf check {name} --accept")
-    text, drawn = pictures.explain(variant, name, pictures.send("before", old), name)
-    return Failure(what, why=text or "Only the transparency differs",
-                   look=f"{shown(drawn)}, beside {name}.png and {name}-now.png" if drawn else "",
-                   next=f"If that is intended: perf check {name} --accept --on {device.name}\n"
-                        f"To see whether a shader did it: perf compare shaders=HEAD --in {name} --on {device.name}")
+        return "DIFFERENT PICTURE", Failure(what, why=f"Its reference picture {shown(old)} is missing", next=f"perf check {name} --accept")
+    text, drawn, difference = pictures.explain(variant, name, pictures.send("before", old), name)
+    if text is None:
+        return "same picture", None
+    if rounded(difference):
+        return f"same picture, but {difference['share']:.2%} of the pixels are rounded differently", None
+    return "DIFFERENT PICTURE", Failure(
+        what, why=f"{text}\nThe reference is of {before['commit']}",
+        look=f"{shown(drawn)}, beside {name}.png and {name}-now.png",
+        next=f"If that is intended: perf check {name} --accept --on {device.name}\n"
+             f"To see whether a shader did it: perf compare shaders=HEAD --in {name} --on {device.name}")
 
 
 def really_slower(device, binary, names, reference, results, options, say):
@@ -1004,9 +1080,12 @@ def variants_of(texts):
             if "shaders" in values:
                 name = values.pop("shaders")
                 commit = commit_of(name)
-                if not commit:
-                    raise Failure(f"There is no commit {name!r}", doing=text)
-                folder = shaders(commit)
+                if commit:
+                    folder = shaders(commit)
+                elif Path(name).is_dir():
+                    folder = shaders(own=Path(name))
+                else:
+                    raise Failure(f"There is no commit or folder {name!r}", doing=text)
             label = "+".join(f"{name}={short(options[index if len(options) > 1 else 0])}" for name, options in lists)
             found.append((label, values, folder, None))
     return found
@@ -1035,7 +1114,7 @@ def compare(device, options, say):
         benches, variants, binaries = {}, [], []
         for label, values, folder, commit in wanted:
             if commit not in benches:
-                binary = build(device, checked_out(commit) if commit else ROOT)
+                binary = build(device, tree_of(commit, options.scenarios))
                 benches[commit] = binary, stack.enter_context(Bench(device, binary))
             binary, bench = benches[commit]
             try:
@@ -1045,7 +1124,7 @@ def compare(device, options, say):
                 raise
             variants.append(Variant(label, bench, number))
             binaries.append(binary)
-        failures, programs = [], {}
+        failures, programs, brief = [], {}, []
         for (label, _, _, commit), binary in zip(wanted, binaries):
             program = hashlib.sha256(binary.read_bytes()).digest(), shaders(commit)
             twin, other = programs.setdefault(program, (label, commit))
@@ -1059,18 +1138,26 @@ def compare(device, options, say):
             for index, variant in enumerate(variants):
                 text = f"   {variant.label:28} {distribution(result.samples(index).all, options.show)}"
                 if index:
-                    text += f"\n   {'':28} {verdict(*result.ratio(index), options.error, device)}"
+                    words = verdict(*result.ratio(index), options.error, device)
+                    text += f"\n   {'':28} {words}"
+                    times = " -> ".join(f"{median(result.samples(i).all):.2f}" for i in (0, index))
+                    brief.append(f"   {name:22} {variant.label:20} {times + ' ms':22} {words}")
                     tail = result.tail(index)
                     if tail:
                         text += f"; slow steps (p90): {verdict(*tail, options.error, device)}"
                     if pictures.take(variant, name)["hash"] == first["hash"]:
                         text += "  same picture"
                     else:
-                        words, drawn = pictures.explain(variant, name, pictures.file("first"), f"{name}-compare{index}")
-                        text += "  same pixels, another file" if words is None else "  picture differs:"
-                        if words:
+                        words, drawn, difference = pictures.explain(variant, name, pictures.file("first"), f"{name}-compare{index}")
+                        text += ("  same pixels, another file" if words is None else
+                                 "  same picture, but for rounding" if rounded(difference) else "  picture differs:")
+                        if words and not rounded(difference):
                             text += "\n      " + "\n      ".join([*words.splitlines(), f"See {shown(drawn)}" if drawn else ""])
                 say(text.rstrip())
+        if len(brief) > 1:
+            say(f"== {device.name}, in short, the middle step against {variants[0].label}:")
+            for line in brief:
+                say(line)
     if options.passes:
         if any(commit for *_, commit in wanted):
             groups = [(binary, wanted[i]) for i, binary in enumerate(binaries)]
@@ -1163,6 +1250,126 @@ def one_pass(device, options, say):
             limit = "Memory" if gain > 0.6 else "Mostly arithmetic or buffers, not images," if gain < 0.2 else "Partly memory, partly arithmetic"
             say(f"   {limit} limits it: with {1 - smaller / size:.0%} fewer bytes of images it takes {1 - after / before:.0%} less time")
     return failures
+
+
+def print_program(tree):
+    """The tests of the renderer in a tree, one of which writes prints; see write_render_jobs."""
+    own = tree == ROOT
+    target = ROOT / ("target" if own else "target/perf-commits")
+    digest = hashlib.sha256(fingerprint(tree).encode())
+    for path in sorted((tree / "renderer/src/shaders").glob("*.wgsl")):
+        digest.update(path.name.encode() + path.read_bytes())
+    kept = OUTPUT / "builds" / f"prints-{digest.hexdigest()[:16]}"
+    if kept.exists():
+        return kept
+    with alone(target):
+        if not own:
+            for path in tree.rglob("*"):
+                if path.is_file():
+                    os.utime(path)
+        built = run(["cargo", "test", "--locked", "--no-run", "--message-format", "json-render-diagnostics", "--package", "grainlegit-renderer",
+                     "--features", "tune", "--target-dir", target], "The renderer does not compile", cwd=tree)
+        programs = [json.loads(line).get("executable") for line in built.splitlines() if line.startswith("{")]
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        for old in sorted(kept.parent.glob("prints-*"), key=lambda path: path.stat().st_mtime)[:-3]:
+            old.unlink()
+        shutil.copy2(next(filter(None, programs)), kept)
+        os.utime(kept)
+    return kept
+
+
+def print_all(tree, folder, wanted):
+    """Renders the prints with the code of a tree."""
+    program = print_program(tree)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    (folder / "scene.rgb").write_bytes(prints.scene())
+    jobs = [{"input": str(folder / "scene.rgb"), "output": str(folder / f"{name}.rgb"), "size": prints.SIZE, **job}
+            for name, job in wanted.items()]
+    (folder / "jobs.json").write_text(json.dumps(jobs))
+    run([program, "write_render_jobs"], f"The prints of {shown(folder)} failed", cwd=tree / "renderer",
+        env={**os.environ, "GRAINLEGIT_JOBS": str(folder / "jobs.json")})
+
+
+def width_of(rgb, job):
+    """A border makes a print larger, by as much on each side."""
+    width, height = prints.SIZE
+    grown = next((grown for grown in range(0, 4000, 2) if (width + grown) * (height + grown) * 3 == len(rgb)), None)
+    if grown is None:
+        raise Failure("A print has an unexpected size", why=json.dumps(job))
+    return width + grown
+
+
+def beside(before, now, apart, width):
+    """Both prints side by side, and under them the place that changed most, enlarged."""
+    row, high, block, gap = 3 * width, len(now) // (3 * width), 32, 8
+    changed = {}
+    for y in range(high):
+        for x in range(0, width, block):
+            changed[y // block, x // block] = changed.get((y // block, x // block), 0) + sum(apart[y * row + 3 * x:min(y * row + 3 * (x + block), (y + 1) * row)])
+    down, across = max(changed, key=changed.get)
+    side = min(3 * block, width, high)
+    times = max(1, width // side)
+    left = min(max((across - 1) * block, 0), width - side)
+    top = min(max((down - 1) * block, 0), high - side)
+    red = b"\xff\0\0"
+    lines = [before[y * row:(y + 1) * row] + red * gap + now[y * row:(y + 1) * row] for y in range(high)]
+    lines += [red * (2 * width + gap)] * gap
+    for y in range(top, top + side):
+        halves = []
+        for rgb in (before, now):
+            pixels = rgb[y * row + 3 * left:y * row + 3 * (left + side)]
+            halves.append(b"".join(pixels[at:at + 3] * times for at in range(0, len(pixels), 3)).ljust(row, b"\0"))
+        lines += [(red * gap).join(halves)] * times
+    return b"".join(lines), 2 * width + gap
+
+
+def compare_prints(options):
+    """Prints many edits with the code of a commit and with the present one, and says which look different."""
+    start = time.monotonic()
+    commit = commit_of(options.since)
+    if not commit:
+        raise Failure(f"There is no commit or snapshot {options.since!r}")
+    every = prints.edits((ROOT / "renderer/src/paper.rs").read_text())
+    wanted = {name: job for name, job in every.items() if not options.prints or any(part in name for part in options.prints)}
+    if not wanted:
+        raise Failure(f"No print is called like {options.prints}", next="One of: " + ", ".join(every))
+    folder = OUTPUT / "prints"
+    sides = folder / "before", folder / "now"
+    for side, tree in zip(sides, (checked_out(commit), ROOT)):
+        print_all(tree, side, wanted)
+    for old in folder.glob("*.png"):
+        old.unlink()
+    counts, found = {"same": 0, "rounded": 0}, []
+    for name, job in wanted.items():
+        before, now = ((side / f"{name}.rgb").read_bytes() for side in sides)
+        width = width_of(now, job)
+        for side, rgb in zip(sides, (before, now)):
+            if options.keep or before != now:
+                write_png(side / f"{name}.png", rgb, width_of(rgb, job))
+        if before == now:
+            counts["same"] += 1
+            continue
+        if len(before) != len(now):
+            found.append((name, "has another size"))
+            continue
+        apart = bytes(map(abs, map(int.__sub__, before, now)))
+        if max(apart) <= ROUNDED:
+            counts["rounded"] += 1
+            continue
+        share = 1 - apart.count(0) / len(apart)
+        write_png(folder / f"{name}-difference.png", bytes(min(255, 4 * value) for value in apart), width)
+        write_png(folder / f"{name}.png", *beside(before, now, apart, width))
+        found.append((name, f"{share:6.1%} of the values differ, by {sum(apart) / len(apart):.2f} of 255 on average and {max(apart)} at most"))
+    for side in sides:
+        for path in side.glob("*.rgb"):
+            path.unlink()
+    print(f"{len(wanted)} prints since {options.since}: {counts['same']} the same, {counts['rounded']} but for rounding, {len(found)} different")
+    for name, words in found:
+        print(f"   {name:20} {words}")
+    print(f"   See {shown(folder)}: NAME.png (before, now, and the largest change enlarged), NAME-difference.png (four times as strong), before/ and now/" if found else "", end="\n" if found else "")
+    print(f"   Took {time.monotonic() - start:.0f} s")
+    return 1 if found else 0
 
 
 def listing(device, options, say):
@@ -1261,10 +1468,14 @@ def test(device, options, say):
             else:
                 say(f"   {device.name}: {what} is reported")
 
+    if picked(["slider,fold-*", "slider"])[:2] != ["slider", next(name for name in scenarios_in(ROOT) if name.startswith("fold-"))]:
+        problems.append(Failure("Patterns do not find their scenarios", look="picked() in scripts/perf"))
+    expect("a pattern without a scenario", ["No scenario is like 'nothing*'"], lambda: picked(["nothing*"]))
     binary = build(device)
     with Bench(device, binary) as bench:
         one = Variant("one", bench, bench.open())
-        broken = OUTPUT / "shaders" / "shaders-broken"
+        # Devices are tested at the same time.
+        broken = OUTPUT / "shaders" / f"shaders-broken-{device.name}"
         shutil.rmtree(broken, ignore_errors=True)
         shutil.copytree(shaders(), broken)
         text = (broken / "sheet.wgsl").read_text()
@@ -1291,6 +1502,8 @@ def test(device, options, say):
             pictures.take(one, "slider", file=pictures.file("first"))
             pictures.keep("first", pictures.folder / "test.png", 1200)
             against = pictures.send("before", pictures.folder / "test.png")
+            if not rounded({"largest": 1}) or rounded({"largest": 2}) or rounded({"rows": [1, 2]}):
+                problems.append(Failure("Rounding is not told from a difference", look="rounded() in scripts/perf"))
             if pictures.explain(one, "slider", against, "test")[0]:
                 problems.append(Failure("A picture differs from itself", look="Pictures in scripts/perf"))
             if "of the pixels differ" not in (pictures.explain(one, "paper-slider", against, "test")[0] or ""):
@@ -1369,7 +1582,7 @@ def everywhere(action, options):
         wanted = variants_of([*options.settings, *filter(None, [options.since])]) if action is compare else []
         for commit in dict.fromkeys([None, *(commit for *_, commit in wanted)]):
             for device in found:
-                build(device, checked_out(commit) if commit else ROOT)
+                build(device, tree_of(commit, getattr(options, "scenarios", None) or ()))
     outcomes = {}
 
     def work(device):
@@ -1396,7 +1609,7 @@ def everywhere(action, options):
         failure.show(print)
     if not failures:
         return 0
-    return 1 if all("slower" in f.what or "different" in f.what or "another file" in f.what for f in failures) else 2
+    return 1 if all("slower" in f.what or "different" in f.what for f in failures) else 2
 
 
 def main():
@@ -1435,7 +1648,7 @@ def main():
     made = command("compare", compare, everything, exactness, looks)
     made.add_argument("settings", nargs="*")
     made.add_argument("--since", metavar="COMMIT", help="say how the code differs from this commit or snapshot")
-    made.add_argument("--in", dest="scenarios", action="append", help="a scenario (exact); may be repeated")
+    made.add_argument("--in", dest="scenarios", action="append", help="scenarios (exact), such as slider,fold*; may be repeated")
     made.add_argument("--passes", action="store_true", help="also show which passes changed")
     made = command("overview", overview, everything)
     made.add_argument("scenarios", nargs="*")
@@ -1444,6 +1657,10 @@ def main():
     made.add_argument("name")
     made.add_argument("--of", type=Path, default=ROOT, metavar="FOLDER", help="another copy of the code, such as an experiment")
     made.add_argument("--force", action="store_true", help="replace the snapshot of that name")
+    made = command("pictures", None)
+    made.add_argument("prints", nargs="*", help="only those with one of these in their name")
+    made.add_argument("--since", required=True, metavar="COMMIT", help="the commit or snapshot to compare with")
+    made.add_argument("--keep", action="store_true", help="also keep the pictures of those that are the same")
     made = command("app", record_app, looks)
     made.add_argument("--app-id", default="dev.grainlegit.test")
     made.add_argument("--seconds", type=float, help="how long to record, instead of asking")
@@ -1465,8 +1682,12 @@ def main():
     if options.command in ("check", "compare") and options.seconds is None:
         options.seconds = 0.5 if options.command == "check" else 4.0
     try:
+        if options.command in ("check", "compare", "overview"):
+            options.scenarios = picked(options.scenarios)
         if options.command == "snapshot":
             return snapshot(options)
+        if options.command == "pictures":
+            return compare_prints(options)
         if options.command == "compare" and not (options.settings or options.since):
             parser.error("compare needs a SETTING or --since COMMIT")
         if options.command == "history":

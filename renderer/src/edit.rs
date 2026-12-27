@@ -55,6 +55,7 @@ impl Edit {
             + print
             + lens
             + self.strays(size)
+            + self.moves(size)
             + self.bleeds(size)
             + u32::from(self.adjust.tones[3] > 0.0))
     }

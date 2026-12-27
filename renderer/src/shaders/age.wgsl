@@ -214,7 +214,7 @@ fn grow_old(@builtin(global_invocation_id) id: vec3<u32>) {
     var sheet = textureLoad(bent, point, 0);
     var now = unaged();
     if textureLoad(left_, point, 0).x > 0.0 {
-        let p = on_sheet((vec2<f32>(info.origin + point) + 0.5) * info.pitch);
+        let p = on_sheet(placed(point));
         let q = (p + info.wide) * years.scale;
         if years.aging == GLASS { now = behind_glass(q); } else { now = in_album(q); }
         // Only what the sheet was made with is pressed flat, not its folds and corners.

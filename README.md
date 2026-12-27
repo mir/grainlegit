@@ -11,47 +11,38 @@
 ![Rust and WGSL](https://img.shields.io/badge/Rust_+_WGSL-100%25_native-5a6b2f)
 [![MIT license](https://img.shields.io/badge/license-MIT-5a6b2f)](LICENSE)
 
-[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [Prints](#the-print) · [Film](#the-film) · [Lens](#the-lens) · [Install](#install) · [How it works](docs/HOW-IT-WORKS.md)
+[**Download the APK**](https://github.com/mir/grainlegit/releases/latest) · [Looks](#twenty-looks) · [Prints](#the-print) · [Old prints](#old-prints) · [Film](#the-film) · [Lens](#the-lens) · [Install](#install) · [How it works](docs/HOW-IT-WORKS.md)
 
 </div>
 
-![Six prints of the same market, each on a pale table with a soft shadow. Golden and Vivid have bent corners, Storm is a folded black-and-white print with a black line around it, Platinum has brush strokes in its border, Faded is on wrinkled linen, and Dream is on wool](docs/readme/six-looks.webp)
+![Six prints of the same market. Golden, Storm, Platinum, Faded and Dream lie on a pale table with a soft shadow, and Vivid is cut to the picture. Storm is folded and has a black line around it, Platinum has brush strokes in its border, Faded is on wrinkled linen, and Dream is on wool](docs/readme/six-looks.webp)
 
 <p align="center"><sub>One photo, six looks. The lamp stands on the left.</sub></p>
 
-Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. Then it puts the print on a table, beside a lamp. **The grain isn't added to the picture. The picture is made of it.**
+Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. Then it puts the print on a table, beside a lamp, where it can wrinkle, tear and get old. **The grain isn't added to the picture. The picture is made of it.**
 
 It all runs on your phone and follows your finger. The app has no internet permission, no account and no ads.
 
 <p align="center">
-  <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected. The print has a fold across a corner and a soft shadow">
+  <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected">
   <img src="docs/readme/screen-film.webp" width="24%" alt="The film stock picker with a large preview of Gold 200">
-  <img src="docs/readme/screen-lens.webp" width="24%" alt="The Lens tab at f/1.4 with vignette, glow, haze and softness">
-  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab with a print on linen. While the Border slider moves, a square above it shows a frayed corner from close by">
+  <img src="docs/readme/screen-print.webp" width="24%" alt="The Print tab with a crumpled print on linen. While the Wrinkles slider moves, a square above it compares the usual cloth with the new one">
+  <img src="docs/readme/screen-table.webp" width="24%" alt="The Table tab with a print from an old album, yellowed from its edges">
   <br>
-  <sub>Looks, film, lens and print.</sub>
+  <sub>Looks, film, print and table.</sub>
 </p>
 
 ## Twenty looks
 
-![The same picture in all twenty looks, from Clean and Natural to Palladium and Antique. All but Clean are prints with a border. Some have a faint fold, and some are on linen, cotton or wool](docs/readme/every-look.webp)
+![The same picture in all twenty looks, from Clean and Natural to Palladium and Antique. Most are prints with a border. Some are folded, and some are on linen, cotton or wool](docs/readme/every-look.webp)
 
-One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, from your photo at 0% to a print with more of everything. Some looks are fresh from the lab, others have dust, folds or a tear, and each tap on a look makes another print with marks of its own. The other tabs change any part of it, in the order in which light passes them: the photo, the lens, the film, the print, and the table it lies on. A dot marks what you changed since you chose the look, and one tap on its arrow takes that back. **Clean** leaves the photo as it is.
+One tap sets the film, the lens and the print. Some looks are fresh from the lab, others have dust, folds or a tear.
+
+- **Weaker or stronger:** a slider goes from your photo at 0% to a print with more of everything.
+- **Another print:** tap the look again for a new sheet, with wrinkles and marks of its own.
+- **Your own version:** the other tabs follow the light, from the photo through the lens and the film to the print and the table. A dot shows what you changed, and one tap takes it back.
 
 ## The print
-
-### In the light of a lamp
-
-![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a clean cut edge with a rubbed spot, dust and a few hairs. Platinum has a soft, ragged edge and a gently bent corner. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](docs/readme/lamp-corners.webp)
-
-Every print lies beside a warm lamp. The light rakes over the surface, corners lift off the table, and there is some dust. The print looks as if it has been carried around for a while. How that shows depends on the material:
-
-- **Gloss** mirrors the window and shows every fine scratch. **Cinema** breaks the reflection up with its pebbles, and **Matte** hides most of it.
-- **Fibre** never dries flat, and its coating cracks where a corner was bent.
-- **Platinum** has no coating to scratch, only soft rag paper.
-- **Cotton**, **linen** and **wool** don't scratch or keep a bent corner. Dust sinks between the threads, and hairs cling to wool.
-
-None of it is a picture laid over yours. It is generated for each photo, so no two prints have the same dust, scratches or corners. Tap the look again for others. **Dust & scratches** goes from none to a print that was forgotten in the attic.
 
 ### Paper
 
@@ -69,15 +60,39 @@ None of it is a picture laid over yours. It is generated for each photo, so no t
 - **Linen**: thick and thin threads, with flecks of straw.
 - **Wool**: a felt of short, curly fibres in slightly different colours.
 
-The app weaves the cloth thread by thread, a little differently for each photo, and the ink runs along the threads. **Wrinkles** go from ironed flat to crumpled.
+The app weaves the cloth thread by thread, a little differently for each print, and the ink runs along the threads.
 
-### Borders, folds and tears
+### Wrinkles and folds
+
+![The same shutters three times. On ironed linen they are straight. On crumpled linen they bend where wrinkles cross them. On folded gloss, the lines have a slight kink at the fold](docs/readme/bent-lines.webp)
+
+The picture is part of the sheet. Where cloth wrinkles, straight lines bend with it, and where a print was folded, they have a slight kink. Take **Wrinkles** from ironed flat to crumpled. **Fold** a print in half, into quarters or across a corner, from a fresh crease to a worn split.
+
+### On the table
+
+![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a cut edge with rubbed spots, a bent corner and some dust. Platinum has a soft, ragged edge. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](docs/readme/lamp-corners.webp)
+
+A warm lamp rakes over the print and brings out its surface. **Border** shows the whole sheet, on a table of any colour. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
+
+Each material wears in its own way. Gloss mirrors the window and shows every fine scratch, and Matte hides most of both. The coating of Fibre cracks where a corner was bent. Cloth frays, and doesn't scratch.
 
 ![Four tears, enlarged. Fibre paper splits along a ragged line, platinum shows its pulp, linen parts along its threads, and wool pulls apart softly](docs/readme/tears-in-light.webp)
 
-The **Border** shows the whole sheet on the table. Make it wider or narrower, or turn it off, and give the table any colour. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
+**Tear** a print in up to four places, and set how far each tear reaches and gapes. **Dust & scratches** goes from none to a print that was forgotten in the attic.
 
-**Fold** a print in half, into quarters or across a corner, from a fresh crease to a worn split. **Tear** a print with a border in up to four places. If you don't like where it tore, move the slider again.
+None of this is a picture laid over yours. It is generated for each print, so no two have the same marks.
+
+### Old prints
+
+![Three old prints. Gloss was stuck to glass and lost pieces of the picture. Fibre from an album is yellow at its edges, with cracks along the bottom. Linen has faded on one side](docs/readme/old-prints.webp)
+
+Let a print get old, and choose how it was kept:
+
+- **Stuck to glass:** where the paper touched the glass, the picture tears off with it.
+- **Old album:** yellow edges, tide lines, cracks and missing pieces.
+- **Sun and damp**, for cloth: one side fades, stains and frays.
+
+The damage grows as you move **Age**, as it would over the years. It doesn't just fade in. Platinum prints stay as they are.
 
 ## The film
 
@@ -100,7 +115,7 @@ At f/5.6 the lens is clean. Towards f/1.4 it gets dark corners, glow, haze and s
 
 ## See what a slider does
 
-![Ten small pictures. Exposure has grey steps, Temperature greys and colours, Grain amount three enlarged greys, Vignette a tiled wall and Wrinkles a piece of wool, each with the usual value above the new one. Ink bleed, Curl, Gaps, Fibres and Felt marks show cloth and paper from close by](docs/readme/slider-pictures.webp)
+![Ten small pictures. Exposure has grey steps, Temperature greys and colours, Grain amount three enlarged greys, Vignette a tiled wall and Wrinkles a piece of linen, each with the usual value above the new one. Ink bleed, Curl, Gaps, Fold wear and Torn edge show cloth and paper from close by](docs/readme/slider-pictures.webp)
 
 While you move a slider, a small picture shows what it changes: the paper or cloth from close by, or the usual value above yours.
 
@@ -121,7 +136,7 @@ The app has been tested only on the Xiaomi 17 Ultra (Snapdragon 8 Elite Gen 5). 
 
 ## How real is it?
 
-The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where there are any. The rest is estimated or tuned by eye, including the lamp, the dust, the edges, folds and tears, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
+The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where there are any. The rest is estimated or tuned by eye, including the lamp, the dust, the wear and the aging, how far wrinkles bend the picture, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
 
 ## For developers
 
@@ -133,10 +148,10 @@ The app is all Rust, and the interface and the film run as WGSL shaders on one `
 | [`app/`](app) | Interface, gallery, export and Android packaging. |
 | [`profiles/`](profiles) | The films' parameters and how they were calibrated. |
 | [`docs/`](docs) | How the film and the prints work, and how the code does. |
-| [`scripts/`](scripts) | Build, release, and tools that fit the films and measure speed. |
+| [`scripts/`](scripts) | Build, test, release, and tools that fit the films and measure speed. |
 
 ```sh
-cargo test --locked      # on a Mac, runs the whole editor without a phone
+scripts/test             # on a Mac, runs the whole editor without a phone
 scripts/android setup    # Android SDK, NDK and Rust target, once
 scripts/android run      # build, install and launch a test version
 ```

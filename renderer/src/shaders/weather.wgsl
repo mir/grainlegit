@@ -68,7 +68,7 @@ fn grow_old(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(skin, point, vec4(0.0));
         return;
     }
-    let e = (vec2<f32>(info.origin + point) + 0.5) * info.pitch;
+    let e = placed(point);
     let p = on_sheet(e);
     let q = (p + info.wide) * years.scale;
     let felt = info.kind == WOOL;

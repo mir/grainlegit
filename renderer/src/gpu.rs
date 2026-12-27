@@ -576,6 +576,12 @@ impl Gpu {
         self.pooled(extent, SIGNED)
     }
 
+    /// One that stays empty, and is never used for something else.
+    pub fn empty(&self, extent: wgpu::Extent3d) -> Light {
+        let texture = self.texture(extent, LINEAR, "empty", Usage::empty());
+        Rc::new(texture.create_view(&Default::default()))
+    }
+
     fn pooled(&self, extent: wgpu::Extent3d, format: TextureFormat) -> Light {
         let mut lights = self.lights.borrow_mut();
         let spare = |(size, kind, light): &(wgpu::Extent3d, TextureFormat, Light)| {

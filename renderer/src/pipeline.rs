@@ -567,6 +567,13 @@ impl Pipeline {
         let mounting = image
             .region
             .and_then(|region| mount::mounting(shot.edit, shot.frame_size, shot.seed, region));
+        let light = match &mounting {
+            Some(_) => None,
+            None => mount::unmoved(shot.edit, shot.frame_size, shot.seed, image.origin),
+        };
+        let moved = mounting
+            .as_ref()
+            .and_then(|mounting| mounting.shifts.as_ref());
         self.printer.print(
             &self.gpu,
             encoder,
@@ -577,6 +584,7 @@ impl Pipeline {
             shot.edit.film.print.paper,
             print,
             mounting.as_ref(),
+            moved.or(light.as_ref()),
             &image.output_view,
         );
         self.gpu.mark(encoder, "print");

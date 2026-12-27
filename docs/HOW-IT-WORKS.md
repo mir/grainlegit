@@ -215,7 +215,7 @@ These are not photos of cloth laid over yours either. Each one is made the way t
 - **Linen** is a little coarser, and its weave is dense. Flax never splits evenly, so threads grow thick and thin, and slubs push their neighbours aside.
 - **Wool** is woven, then felted. Short, curly fibres lie in all directions and hide nearly all of the weave. Fibres of many colours were mixed for it, never quite evenly, so it is a little cloudy.
 
-No sheet is quite straight. Cloth hangs a little askew, its weft bows, and some parts are stretched more than others. Nobody ironed it either, so it has soft wrinkles, broader ones in wool. Your photo stays as it is, and every print gets a sheet of its own.
+No sheet is quite straight. Cloth hangs a little askew, its weft bows, and some parts are stretched more than others. Nobody ironed it either, so it has soft wrinkles, broader ones in wool. The picture lies on that sheet, so straight lines bend a little where they cross a wrinkle, as if you looked from slightly aside. Every print gets a sheet of its own.
 
 On cloth, ink also runs along the threads, so outlines get slightly ragged, most of all on linen. Threads and even single fibres differ a little in colour, and linen has a few flecks of straw.
 
@@ -278,7 +278,7 @@ While you move **Border**, a small picture shows a corner of the sheet, with a t
 
 The slider shows the colours that you can get. Like the border, the table stays when you choose another look.
 
-**Folds** has a fold in half, one in quarters, and a random diagonal one, which mostly takes off a corner. Choose the same fold again to get another one. Every sheet but wool can be folded.
+**Folds** has a fold in half, one in quarters, and a random diagonal one, which mostly takes off a corner. Choose the same fold again to get another one. Every sheet but wool can be folded. A folded print does not lie flat again, so lines have a slight kink at the fold.
 
 | Control | What it does |
 | --- | --- |

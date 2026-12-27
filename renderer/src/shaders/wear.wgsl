@@ -1,6 +1,6 @@
 // What a border and folds do to a sheet, before a picture is printed on it: they bend it, take its
-// coating off, and cut its threads. mount.rs has the numbers. It comes after random.wgsl and
-// rough.wgsl, and after limp.wgsl or stiff.wgsl. Lengths are in millimetres.
+// coating off, and cut its threads. mount.rs has the numbers. It comes after random.wgsl,
+// rough.wgsl, askew.wgsl, moved.wgsl, folds.wgsl and shifted.wgsl, and after limp.wgsl or stiff.wgsl. Lengths are in millimetres.
 //
 // The picture is straight on the pixels, and the sheet lies a little askew under it. `e` is a place
 // from the corner of the picture, and `p` the same place on the sheet.
@@ -10,7 +10,6 @@ const BARYTA = 1u;
 const RAG = 2u;
 const CLOTH = 3u;
 const WOOL = 4u;
-const DIAGONAL = 3u;
 const BRUSHED = 2u;
 const TEAR = 0;
 // Half the length of a rubbed place, in depths. As in mount.rs.
@@ -37,30 +36,21 @@ struct Mount {
     turn: f32,
     pitch: f32,
     kind: u32,
-    folds: u32,
     wide: f32,
     wear: f32,
-    // Half the width of a fold.
-    bend: f32,
     fray: f32,
     thick: f32,
     // Strength of the sheet's own texture.
     relief: f32,
-    // Lean and offset of the first fold, then of the second.
-    skew: vec4<f32>,
-    // A point on a diagonal fold, and its direction.
-    slant: vec4<f32>,
+    exposed: u32,
+    // Not zero if this comes after limp.wgsl.
+    limp: u32,
+    folds: Folds,
     yarn: vec2<f32>,
     strain: f32,
     wander: f32,
     seed: vec2<u32>,
     salts: vec2<u32>,
-    upright: u32,
-    exposed: u32,
-    // Not zero if this comes after limp.wgsl.
-    limp: u32,
-    // How deep a fold is, from flat (0) to its own depth (1).
-    crease: f32,
     // Slight damage at the sides: the side and four times the kind, the place along it, the depth
     // and the lean. Below zero there is none.
     marks: array<vec4<f32>, 15>,
@@ -75,11 +65,10 @@ struct Mount {
 @group(0) @binding(4) var state: texture_storage_2d<rgba8unorm, write>;
 
 fn edgy(at: vec2<f32>) -> f32 { return rough(at, info.salts.x); }
-fn creased(at: vec2<f32>) -> f32 { return rough(at, info.salts.y); }
 
-fn on_sheet(e: vec2<f32>) -> vec2<f32> {
-    let q = e - 0.5 * info.size;
-    return e + info.turn * vec2(q.y, -q.x) + info.moved;
+// The place of the picture that shows at a pixel.
+fn placed(point: vec2<i32>) -> vec2<f32> {
+    return (vec2<f32>(info.origin + point) + 0.5) * info.pitch + shifted(point).xy;
 }
 
 // The edge of the sheet near a place.
@@ -559,40 +548,6 @@ fn halo(p: vec2<f32>, d: f32) -> f32 {
     return clamp(max(solid, fall * (0.32 + 0.9 * max(line, 0.0)) * smoothstep(0.0, 0.35, fall)), 0.0, 1.0);
 }
 
-struct Fold {
-    // Distance from it, the place along it, and the direction across it.
-    at: f32,
-    t: f32,
-    across: vec2<f32>,
-}
-
-// How far a fold drifts from its line, for a place `t` along it. Far away, that makes no difference.
-fn drifts(at: f32, t: f32, much: vec2<f32>, layer: vec2<f32>) -> f32 {
-    if abs(at) > 14.0 * info.bend + 4.0 { return 0.0; }
-    return much.x * creased(vec2(t / 58.0, layer.x)) + much.y * creased(vec2(t / 15.0, layer.y));
-}
-
-fn fold(p: vec2<f32>, second: bool) -> Fold {
-    if info.folds == DIAGONAL {
-        let way = info.slant.zw;
-        let across = vec2(-way.y, way.x);
-        let t = dot(p - info.slant.xy, way);
-        // Nothing guides a diagonal fold, so it drifts more than one from edge to edge.
-        let at = dot(p - info.slant.xy, across);
-        return Fold(at + drifts(at, t, vec2(1.4, 0.3), vec2(31.0, 35.0)), t, across);
-    }
-    // The first fold halves the longer side.
-    let swap = info.upright != 0u;
-    let q = select(p - 0.5 * info.size, (p - 0.5 * info.size).yx, swap);
-    let straight = q.x - info.skew.y + info.skew.x * q.y;
-    let first = straight + drifts(straight, q.y, vec2(0.7, 0.2), vec2(11.0, 16.0));
-    if !second { return Fold(first, q.y, select(vec2(1.0, 0.0), vec2(0.0, 1.0), swap)); }
-    // The second goes through both layers at once, so its halves mirror each other.
-    let out = abs(first);
-    let at = q.y - info.skew.w - info.skew.z * out;
-    return Fold(at + drifts(at, out, vec2(0.7, 0.2), vec2(21.0, 26.0)), q.x, select(vec2(0.0, 1.0), vec2(1.0, 0.0), swap));
-}
-
 // Where the threads run, in threads, as in cloth.wgsl.
 fn hung(place: vec2<f32>) -> vec2<f32> {
     let askew = info.strain * (three(site(vec2(0, 0), 91u)).xy - 0.5);
@@ -649,7 +604,7 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= textureDimensions(worn)) { return; }
     var point = vec2<i32>(id.xy);
     let px = info.pitch;
-    let e = (vec2<f32>(info.origin + point) + 0.5) * px;
+    let e = placed(point);
     let p = on_sheet(e);
     let edge = edge_at(p);
     let d = edge.d;
@@ -697,32 +652,28 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
     var number = vec2(0.0);
     var folds: array<Fold, 2>;
     var near = 1e9;
-    if info.folds > 0u {
-        folds[0] = fold(p, false);
+    if info.folds.kind > 0u {
+        folds[0] = fold(p, info.folds, false);
         near = abs(folds[0].at);
     }
-    if info.folds == 2u {
-        folds[1] = fold(p, true);
+    if info.folds.kind == 2u {
+        folds[1] = fold(p, info.folds, true);
         near = min(near, abs(folds[1].at));
     }
-    if cloth && (frays || near < 13.0 * info.bend) {
+    if cloth && (frays || near < 13.0 * info.folds.bend) {
         middle = textureLoad(lay, point, 0).yz;
-        number = floor(hung((vec2<f32>(info.origin + point) + 0.5) * px) + middle);
+        number = floor(hung(placed(point)) + middle);
     }
 
-    for (var i = 0u; i < select(0u, select(1u, 2u, info.folds == 2u), info.folds > 0u); i++) {
+    for (var i = 0u; i < fold_count(info.folds); i++) {
         let f = folds[i];
-        // Pressed harder in some places than in others.
-        let w = info.bend * (1.0 + 0.35 * creased(vec2(f.t / 34.0, 40.0 + f32(i))));
+        let w = fold_width(f, info.folds, i);
         let u = f.at / w;
-        // The halves do not lie flat again.
-        bent += info.crease * f.across * clamp(u, -1.0, 1.0) * 0.049 * exp(-abs(f.at) / 75.0);
+        bent += f.across * folded(f.at, w, info.folds).y;
         if abs(u) > 9.0 { continue; }
-        // Cloth is limp, and does not keep a sharp ridge.
-        bent += info.crease * f.across * u * exp(0.5 - 0.5 * u * u) * select(0.5, 0.2, cloth) * min(1.0, inverseSqrt(info.bend));
         // It gives way first at the edge of the sheet, and where another fold crosses it.
         var ends = exp(-max(d, 0.0) / 6.0);
-        if info.folds == 2u { ends += exp(-abs(folds[1u - i].at) / 3.0); }
+        if info.folds.kind == 2u { ends += exp(-abs(folds[1u - i].at) / 3.0); }
         let hard = info.wear * (0.8 + 0.4 * creased(vec2(f.t / 9.0, 7.0 * f32(i))) + 0.5 * ends);
         if cloth {
             // The highest part of each thread loses its ink first.

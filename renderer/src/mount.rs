@@ -2,7 +2,8 @@
 //! folds, and what it lies on. `wear.wgsl` does this to a sheet before it is printed on.
 //!
 //! Lengths are in millimetres of the print, from the top left corner of the picture. The picture
-//! stays on the pixels, so that its grain is not resampled. The sheet around it is what lies askew.
+//! stays on the pixels, and the sheet around it is what lies askew. Only what bends the sheet moves both;
+//! see [shifts](crate::shifts).
 //!
 //! The sizes of folds, fringes and deckles are estimates, chosen by eye.
 
@@ -10,10 +11,12 @@ use crate::age::{self, Age};
 use crate::darkroom;
 use crate::edit::Edit;
 use crate::lamp;
-use crate::layers::{self, Layers, Scene};
+use crate::layers;
 use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
+use crate::parts::{Chosen, Scene};
 use crate::settings::Printing;
+use crate::shifts::{self, Lies, Shifts};
 use crate::table::Table;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -75,6 +78,9 @@ pub struct Mount {
     /// Width of the layer for tests; see layers.rs.
     #[cfg(test)]
     pub swatch: f64,
+    /// How far the shift for tests moves the print; see shifts.rs.
+    #[cfg(test)]
+    pub push: f64,
 }
 
 impl Default for Mount {
@@ -106,6 +112,8 @@ impl Default for Mount {
             yellowing: 0.2,
             #[cfg(test)]
             swatch: 0.0,
+            #[cfg(test)]
+            push: 0.0,
         }
     }
 }
@@ -155,7 +163,7 @@ const NARROW: f64 = 3.0;
 /// The print that the places of folds are for.
 const USUAL_SIZE: f64 = 254.0;
 
-fn paper(film: &Printing) -> Option<&'static Paper> {
+pub(crate) fn paper(film: &Printing) -> Option<&'static Paper> {
     if !film.darkroom() {
         return None;
     }
@@ -290,6 +298,15 @@ impl Edit {
         ((1.05 * fray).max(0.5) / pitch).ceil() as u32 + 1
     }
 
+    /// Pixels to the side that its picture may come from, where wrinkles and folds move it.
+    pub(crate) fn moves(&self, frame: [u32; 2]) -> u32 {
+        if self.has_mount() {
+            shifts::reach(self, frame)
+        } else {
+            0
+        }
+    }
+
     /// Size of the finished picture for a frame of this size.
     pub fn framed(&self, frame: [u32; 2]) -> [u32; 2] {
         let inset = self.inset(frame);
@@ -347,24 +364,19 @@ pub struct Params {
     turn: f32,
     pitch: f32,
     kind: u32,
-    folds: u32,
     wide: f32,
     wear: f32,
-    bend: f32,
     fray: f32,
     thick: f32,
     relief: f32,
-    skew: [f32; 4],
-    slant: [f32; 4],
+    exposed: u32,
+    limp: u32,
+    folds: Folds,
     yarn: [f32; 2],
     strain: f32,
     wander: f32,
     seed: [u32; 2],
     salts: [u32; 2],
-    upright: u32,
-    exposed: u32,
-    limp: u32,
-    crease: f32,
     marks: [[f32; 4]; MARKS],
     rips: [Rip; RIPS],
 }
@@ -375,7 +387,9 @@ pub struct Mounting {
     pub region: Region,
     pub params: Params,
     pub lamp: lamp::Params,
-    pub layers: Layers,
+    pub layers: Chosen,
+    /// None if nothing moves the print.
+    pub shifts: Option<Shifts>,
     /// None for one that is as new.
     pub age: Option<Age>,
 }
@@ -762,6 +776,115 @@ fn core(kind: Kind) -> [f32; 4] {
     }
 }
 
+/// The folds of a sheet, if any. The order is shared with folds.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Folds {
+    skew: [f32; 4],
+    slant: [f32; 4],
+    kind: u32,
+    upright: u32,
+    bend: f32,
+    crease: f32,
+    ridge: f32,
+    unused: [f32; 3],
+}
+
+impl Folds {
+    pub fn any(&self) -> bool {
+        self.kind > 0
+    }
+}
+
+/// Where the folds of a print miss, and the salt of what is uneven about them.
+fn fold_dice(scene: &Scene) -> ([[f64; 2]; 2], [f64; 4], u32) {
+    let mount = &scene.edit.mount;
+    let scale = scene.size[0].max(scene.size[1]) / USUAL_SIZE;
+    let mut dice = Dice::new(scene.seed, mount.folded, 2 + u64::from(mount.folds));
+    // Half and quarter are meant to be straight, and miss by up to two degrees.
+    let skew = [(); 2].map(|()| [dice.miss(0.012, 0.036), scale * dice.miss(0.6, 4.0)]);
+    let slant = diagonal(&mut dice, scene.size, mount.border);
+    (skew, slant, dice.bits() as u32)
+}
+
+/// How deep a fold is and half its width, for this sheet.
+fn fold_shape(edit: &Edit) -> Option<[f64; 3]> {
+    let film = &edit.film.print;
+    let paper = paper(film)?;
+    let kind = kind(paper);
+    let [bend, ..] = body(kind, yarn(paper, film), film);
+    // A fold can't get finer than this, and gets flatter instead.
+    let thickness = edit.mount.thickness.clamp(0.0, 4.0);
+    let bend = bend * thickness.max(FINEST);
+    // Cloth is limp, and does not keep a sharp ridge.
+    let ridge = if kind.stretches() { 0.2 } else { 0.5 };
+    let ridge = ridge * bend.sqrt().recip().min(1.0);
+    Some([bend, (thickness / FINEST).min(1.0), ridge])
+}
+
+/// None without a sheet. One that is not folded has the kind 0.
+pub(crate) fn folds(scene: &Scene) -> Option<Folds> {
+    let edit = scene.edit;
+    let [bend, crease, ridge] = fold_shape(edit)?.map(|value| value as f32);
+    let (skew, slant, _) = fold_dice(scene);
+    let creases = edit.film.print.creases();
+    Some(Folds {
+        skew: [skew[0][0], skew[0][1], skew[1][0], skew[1][1]].map(|value| value as f32),
+        slant: slant.map(|value| value as f32),
+        kind: if creases {
+            edit.mount.folds.min(DIAGONAL)
+        } else {
+            0
+        },
+        upright: u32::from(scene.size[1] > scene.size[0]),
+        bend,
+        crease,
+        ridge,
+        unused: [0.0; 3],
+    })
+}
+
+/// The most that folds lift a sheet above its place or below it, in millimetres.
+pub(crate) fn fold_height(edit: &Edit) -> f64 {
+    let count = match edit.mount.folds {
+        0 => return 0.0,
+        2 => 2.0,
+        _ => 1.0,
+    };
+    let Some([bend, crease, ridge]) = fold_shape(edit).filter(|_| edit.film.print.creases()) else {
+        return 0.0;
+    };
+    // The halves, and the ridge at its widest; see `folded` in folds.wgsl.
+    count * crease * (0.5 * 0.049 * 75.0 + 1.35 * bend * ridge * 0.5_f64.exp())
+}
+
+/// The wrinkles of a print without a mount, such as a chart. They shade it and leave the picture alone.
+pub fn unmoved(edit: &Edit, frame: [u32; 2], seed: u64, origin: [u32; 2]) -> Option<Shifts> {
+    let film = &edit.film.print;
+    let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), film);
+    let scene = Scene {
+        edit,
+        size: frame.map(|side| f64::from(side) * pitch),
+        wide: 0.0,
+        material: &paper(film)?.material,
+        seed,
+    };
+    let seed = edit.mount.sheet_seed(seed) ^ crate::emulsion::PRINT_SEED_MASK;
+    Shifts::new(
+        &scene,
+        Lies {
+            origin: origin.map(|first| first as i32),
+            moved: [0.0; 2],
+            turn: 0.0,
+            pitch,
+            seed: [seed as u32, (seed >> 32) as u32],
+            salts: [0; 2],
+            free: 0.0,
+            seen: false,
+        },
+    )
+}
+
 /// The part of the sheet around a frame. None without a mount.
 pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Option<Mounting> {
     if !edit.has_mount() {
@@ -773,15 +896,15 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), film);
     let size = frame.map(|side| f64::from(side) * pitch);
     let wide = mount.border;
-    let scale = size[0].max(size[1]) / USUAL_SIZE;
 
-    let layers = Layers::new(&Scene {
+    let scene = Scene {
         edit,
         size,
         wide,
         material: &paper.material,
         seed,
-    });
+    };
+    let layers = layers::of(&scene);
 
     let age = edit.ages().then(|| {
         Age::new(
@@ -801,11 +924,8 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     let turn = dice.miss(0.0008, 0.0042) * (wide / 6.0).min(1.0);
     let edge_salt = dice.bits() as u32;
 
-    let mut dice = Dice::new(seed, mount.folded, 2 + u64::from(mount.folds));
-    // Half and quarter are meant to be straight, and miss by up to two degrees.
-    let skew = [(); 2].map(|()| [dice.miss(0.012, 0.036), scale * dice.miss(0.6, 4.0)]);
-    let slant = diagonal(&mut dice, size, wide);
-    let fold_salt = dice.bits() as u32;
+    let folds = folds(&scene)?;
+    let fold_salt = fold_dice(&scene).2;
 
     let yarn = yarn(paper, film);
     let (strain, wander) = match paper.make {
@@ -815,7 +935,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         }
         _ => (0.0, 0.0),
     };
-    let [bend, thick, fray] = body(kind, yarn, film);
+    let [_, thick, fray] = body(kind, yarn, film);
     let mut marks = marks(
         &mut Dice::new(seed, mount.handled, 9),
         size,
@@ -839,8 +959,6 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     };
     let floats = |values: [f64; 2]| values.map(|value| value as f32);
     let mut dust = Dice::new(seed, mount.dusted, 20);
-    // A fold can't get finer than this, and gets flatter instead.
-    let thickness = mount.thickness.clamp(0.0, 4.0);
     let seed = mount.sheet_seed(seed) ^ crate::emulsion::PRINT_SEED_MASK;
     let params = Params {
         size: floats(size),
@@ -849,31 +967,35 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         turn: turn as f32,
         pitch: pitch as f32,
         kind: kind as u32,
-        folds: if film.creases() {
-            mount.folds.min(DIAGONAL)
-        } else {
-            0
-        },
         wide: wide as f32,
         wear: mount.wear.clamp(0.0, 1.0) as f32,
-        bend: (bend * thickness.max(FINEST)) as f32,
         fray: fray as f32,
         thick: thick as f32,
         relief: film.paper_texture.max(0.0) as f32,
-        skew: [skew[0][0], skew[0][1], skew[1][0], skew[1][1]].map(|value| value as f32),
-        slant: slant.map(|value| value as f32),
+        folds,
         yarn: floats(yarn),
         strain: strain as f32,
         wander: wander as f32,
         seed: [seed as u32, (seed >> 32) as u32],
         salts: [edge_salt, fold_salt],
-        upright: u32::from(size[1] > size[0]),
         exposed,
         limp: u32::from(kind.stretches()),
-        crease: (thickness / FINEST).min(1.0) as f32,
         marks,
         rips,
     };
+    let shifts = Shifts::new(
+        &scene,
+        Lies {
+            origin: params.origin,
+            moved: params.moved,
+            turn: params.turn,
+            pitch,
+            seed: params.seed,
+            salts: params.salts,
+            free: (wide / NARROW).min(1.0),
+            seen: true,
+        },
+    );
     let [red, green, blue] = mount.table.reflects().map(|share| share as f32);
     let ground = [red, green, blue, 0.0];
     let lamp = lamp::Params::new(
@@ -895,6 +1017,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         params,
         lamp,
         layers,
+        shifts,
         age,
     })
 }
