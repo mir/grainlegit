@@ -2,7 +2,7 @@
 
 use crate::emulsion::Emulsion;
 use crate::gpu::{Gpu, INTERRUPTED, Kernel, LIGHT, Light, entry, sample, storage, uniform, write};
-use crate::settings::Settings;
+use crate::settings::{Clouds, Negative};
 use crate::tune;
 use bytemuck::{Pod, Zeroable};
 use std::cell::RefCell;
@@ -56,37 +56,34 @@ impl Plate {
 #[derive(Clone, Copy, PartialEq)]
 pub struct PlateKey {
     edge: u32,
-    settings: Settings,
+    film: Negative,
+    clouds: Clouds,
     mean: bool,
 }
 
 impl PlateKey {
     fn emulsion(&self) -> Emulsion {
-        Emulsion::new(self.edge, &self.settings, self.mean)
+        Emulsion::new(self.edge, &self.film, &self.clouds, self.mean)
     }
 
     /// Exposure isn't part of it, because the tables are indexed by density.
-    pub fn new(edge: u32, film: &Settings, mean: bool) -> Self {
+    pub fn new(edge: u32, film: &Negative, clouds: &Clouds, mean: bool) -> Self {
+        let usual = Negative::default();
         let negative_stock = film.effective_negative_stock();
-        let settings = Settings {
-            grain: film.grain,
-            grain_size: film.grain_size,
-            grain_load: film.grain_load,
-            coarse_fraction: film.coarse_fraction,
-            layer_size: film.layer_size,
-            negative_width: film.negative_width,
-            development: film.development,
-            negative_stock,
-            stock_strength: if negative_stock == 0 {
-                1.0
-            } else {
-                film.stock_strength
-            },
-            ..Settings::default()
-        };
         Self {
             edge,
-            settings,
+            film: Negative {
+                exposure: usual.exposure,
+                filter: usual.filter,
+                negative_stock,
+                stock_strength: if negative_stock == 0 {
+                    usual.stock_strength
+                } else {
+                    film.stock_strength
+                },
+                ..*film
+            },
+            clouds: *clouds,
             mean,
         }
     }

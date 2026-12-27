@@ -3,8 +3,8 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    Adjust, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, PAPERS, Settings,
-    auto_grain_size, negative_stocks,
+    Adjust, Clouds, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, Negative, PAPERS,
+    Printing, Scan, Settings, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -600,74 +600,81 @@ impl Edit {
         let get = |tool| self.get(tool);
         let wide = |tool| f64::from(self.get(tool));
         let film = Settings {
-            grain: wide(Tool::Grain),
-            grain_size: wide(Tool::GrainSize),
-            grain_load: wide(Tool::GrainLoad),
-            coarse_fraction: if self.stock_grain_mix {
-                -1.0
-            } else {
-                wide(Tool::CoarseFraction)
+            clouds: Clouds {
+                grain: wide(Tool::Grain),
+                grain_size: wide(Tool::GrainSize),
+                grain_load: wide(Tool::GrainLoad),
+                coarse_fraction: if self.stock_grain_mix {
+                    -1.0
+                } else {
+                    wide(Tool::CoarseFraction)
+                },
+                layer_size: [
+                    wide(Tool::RedCloudSize),
+                    wide(Tool::GreenCloudSize),
+                    wide(Tool::BlueCloudSize),
+                ],
             },
-            layer_size: [
-                wide(Tool::RedCloudSize),
-                wide(Tool::GreenCloudSize),
-                wide(Tool::BlueCloudSize),
-            ],
-            negative_width: FORMATS[self.format].1.into(),
-            exposure: wide(Tool::CameraExposure),
-            development: wide(Tool::Development),
-            scan_blur: wide(Tool::ScanBlur),
-            scan_aperture: wide(Tool::Aperture),
-            // Silver has no colour.
-            grain_colour: if self.is_mono() {
-                0.0
-            } else {
-                wide(Tool::GrainColour)
+            negative: Negative {
+                negative_width: FORMATS[self.format].1.into(),
+                exposure: wide(Tool::CameraExposure),
+                development: wide(Tool::Development),
+                stock_strength: wide(Tool::StockStrength),
+                negative_stock: self.stock as u32,
+                filter: self.filter as u32,
             },
-            grain_strength: wide(Tool::GrainStrength),
-            grain_tone: wide(Tool::GrainTone),
-            stock_strength: wide(Tool::StockStrength),
-            negative_stock: self.stock as u32,
-            paper: self.paper as u32,
-            paper_strength: wide(Tool::PaperStrength),
-            paper_contrast: wide(Tool::PaperContrast),
-            paper_brightness: wide(Tool::PaperBrightness),
-            paper_black: wide(Tool::PaperBlack),
-            paper_tone: wide(Tool::PaperTone),
-            paper_size: 10.0 * wide(Tool::PaperSize),
-            paper_texture: wide(Tool::PaperTexture),
-            paper_gloss: wide(Tool::PaperGloss),
-            paper_grain: wide(Tool::PaperGrain),
-            paper_palladium: wide(Tool::PaperPalladium),
-            paper_humidity: wide(Tool::PaperHumidity),
-            paper_silver: wide(Tool::PaperSilver),
-            paper_press: wide(Tool::PaperPress),
-            paper_coating: wide(Tool::PaperCoating),
-            making: Making {
-                threads: wide(Tool::ClothThreads),
-                uneven: wide(Tool::ClothUneven),
-                slubs: wide(Tool::ClothSlubs),
-                neps: wide(Tool::ClothNeps),
-                gaps: wide(Tool::ClothGaps),
-                straw: wide(Tool::ClothStraw),
-                stretch: wide(Tool::ClothStretch),
-                bleed: wide(Tool::ClothBleed),
-                wrinkles: wide(Tool::ClothWrinkles),
-                fluff: wide(Tool::WoolFluff),
-                length: wide(Tool::WoolLength),
-                curl: wide(Tool::WoolCurl),
-                tangle: wide(Tool::WoolTangle),
-                colours: wide(Tool::WoolColours),
-                pills: wide(Tool::WoolPills),
-                pattern: wide(Tool::PlasticPattern),
-                ripples: wide(Tool::BarytaRipples),
-                ripple: wide(Tool::BarytaRipple),
-                tooth: wide(Tool::BarytaTooth),
-                marks: wide(Tool::RagMarks),
-                felt: wide(Tool::RagFelt),
-                fibres: wide(Tool::RagFibres),
+            scan: Scan {
+                scan_blur: wide(Tool::ScanBlur),
+                scan_aperture: wide(Tool::Aperture), // Silver has no colour.
+                grain_colour: if self.is_mono() {
+                    0.0
+                } else {
+                    wide(Tool::GrainColour)
+                },
+                grain_strength: wide(Tool::GrainStrength),
+                grain_tone: wide(Tool::GrainTone),
             },
-            filter: self.filter as u32,
+            print: Printing {
+                paper: self.paper as u32,
+                paper_strength: wide(Tool::PaperStrength),
+                paper_contrast: wide(Tool::PaperContrast),
+                paper_brightness: wide(Tool::PaperBrightness),
+                paper_black: wide(Tool::PaperBlack),
+                paper_tone: wide(Tool::PaperTone),
+                paper_size: 10.0 * wide(Tool::PaperSize),
+                paper_texture: wide(Tool::PaperTexture),
+                paper_gloss: wide(Tool::PaperGloss),
+                paper_grain: wide(Tool::PaperGrain),
+                paper_palladium: wide(Tool::PaperPalladium),
+                paper_humidity: wide(Tool::PaperHumidity),
+                paper_silver: wide(Tool::PaperSilver),
+                paper_press: wide(Tool::PaperPress),
+                paper_coating: wide(Tool::PaperCoating),
+                making: Making {
+                    threads: wide(Tool::ClothThreads),
+                    uneven: wide(Tool::ClothUneven),
+                    slubs: wide(Tool::ClothSlubs),
+                    neps: wide(Tool::ClothNeps),
+                    gaps: wide(Tool::ClothGaps),
+                    straw: wide(Tool::ClothStraw),
+                    stretch: wide(Tool::ClothStretch),
+                    bleed: wide(Tool::ClothBleed),
+                    wrinkles: wide(Tool::ClothWrinkles),
+                    fluff: wide(Tool::WoolFluff),
+                    length: wide(Tool::WoolLength),
+                    curl: wide(Tool::WoolCurl),
+                    tangle: wide(Tool::WoolTangle),
+                    colours: wide(Tool::WoolColours),
+                    pills: wide(Tool::WoolPills),
+                    pattern: wide(Tool::PlasticPattern),
+                    ripples: wide(Tool::BarytaRipples),
+                    ripple: wide(Tool::BarytaRipple),
+                    tooth: wide(Tool::BarytaTooth),
+                    marks: wide(Tool::RagMarks),
+                    felt: wide(Tool::RagFelt),
+                    fibres: wide(Tool::RagFibres),
+                },
+            },
         };
         let [r, g, b] = self.balance;
         let adjust = Adjust {
@@ -851,10 +858,13 @@ mod tests {
         let native = edit.native();
         assert_eq!(native.adjust.light[0], 0.3);
         assert_eq!(native.adjust.curves[2], [0.5, 0.625, 0.5, 0.5]);
-        assert_eq!(native.film.negative_width, 56.0);
-        assert_eq!(native.film.negative_stock, edit.stock as u32);
+        assert_eq!(native.film.negative.negative_width, 56.0);
+        assert_eq!(native.film.negative.negative_stock, edit.stock as u32);
         assert_eq!(native.lens.aperture, 2.0);
-        assert!(!native.film.prints(), "no print that it was not saved with");
+        assert!(
+            !native.film.print.prints(),
+            "no print that it was not saved with"
+        );
         assert!(edit.save().get("retouches").is_none());
         assert_eq!(Edit::restore(&edit.save()), Some(edit));
     }
@@ -941,7 +951,10 @@ mod tests {
             Tool::PaperPress,
             Tool::PaperCoating,
         ];
-        assert_eq!(Edit::default().native().film.making, Making::default());
+        assert_eq!(
+            Edit::default().native().film.print.making,
+            Making::default()
+        );
         let mut tools = std::collections::BTreeSet::new();
         for paper in 1..=PAPERS.len() {
             for &tool in making(paper) {
@@ -952,7 +965,11 @@ mod tests {
                     continue;
                 }
                 tools.insert(tool);
-                assert_ne!(edit.native().film.making, Making::default(), "{tool:?}");
+                assert_ne!(
+                    edit.native().film.print.making,
+                    Making::default(),
+                    "{tool:?}"
+                );
                 assert_eq!(Edit::restore(&edit.save()), Some(edit));
             }
         }

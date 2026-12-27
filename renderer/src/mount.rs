@@ -11,7 +11,7 @@ use crate::edit::Edit;
 use crate::lamp;
 use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
-use crate::settings::Settings;
+use crate::settings::Printing;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
@@ -107,7 +107,7 @@ const NARROW: f64 = 3.0;
 /// The print that the places of folds are for.
 const USUAL_SIZE: f64 = 254.0;
 
-fn paper(film: &Settings) -> Option<&'static Paper> {
+fn paper(film: &Printing) -> Option<&'static Paper> {
     if !film.darkroom() {
         return None;
     }
@@ -124,7 +124,7 @@ fn kind(paper: &Paper) -> Kind {
     }
 }
 
-impl Settings {
+impl Printing {
     /// Whether the print has a sheet that can have a border.
     pub fn mounts(&self) -> bool {
         paper(self).is_some()
@@ -170,8 +170,8 @@ impl Region {
 
 impl Edit {
     fn has_mount(&self) -> bool {
-        let folded = self.mount.folds > 0 && self.film.creases();
-        self.film.mounts() && (self.mount.border > 0.0 || folded || self.mount.lit)
+        let folded = self.mount.folds > 0 && self.film.print.creases();
+        self.film.print.mounts() && (self.mount.border > 0.0 || folded || self.mount.lit)
     }
 
     /// Pixels that a frame of this size gets on each side for the border and what the sheet lies on.
@@ -182,12 +182,12 @@ impl Edit {
         let border = self.mount.border;
         let table = TABLE * (border / NARROW).min(1.0);
         let edge = frame[0].max(frame[1]);
-        ((border + table) / darkroom::pitch_mm(edge, &self.film)).ceil() as u32
+        ((border + table) / darkroom::pitch_mm(edge, &self.film.print)).ceil() as u32
     }
 
     /// The side and the place along it, in millimetres, of the first big tear in a square print.
     pub(crate) fn first_tear(&self, size: f64, seed: u64) -> Option<(usize, f64)> {
-        let kind = kind(paper(&self.film)?);
+        let kind = kind(paper(&self.film.print)?);
         let mut dice = Dice::new(seed, self.mount.torn, 10);
         let [first, ..] = rips(&mut dice, [size; 2], &self.mount, kind, 0.0);
         (first.side >= 0.0).then_some((first.side as usize, f64::from(first.along)))
@@ -195,18 +195,18 @@ impl Edit {
 
     /// The same as [Self::inset] for the widest border.
     pub(crate) fn room(&self, frame: [u32; 2]) -> u32 {
-        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film);
+        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film.print);
         ((WIDEST + TABLE) / pitch).ceil() as u32
     }
 
     /// Pixels to the side that loose threads stray, or that the rim of the sheet depends on; see
     /// wear.wgsl and lamp.wgsl.
     pub(crate) fn strays(&self, frame: [u32; 2]) -> u32 {
-        let Some(paper) = paper(&self.film).filter(|_| self.has_mount()) else {
+        let Some(paper) = paper(&self.film.print).filter(|_| self.has_mount()) else {
             return 0;
         };
-        let [.., fray] = body(kind(paper), yarn(paper, &self.film), &self.film);
-        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film);
+        let [.., fray] = body(kind(paper), yarn(paper, &self.film.print), &self.film.print);
+        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film.print);
         ((1.05 * fray).max(0.5) / pitch).ceil() as u32 + 1
     }
 
@@ -625,7 +625,7 @@ fn rips(
 }
 
 /// Half the width of a fold, how thick the sheet is, and how deep a cut frays, in millimetres.
-fn body(kind: Kind, yarn: [f64; 2], film: &Settings) -> [f64; 3] {
+fn body(kind: Kind, yarn: [f64; 2], film: &Printing) -> [f64; 3] {
     match kind {
         Kind::Plastic => [0.35, 0.2, 0.0],
         Kind::Baryta => [0.4, 0.25, 0.0],
@@ -645,7 +645,7 @@ fn body(kind: Kind, yarn: [f64; 2], film: &Settings) -> [f64; 3] {
 }
 
 /// Millimetres between the warp and between the weft of cloth.
-fn yarn(paper: &Paper, film: &Settings) -> [f64; 2] {
+fn yarn(paper: &Paper, film: &Printing) -> [f64; 2] {
     match paper.make {
         Make::Cloth(cloth) => {
             let cloth = cloth.made(&film.making);
@@ -668,7 +668,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     if !edit.has_mount() {
         return None;
     }
-    let (film, mount) = (&edit.film, &edit.mount);
+    let (film, mount) = (&edit.film.print, &edit.mount);
     let paper = paper(film)?;
     let kind = kind(paper);
     let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), film);
@@ -778,12 +778,16 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
 
     fn printed(id: &str, mount: Mount) -> Edit {
         let paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() as u32 + 1;
         Edit {
             film: Settings {
-                paper,
+                print: Printing {
+                    paper,
+                    ..Printing::default()
+                },
                 ..Settings::default()
             },
             mount,
@@ -804,7 +808,7 @@ mod tests {
         // It grows out of nothing.
         assert!(printed("cinema", border(0.5)).inset(frame) < 20);
         let mut scan = printed("cinema", border(10.0));
-        scan.film.paper = 0;
+        scan.film.print.paper = 0;
         assert_eq!(scan.inset(frame), 0, "a scan has no sheet");
     }
 
@@ -997,7 +1001,7 @@ mod tests {
                 ..Mount::default()
             };
             let mut edit = printed("linen", mount);
-            edit.film.paper_size = 254.0;
+            edit.film.print.paper_size = 254.0;
             let region = edit.region([0, 0], frame, frame, false).unwrap();
             let first = mounting(&edit, frame, 457, region).unwrap().params.rips[0];
             let (side, along) = edit.first_tear(254.0, 457).unwrap();

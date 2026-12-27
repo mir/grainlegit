@@ -1,7 +1,7 @@
 //! Everything that an edit does to the light of a photo.
 
 use crate::mount::Mount;
-use crate::settings::Settings;
+use crate::settings::{Clouds, Printing, Settings};
 use bytemuck::{Pod, Zeroable};
 use serde::Deserialize;
 
@@ -17,19 +17,25 @@ pub struct Edit {
 impl Edit {
     /// Only what changes the sheet of the print, at the size of an ordinary print.
     pub(crate) fn swatch(&self) -> Self {
-        let film = &self.film;
+        let print = &self.film.print;
         Self {
             film: Settings {
-                grain: 1e-4,
-                paper: film.paper,
-                paper_tone: film.paper_tone,
-                paper_texture: SWATCH_RELIEF * film.paper_texture,
-                paper_gloss: film.paper_gloss,
-                paper_grain: film.paper_grain,
-                paper_palladium: film.paper_palladium,
-                paper_press: film.paper_press,
-                paper_coating: film.paper_coating,
-                making: film.making,
+                clouds: Clouds {
+                    grain: 1e-4,
+                    ..Clouds::default()
+                },
+                print: Printing {
+                    paper: print.paper,
+                    paper_tone: print.paper_tone,
+                    paper_texture: SWATCH_RELIEF * print.paper_texture,
+                    paper_gloss: print.paper_gloss,
+                    paper_grain: print.paper_grain,
+                    paper_palladium: print.paper_palladium,
+                    paper_press: print.paper_press,
+                    paper_coating: print.paper_coating,
+                    making: print.making,
+                    ..Printing::default()
+                },
                 ..Settings::default()
             },
             ..Self::default()
@@ -44,7 +50,7 @@ impl Edit {
         } else {
             0
         };
-        let print = crate::darkroom::padding(edge, &self.film);
+        let print = crate::darkroom::padding(edge, &self.film.print);
         Ok(film + print + lens + self.strays(size) + u32::from(self.adjust.tones[3] > 0.0))
     }
 

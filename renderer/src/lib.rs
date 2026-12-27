@@ -46,5 +46,7 @@ pub use memo::Memo;
 pub use mount::{BorderStyle, FOLDS, GROUNDS, Mount, Region};
 pub use paper::{PAPERS, Paper};
 pub use present::View;
-pub use settings::{FILTERS, Filter, Making, Settings, Stock, negative_stocks};
+pub use settings::{
+    Clouds, FILTERS, Filter, Making, Negative, Printing, Scan, Settings, Stock, negative_stocks,
+};
 pub use white_balance::{Sample, white_balance};

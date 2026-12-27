@@ -50,7 +50,7 @@ pub const ALL: &[Scenario] = &[
         live: true,
         about: "a live frame while exposure moves",
         step: |stage, step| {
-            stage.scene.edit.film.exposure = spread(step);
+            stage.scene.edit.film.negative.exposure = spread(step);
             stage.frame(Grain::Live)
         },
         ..USUAL
@@ -61,7 +61,7 @@ pub const ALL: &[Scenario] = &[
         about: "the same with the chart that the app shows above the finger",
         step: |stage, step| {
             let before = stage.plain.edit;
-            stage.scene.edit.film.exposure = spread(step);
+            stage.scene.edit.film.negative.exposure = spread(step);
             let chart = |edit| CloseUp {
                 edit,
                 subject: Subject::Greys,
@@ -81,7 +81,7 @@ pub const ALL: &[Scenario] = &[
         about: "the slider at the pace of a 120 Hz display, where the GPU may slow its clock",
         usual: false,
         step: |stage, step| {
-            stage.scene.edit.film.exposure = spread(step);
+            stage.scene.edit.film.negative.exposure = spread(step);
             stage.frame(Grain::Live)
         },
         pace: Some(Duration::from_micros(8333)),
@@ -92,7 +92,7 @@ pub const ALL: &[Scenario] = &[
         live: true,
         about: "a live frame while paper strength moves",
         step: |stage, step| {
-            stage.scene.edit.film.paper_strength = 0.5 + spread(step) / 2.0;
+            stage.scene.edit.film.print.paper_strength = 0.5 + spread(step) / 2.0;
             stage.frame(Grain::Live)
         },
         ..USUAL
@@ -102,7 +102,7 @@ pub const ALL: &[Scenario] = &[
         live: true,
         about: "a live frame while grain size moves",
         step: |stage, step| {
-            stage.scene.edit.film.grain_size = 1.0 + spread(step);
+            stage.scene.edit.film.clouds.grain_size = 1.0 + spread(step);
             stage.frame(Grain::Live)
         },
         ..USUAL
@@ -146,7 +146,7 @@ pub const ALL: &[Scenario] = &[
         about: "a live frame on linen while its wrinkles rise",
         step: |stage, step| {
             mount(stage, "linen", 0);
-            stage.scene.edit.film.making.wrinkles = 0.1 + 2.9 * spread(step);
+            stage.scene.edit.film.print.making.wrinkles = 0.1 + 2.9 * spread(step);
             stage.frame(Grain::Live)
         },
         ..USUAL
@@ -168,7 +168,7 @@ pub const ALL: &[Scenario] = &[
         about: "a live frame on folded fibre paper while exposure moves",
         step: |stage, step| {
             mount(stage, "fibre", 2);
-            stage.scene.edit.film.exposure = spread(step);
+            stage.scene.edit.film.negative.exposure = spread(step);
             stage.frame(Grain::Live)
         },
         ..USUAL
@@ -177,7 +177,7 @@ pub const ALL: &[Scenario] = &[
         name: "exact",
         about: "the exact frame after a slider stops",
         step: |stage, step| {
-            stage.scene.edit.film.exposure = spread(step) / 2.0;
+            stage.scene.edit.film.negative.exposure = spread(step) / 2.0;
             stage.frame(Grain::Exact)
         },
         ..USUAL
@@ -212,7 +212,7 @@ pub const ALL: &[Scenario] = &[
 fn mount(stage: &mut Stage, paper: &str, folds: u32) {
     let place = PAPERS.iter().position(|other| other.id == paper);
     let edit = &mut stage.scene.edit;
-    edit.film.paper = place.map_or(0, |place| place as u32 + 1);
+    edit.film.print.paper = place.map_or(0, |place| place as u32 + 1);
     edit.mount = Mount {
         border: 12.0,
         exposed: true,

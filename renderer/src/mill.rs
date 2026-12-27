@@ -17,7 +17,7 @@
 
 use crate::cloth::{self, Cloth};
 use crate::iron::UNEVENNESS;
-use crate::settings::Settings;
+use crate::settings::Printing;
 use bytemuck::{Pod, Zeroable};
 use std::f64::consts::{LN_10, PI};
 
@@ -188,7 +188,7 @@ fn left(press: f64) -> f64 {
 
 /// A sheet with `pitch` millimetres to a pixel, whose base spreads light by `scatter` micrometres.
 /// `coat` says whether a print is made by hand on it.
-pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settings) -> Sheet {
+pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Printing) -> Sheet {
     let scatter = scatter / 1000.0;
     if let Make::Cloth(cloth) = make {
         return cloth.made(&settings.making).sheet(pitch, scatter);
@@ -324,8 +324,8 @@ mod tests {
     use super::*;
     use crate::paper::PAPERS;
 
-    fn rag(change: impl Fn(&mut Settings)) -> Sheet {
-        let mut settings = Settings::default();
+    fn rag(change: impl Fn(&mut Printing)) -> Sheet {
+        let mut settings = Printing::default();
         change(&mut settings);
         let paper = PAPERS.iter().find(|paper| paper.id == "platinum").unwrap();
         sheet(paper.make, 0.06, paper.scatter, true, &settings)
@@ -350,7 +350,7 @@ mod tests {
         for paper in &PAPERS {
             let mut last = f64::MAX;
             for pitch in [0.005, 0.02, 0.08, 0.3, 1.0] {
-                let settings = Settings::default();
+                let settings = Printing::default();
                 let sheet = sheet(paper.make, pitch, paper.scatter, !paper.coated, &settings);
                 assert!(
                     sheet.shown <= sheet.slope && sheet.shown <= last,

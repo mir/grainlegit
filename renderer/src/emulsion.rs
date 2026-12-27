@@ -1,6 +1,6 @@
 //! The physics of film: dye clouds, tone curves and layer coupling, as tables for the shaders.
 
-use crate::settings::Settings;
+use crate::settings::{Clouds, Negative, Scan, Settings};
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -79,16 +79,16 @@ static PROFILES: LazyLock<Profiles> = LazyLock::new(|| {
         .expect("bundled emulsion profiles")
 });
 
-fn material(settings: &Settings) -> Material {
+fn material(film: &Negative) -> Material {
     let (generic, stocks) = (PROFILES.negative, &PROFILES.negative_stocks);
-    let index = settings.effective_negative_stock();
+    let index = film.effective_negative_stock();
     if index == 0 {
         return generic;
     }
     let Some(&stock) = stocks.get(index as usize - 1) else {
         return generic;
     };
-    if settings.stock_strength == 1.0 {
+    if film.stock_strength == 1.0 {
         return Material {
             coupled_edges: stock.interlayer,
             ..stock
@@ -98,7 +98,7 @@ fn material(settings: &Settings) -> Material {
     // Strengths above 1 (up to 4) exaggerate the stock's
     // tone and colour. Grain clouds stay at the real stock: extrapolated cloud fractions and dye
     // loads would leave their valid ranges.
-    let strength = settings.stock_strength;
+    let strength = film.stock_strength;
     let blend_by = |strength: f64, base: f64, target: f64| base + (target - base) * strength;
     let blend = |base: f64, target: f64| blend_by(strength, base, target);
     let blend_triplet = |base: [f64; 3], target: [f64; 3]| {
@@ -153,13 +153,13 @@ fn material(settings: &Settings) -> Material {
     }
 }
 
-fn active(settings: &Settings) -> bool {
-    settings.grain > 1e-6
+fn active(clouds: &Clouds) -> bool {
+    clouds.grain > 1e-6
 }
 
-fn sigma(edge: u32, settings: &Settings, layer: usize, diameter: f64) -> f64 {
-    let scale = 2.0 * f64::from(edge) / (1000.0 * settings.negative_width);
-    diameter * scale * settings.grain.sqrt() * settings.grain_size * settings.layer_size[layer]
+fn sigma(edge: u32, width: f64, clouds: &Clouds, layer: usize, diameter: f64) -> f64 {
+    let scale = 2.0 * f64::from(edge) / (1000.0 * width);
+    diameter * scale * clouds.grain.sqrt() * clouds.grain_size * clouds.layer_size[layer]
 }
 
 fn cloud_radius(sigma: f64) -> usize {
@@ -189,19 +189,20 @@ pub fn auto_grain_size([width, height]: [u32; 2], settings: &Settings) -> f64 {
     let [width, height] = [f64::from(width.max(1)), f64::from(height.max(1))];
     let fit = (AUTO_VIEW[0] / width).min(AUTO_VIEW[1] / height).min(1.0);
     let target = AUTO_SCREEN_SIGMA / fit;
-    let unit = Settings {
-        grain: settings.grain.max(1e-6),
+    let unit = Clouds {
+        grain: settings.clouds.grain.max(1e-6),
         grain_size: 1.0,
-        ..*settings
+        ..settings.clouds
     };
+    let format = settings.negative.negative_width;
     let edge = width.max(height) as u32;
-    let layers = &material(&unit).layers;
+    let layers = &material(&settings.negative).layers;
     let fine = (0..3)
-        .map(|layer| LUMA[layer] * sigma(edge, &unit, layer, layers[layer][0][0]))
+        .map(|layer| LUMA[layer] * sigma(edge, format, &unit, layer, layers[layer][0][0]))
         .sum::<f64>();
     let widest = (0..3)
         .flat_map(|layer| layers[layer].iter().map(move |cloud| (layer, cloud[0])))
-        .map(|(layer, diameter)| sigma(edge, &unit, layer, diameter))
+        .map(|(layer, diameter)| sigma(edge, format, &unit, layer, diameter))
         .fold(0.0, f64::max);
     let limit = (MAX_HALO as f64 - 1.0) / (4.0 * widest);
     (target / fine).min(limit).max(0.1)
@@ -209,11 +210,17 @@ pub fn auto_grain_size([width, height]: [u32; 2], settings: &Settings) -> f64 {
 
 pub fn padding(edge: u32, settings: &Settings) -> Result<u32, String> {
     let mut total = 0;
-    if active(settings) {
+    if active(&settings.clouds) {
         let mut halo = 0;
-        for (layer, clouds) in material(settings).layers.iter().enumerate() {
+        for (layer, clouds) in material(&settings.negative).layers.iter().enumerate() {
             for &[size, _, _] in clouds {
-                halo = halo.max(cloud_radius(sigma(edge, settings, layer, size)));
+                halo = halo.max(cloud_radius(sigma(
+                    edge,
+                    settings.negative.negative_width,
+                    &settings.clouds,
+                    layer,
+                    size,
+                )));
             }
         }
         if halo > MAX_HALO {
@@ -221,11 +228,11 @@ pub fn padding(edge: u32, settings: &Settings) -> Result<u32, String> {
         }
         total += halo.div_ceil(2) as u32;
     }
-    if let Some(coupling) = coupling(edge, settings) {
+    if let Some(coupling) = coupling(edge, &settings.negative) {
         total += (4.0 * coupling.sigma).ceil() as u32;
     }
-    total += (4.0 * settings.scan_blur).ceil() as u32;
-    total += ((settings.scan_aperture - 1.0) / 2.0).ceil() as u32;
+    total += (4.0 * settings.scan.scan_blur).ceil() as u32;
+    total += ((settings.scan.scan_aperture - 1.0) / 2.0).ceil() as u32;
     Ok(total)
 }
 
@@ -255,12 +262,12 @@ impl Emulsion {
     ///
     /// The words hold a header for each cloud, the rates by cloud and row, and their alias tables,
     /// then the dye per event of each layer and row relative to the load in the header.
-    pub fn new(edge: u32, settings: &Settings, reference: bool) -> Self {
-        let profile = material(settings);
-        let active = active(settings);
+    pub fn new(edge: u32, film: &Negative, own: &Clouds, reference: bool) -> Self {
+        let profile = material(film);
+        let active = active(own);
         let stochastic = active && !reference;
         let limit = density_limit(&profile);
-        let load = settings.grain_load * (settings.development / 3.0).exp2();
+        let load = own.grain_load * (film.development / 3.0).exp2();
         let densities: [f64; ROWS] =
             std::array::from_fn(|row| limit * (row as f64 / (ROWS - 1) as f64).powi(2));
         let rate_start = POPULATIONS * 3;
@@ -278,8 +285,8 @@ impl Emulsion {
         for (layer, clouds) in profile.layers.iter().enumerate() {
             let scales = densities
                 .map(|density| at_density(&profile.dye_load_by_density[layer], density).max(1e-3));
-            let coarse = if settings.coarse_fraction >= 0.0 {
-                settings.coarse_fraction
+            let coarse = if own.coarse_fraction >= 0.0 {
+                own.coarse_fraction
             } else {
                 clouds[1][2]
             };
@@ -287,7 +294,7 @@ impl Emulsion {
             for (population, &[size, peak, _]) in clouds.iter().enumerate() {
                 let cloud = 2 * layer + population;
                 let sigma = if active {
-                    sigma(edge, settings, layer, size)
+                    sigma(edge, film.negative_width, own, layer, size)
                 } else {
                     0.0
                 };
@@ -466,13 +473,13 @@ pub struct Coupling {
 /// estimate that puts the edge effect at the 10–20 cycles/mm where Kodak's MTF curves exceed 100%.
 const INHIBITOR_SIGMA: f64 = 15.0;
 
-pub fn coupling(edge: u32, settings: &Settings) -> Option<Coupling> {
-    let profile = material(settings);
+pub fn coupling(edge: u32, film: &Negative) -> Option<Coupling> {
+    let profile = material(film);
     (profile.interlayer > 0.0 || profile.intralayer > 0.0).then(|| Coupling {
         interlayer: profile.interlayer,
         edges: profile.coupled_edges,
         intralayer: profile.intralayer,
-        sigma: INHIBITOR_SIGMA * f64::from(edge) / (1000.0 * settings.negative_width),
+        sigma: INHIBITOR_SIGMA * f64::from(edge) / (1000.0 * film.negative_width),
     })
 }
 
@@ -491,13 +498,13 @@ pub struct Response {
     pub layers: Vec<[f32; 4]>,
 }
 
-pub fn response(settings: &Settings) -> Response {
-    let profile = material(settings);
+pub fn response(film: &Negative) -> Response {
+    let profile = material(film);
     let knee = profile.exposure_knee;
     let contrast = profile.image_density_range / (1.0 / knee).asinh();
     // Scene light reaches 16× white in a photo with a gain map.
-    let span = contrast * (16.0 * settings.exposure.exp2().max(1.0) / knee).asinh();
-    let slopes = slopes(&profile, settings);
+    let span = contrast * (16.0 * film.exposure.exp2().max(1.0) / knee).asinh();
+    let slopes = slopes(&profile, film);
     let stops: [f64; SHIFT_NODES] = std::array::from_fn(|index| {
         let t = index as f64 / (SHIFT_NODES - 1) as f64;
         SHIFT_STOPS[0] + t * (SHIFT_STOPS[1] - SHIFT_STOPS[0])
@@ -523,7 +530,7 @@ pub fn response(settings: &Settings) -> Response {
         }
     }
     Response {
-        gain: settings.exposure.exp2() as f32,
+        gain: film.exposure.exp2() as f32,
         knee: knee as f32,
         contrast: contrast as f32,
         // Each layer gains 1.5 × interlayer of its distance from the mean of the three.
@@ -545,10 +552,10 @@ const SILVER_PUSH: [f64; 2] = [0.2085, 0.0195];
 const PUSH_SPREAD: f64 = 0.35;
 
 /// How much development steepens the tone curve of each layer.
-fn slopes(profile: &Material, settings: &Settings) -> [f64; 3] {
-    let development = settings.development;
+fn slopes(profile: &Material, film: &Negative) -> [f64; 3] {
+    let development = film.development;
     let sensitivity = profile.development_sensitivity;
-    let [start, bend] = if settings.spectrum().is_some() {
+    let [start, bend] = if film.spectrum().is_some() {
         SILVER_PUSH
     } else {
         COLOUR_PUSH
@@ -559,8 +566,8 @@ fn slopes(profile: &Material, settings: &Settings) -> [f64; 3] {
 }
 
 /// Random fog that the scan subtracts from each layer.
-pub fn fog(settings: &Settings) -> f32 {
-    material(settings).fog_grain as f32
+pub fn fog(film: &Negative) -> f32 {
+    material(film).fog_grain as f32
 }
 
 /// How far the scan's black point sits above the fog, by density row, so that grain which would
@@ -569,12 +576,12 @@ pub fn fog(settings: &Settings) -> f32 {
 /// Grain in black is a random density around the fog, and a scan cannot go below black. Clipping
 /// alone would lift black by 0.4 of the RMS, by a different amount in each layer. This offset holds
 /// the mean at the grain-free tone, up to one 8-bit level in pure black, and equally in all layers.
-pub fn black_offsets(settings: &Settings, noise: &[[f32; 4]], row_scale: f32) -> Vec<[f32; 4]> {
+pub fn black_offsets(scan: &Scan, noise: &[[f32; 4]], row_scale: f32) -> Vec<[f32; 4]> {
     /// Density of the first sRGB level above black.
     const LIFT: f64 = 0.0009;
     let _span = crate::trace::span("black offsets");
-    let colour = settings.grain_colour;
-    let strength = settings.grain_strength * (-settings.grain_tone).exp2();
+    let colour = scan.grain_colour;
+    let strength = scan.grain_strength * (-scan.grain_tone).exp2();
     noise
         .iter()
         .enumerate()
@@ -626,9 +633,18 @@ fn clipped_normal_mean_inverse(target: f64) -> f64 {
 /// A pixel averages the clouds it covers. Grain variance falls with the pixel's area plus the
 /// 4πσ² correlation area of a Gaussian cloud, so clouds much larger than a pixel lose nothing.
 pub fn half_size_contrast(edge: u32, settings: &Settings) -> f32 {
-    let layers = &material(settings).layers;
+    let layers = &material(&settings.negative).layers;
     let sigma: f64 = (0..3)
-        .map(|layer| LUMA[layer] * sigma(edge, settings, layer, layers[layer][0][0]))
+        .map(|layer| {
+            LUMA[layer]
+                * sigma(
+                    edge,
+                    settings.negative.negative_width,
+                    &settings.clouds,
+                    layer,
+                    layers[layer][0][0],
+                )
+        })
         .sum();
     // Sites are half a pixel apart.
     let cloud = std::f64::consts::PI * sigma * sigma;
@@ -727,13 +743,25 @@ mod tests {
     fn fit_sigma(width: u32, height: u32, settings: &Settings) -> f64 {
         let size = auto_grain_size([width, height], settings);
         let sized = Settings {
-            grain_size: size,
+            clouds: Clouds {
+                grain_size: size,
+                ..settings.clouds
+            },
             ..*settings
         };
         let edge = width.max(height);
-        let layers = &material(&sized).layers;
+        let layers = &material(&sized.negative).layers;
         let fine = (0..3)
-            .map(|l| LUMA[l] * sigma(edge, &sized, l, layers[l][0][0]))
+            .map(|l| {
+                LUMA[l]
+                    * sigma(
+                        edge,
+                        sized.negative.negative_width,
+                        &sized.clouds,
+                        l,
+                        layers[l][0][0],
+                    )
+            })
             .sum::<f64>();
         let fit = (1200.0 / f64::from(width))
             .min(1500.0 / f64::from(height))
@@ -774,18 +802,33 @@ mod tests {
     fn auto_grain_follows_amount_stock_and_format() {
         let base = Settings::default();
         let size = auto_grain_size([4000, 3000], &base);
-        let doubled = auto_grain_size([4000, 3000], &Settings { grain: 4.0, ..base });
+        let doubled = auto_grain_size(
+            [4000, 3000],
+            &Settings {
+                clouds: Clouds {
+                    grain: 4.0,
+                    ..base.clouds
+                },
+                ..base
+            },
+        );
         assert!((doubled - size / 2.0).abs() < 1e-9);
         let medium = auto_grain_size(
             [4000, 3000],
             &Settings {
-                negative_width: 56.0,
+                negative: Negative {
+                    negative_width: 56.0,
+                    ..base.negative
+                },
                 ..base
             },
         );
         assert!((medium - size * 56.0 / 36.0).abs() < 1e-9);
         let ektar = Settings {
-            negative_stock: 3,
+            negative: Negative {
+                negative_stock: 3,
+                ..base.negative
+            },
             ..base
         };
         assert!(auto_grain_size([4000, 3000], &ektar) > size);
@@ -802,11 +845,14 @@ mod tests {
             (9, -1.0, [0.833; 3]),
         ] {
             let settings = Settings {
-                negative_stock: stock,
-                development,
+                negative: Negative {
+                    negative_stock: stock,
+                    development,
+                    ..Negative::default()
+                },
                 ..Settings::default()
             };
-            let ours = slopes(&material(&settings), &settings);
+            let ours = slopes(&material(&settings.negative), &settings.negative);
             for (ours, measured) in ours.into_iter().zip(measured) {
                 assert!(
                     (ours - measured).abs() < 0.05,
@@ -819,12 +865,18 @@ mod tests {
     #[test]
     fn auto_grain_stays_within_the_halo_limit() {
         let settings = Settings {
-            negative_width: 245.0,
+            negative: Negative {
+                negative_width: 245.0,
+                ..Negative::default()
+            },
             ..Settings::default()
         };
         let size = auto_grain_size([17321, 11547], &settings);
         let sized = Settings {
-            grain_size: size,
+            clouds: Clouds {
+                grain_size: size,
+                ..settings.clouds
+            },
             ..settings
         };
         assert!(padding(17321, &sized).is_ok());
@@ -837,11 +889,14 @@ mod tests {
         let colour = stocks.filter(|stock| stock.spectrum.is_none()).count();
         for stock in 0..=colour as u32 {
             let settings = Settings {
-                negative_stock: stock,
+                negative: Negative {
+                    negative_stock: stock,
+                    ..Negative::default()
+                },
                 ..Settings::default()
             };
             // A 48 µm pixel, so the RMS compares with published granularity.
-            let plate = Emulsion::new(750, &settings, true);
+            let plate = Emulsion::new(750, &settings.negative, &settings.clouds, true);
             let rms = |density: f32, layer: usize| {
                 let row = (density.sqrt() * plate.row_scale).round() as usize;
                 plate.noise[row][layer]
@@ -853,8 +908,8 @@ mod tests {
             }
 
             // The layers part from each other, but not from the tone of the film.
-            let profile = material(&settings);
-            let response = response(&settings);
+            let profile = material(&settings.negative);
+            let response = response(&settings.negative);
             for tone in (0..256).step_by(15) {
                 let signal = tone as f32 / 255.0;
                 let linear = if signal <= 0.04045 {

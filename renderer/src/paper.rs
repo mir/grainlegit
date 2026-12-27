@@ -5,7 +5,7 @@
 use crate::cloth::{Cloth, Detail, Knots, Nap, PLAIN, TWILL, Threads};
 use crate::lamp::{self, Material};
 use crate::mill::{Make, Pattern};
-use crate::settings::Settings;
+use crate::settings::Printing;
 
 /// Nodes of the table that turns an sRGB code value of the scan into one of the print.
 pub const NODES: usize = 256;
@@ -56,7 +56,7 @@ const fn pattern(spacing: f64, height: f64) -> Pattern {
     Pattern { spacing, height }
 }
 
-/// The papers to choose from. Settings hold the place in this list plus one, and saved edits
+/// The papers to choose from. Printing hold the place in this list plus one, and saved edits
 /// the id.
 /// The tones, tints and surfaces were chosen by eye and are not measurements of real papers.
 pub static PAPERS: [Paper; 8] = [
@@ -374,7 +374,7 @@ const PIVOT: f64 = 0.44;
 
 /// How the controls of a print change a scan without paper: a curve for each channel. None if it
 /// stays as it is.
-pub fn curves(settings: &Settings) -> Option<Vec<[f32; 4]>> {
+pub fn curves(settings: &Printing) -> Option<Vec<[f32; 4]>> {
     if settings.darkroom() || !settings.prints() {
         return None;
     }
@@ -409,7 +409,7 @@ fn sigmoid(at: f64, contrast: f64) -> f64 {
 }
 
 /// The Contrast and Brightness controls, which keep the black and the white.
-fn adjust(level: f64, settings: &Settings) -> f64 {
+fn adjust(level: f64, settings: &Printing) -> f64 {
     let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
     let level = if contrast > 0.0 {
         level + (sigmoid(level, 3.2) - level) * contrast
@@ -428,12 +428,12 @@ mod tests {
     fn every_print_keeps_the_order_of_tones() {
         for turn in 0..81 {
             let [a, b, c, d] = [1, 3, 9, 27].map(|place| f64::from(turn / place % 3 - 1));
-            let settings = Settings {
+            let settings = Printing {
                 paper_contrast: a,
                 paper_brightness: b,
                 paper_black: c,
                 paper_tone: d,
-                ..Settings::default()
+                ..Printing::default()
             };
             let Some(curves) = curves(&settings) else {
                 continue;
@@ -446,18 +446,18 @@ mod tests {
 
     #[test]
     fn only_a_changed_scan_has_curves() {
-        let toned = Settings {
+        let toned = Printing {
             paper_tone: 0.5,
-            ..Settings::default()
+            ..Printing::default()
         };
         assert!(curves(&toned).is_some());
-        assert!(curves(&Settings::default()).is_none());
+        assert!(curves(&Printing::default()).is_none());
         // The darkroom prints this one.
-        assert!(curves(&Settings { paper: 1, ..toned }).is_none());
-        let unused = Settings {
+        assert!(curves(&Printing { paper: 1, ..toned }).is_none());
+        let unused = Printing {
             paper: 1,
             paper_strength: 0.0,
-            ..Settings::default()
+            ..Printing::default()
         };
         assert!(curves(&unused).is_none());
     }

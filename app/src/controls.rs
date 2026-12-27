@@ -77,7 +77,7 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
     ];
     let mono = edit.is_mono();
     let film = edit.native().film;
-    let simulated = film.darkroom();
+    let simulated = film.print.darkroom();
     // Those of the sheet itself come first.
     let own = match panel {
         Panel::Print if simulated => making(edit.paper),
@@ -93,9 +93,9 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
         .filter(|tool| !(mono && coloured.contains(tool)))
         .filter(|tool| simulated || !SHEET.contains(tool))
         .filter(|tool| match tool {
-            Tool::ClothWrinkles => film.wrinkles(),
-            Tool::PaperPalladium | Tool::PaperHumidity => film.iron(),
-            Tool::PaperPress | Tool::PaperCoating => film.on_rag(),
+            Tool::ClothWrinkles => film.print.wrinkles(),
+            Tool::PaperPalladium | Tool::PaperHumidity => film.print.iron(),
+            Tool::PaperPress | Tool::PaperCoating => film.print.on_rag(),
             Tool::PaperGrain => has(Tool::PaperGrain),
             Tool::PaperTexture => cloth || has(Tool::PaperTexture) || changed(Tool::PaperTexture),
             _ => true,

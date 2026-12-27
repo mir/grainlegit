@@ -5,7 +5,7 @@ use crate::emulsion;
 use crate::gain::GainUniform;
 use crate::gpu::{COLOR, Gpu, Kernel, LINEAR, Light, entry, sample, storage, uniform, write};
 use crate::pipeline::Image;
-use crate::settings::Settings;
+use crate::settings::Negative;
 use bytemuck::{Pod, Zeroable};
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 
@@ -129,7 +129,7 @@ impl DevelopPipeline {
         encoder: &mut wgpu::CommandEncoder,
         extent: wgpu::Extent3d,
         light: &Light,
-        film: &Settings,
+        film: &Negative,
         edge: u32,
     ) -> Light {
         let response = emulsion::response(film);

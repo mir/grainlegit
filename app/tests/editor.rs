@@ -1030,7 +1030,7 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     }
     // The last is platinum, which is brushed by hand.
     editor.press("Brushwork");
-    assert_eq!(editor.ui.state.edit.native().film.paper_coating, 1.0);
+    assert_eq!(editor.ui.state.edit.native().film.print.paper_coating, 1.0);
 }
 
 #[test]

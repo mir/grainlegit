@@ -111,7 +111,7 @@ impl Ui {
         };
         let tool = ruler.tool;
         let mut edit = self.state.edit.clone();
-        let simulated = edit.native().film.darkroom();
+        let simulated = edit.native().film.print.darkroom();
         let pitch = close_up_pitch(tool).filter(|_| simulated);
         let subject = match pitch {
             Some(pitch) => Subject::Sheet {
@@ -710,7 +710,7 @@ impl Ui {
                     }
                 }),
         );
-        if self.state.panel == Panel::Print && film.mounts() {
+        if self.state.panel == Panel::Print && film.print.mounts() {
             let slider = |entry: Tool| {
                 let title = sheet_title(edit.paper, entry).unwrap_or_else(|| chip_title(entry));
                 Chip {
@@ -723,7 +723,7 @@ impl Ui {
             chips.push(slider(Tool::Dust));
             chips.push(slider(Tool::Border));
             if edit.get(Tool::Border) > 0.0 {
-                if let Some(style) = film.border_style() {
+                if let Some(style) = film.print.border_style() {
                     let shown = match (mounted.exposed, style) {
                         (false, _) => "Plain",
                         (true, BorderStyle::Carrier) => "Black",
@@ -733,7 +733,7 @@ impl Ui {
                 }
                 chips.push(slider(Tool::Tears));
             }
-            if film.creases() {
+            if film.print.creases() {
                 chips.push(Chip {
                     chevron: true,
                     ..Chip::new("Folds", Action::Show(Sheet::Folds))
@@ -743,7 +743,7 @@ impl Ui {
                     chips.extend([Tool::FoldThickness, Tool::FoldWear].map(slider));
                 }
             }
-            if edit.get(Tool::Border) > 0.0 || film.creases() && mounted.folds > 0 {
+            if edit.get(Tool::Border) > 0.0 || film.print.creases() && mounted.folds > 0 {
                 chips.push(Chip {
                     chevron: true,
                     ..Chip::new("Behind", Action::Show(Sheet::Ground))

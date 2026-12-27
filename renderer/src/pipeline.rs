@@ -2,7 +2,7 @@
 
 use crate::darkroom;
 use crate::develop::DevelopPipeline;
-use crate::edit::{Adjust, Edit, LensEffects};
+use crate::edit::{Adjust, Edit, Lens, LensEffects};
 use crate::emulsion::{self, Emulsion};
 use crate::gain::GainMap;
 use crate::gpu::{
@@ -10,11 +10,11 @@ use crate::gpu::{
 };
 use crate::lens::{LensLight, LensPipeline};
 use crate::memo::{Memo, Recent};
-use crate::mount::{self, Mount, Region};
+use crate::mount::{self, Region};
 use crate::paper;
 use crate::plate::{PlateKey, PlatePipeline};
 use crate::printer::Printer;
-use crate::settings::Settings;
+use crate::settings::{Clouds, Negative, Printing, Scan, Settings};
 use crate::source::SourcePipeline;
 use bytemuck::{Pod, Zeroable};
 use std::cell::RefCell;
@@ -77,7 +77,8 @@ struct Live {
 
 /// The plates of an exact render, which live.wgsl re-develops while a slider moves.
 struct GrainCache {
-    film: Settings,
+    film: Negative,
+    clouds: Clouds,
     frame_size: [u32; 2],
     seed: u64,
     /// The density of the layers that the plate was formed for.
@@ -91,17 +92,10 @@ struct GrainCache {
 impl GrainCache {
     /// Whether these settings keep every dye cloud in place, so only its density changes.
     fn covers(&self, film: &Settings, frame_size: [u32; 2], seed: u64) -> bool {
-        let clouds = |film: &Settings| {
-            let layers = film.layer_size;
-            (
-                [film.grain, film.grain_size, film.grain_load],
-                [film.coarse_fraction, film.negative_width],
-                layers,
-            )
-        };
         self.frame_size == frame_size
             && self.seed == seed
-            && clouds(&self.film) == clouds(film)
+            && self.clouds == film.clouds
+            && self.film.negative_width == film.negative.negative_width
             && direct_scan(film)
             && !film.bypass()
     }
@@ -109,13 +103,15 @@ impl GrainCache {
 
 /// Whether the negative is scanned as it is, without scanner optics.
 fn direct_scan(film: &Settings) -> bool {
-    film.scan_blur <= 0.0 && film.scan_aperture <= 1.0
+    film.scan.scan_blur <= 0.0 && film.scan.scan_aperture <= 1.0
 }
 
 /// Whether the grain colour, strength or tone differ from the simulated negative.
 fn needs_balance(film: &Settings) -> bool {
-    film.grain > 1e-6
-        && (film.grain_colour < 1.0 || film.grain_strength != 1.0 || film.grain_tone != 0.0)
+    film.clouds.grain > 1e-6
+        && (film.scan.grain_colour < 1.0
+            || film.scan.grain_strength != 1.0
+            || film.scan.grain_tone != 0.0)
 }
 
 pub struct Image {
@@ -130,8 +126,8 @@ pub struct Image {
     pub output: wgpu::Texture,
     pub output_view: wgpu::TextureView,
     pub gain: Option<GainMap>,
-    /// The density of the negative's layers, and the edit it was developed for.
-    density: Memo<(Edit, [u32; 2]), Light>,
+    /// The density of the negative's layers, and what it was developed for.
+    density: Memo<(Negative, Adjust, Lens, [u32; 2]), Light>,
     rendered: Option<(Edit, [u32; 2], u64)>,
     grain: Option<GrainCache>,
     /// Keep the plates of exact renders for [Pipeline::encode_live].
@@ -155,7 +151,7 @@ pub struct Pipeline {
     /// Stands in for the curves of a print.
     no_print: wgpu::Buffer,
     /// How to print the photo and what shows beside it.
-    prints: RefCell<Recent<(u32, Settings), Option<Rc<darkroom::Print>>, 4>>,
+    prints: RefCell<Recent<(u32, Printing), Option<Rc<darkroom::Print>>, 4>>,
     offsets: RefCell<Recent<OffsetsKey, Offsets, 4>>,
 }
 
@@ -283,16 +279,11 @@ impl Pipeline {
         })
     }
 
-    /// How to print a frame, which most sliders don't change.
-    fn darkroom(&self, edge: u32, film: &Settings) -> Option<Rc<darkroom::Print>> {
-        // The only setting that moves often and that a print does not depend on.
-        let key = Settings {
-            exposure: 0.0,
-            ..*film
-        };
+    /// How to print a frame, which only the settings of the print change.
+    fn darkroom(&self, edge: u32, paper: &Printing) -> Option<Rc<darkroom::Print>> {
         let mut prints = self.prints.borrow_mut();
-        let made = prints.get_or_make((edge, key), || {
-            Ok::<_, Infallible>(darkroom::print(edge, film).map(Rc::new))
+        let made = prints.get_or_make((edge, *paper), || {
+            Ok::<_, Infallible>(darkroom::print(edge, paper).map(Rc::new))
         });
         let Ok(print) = made;
         print.clone()
@@ -303,14 +294,14 @@ impl Pipeline {
         &self,
         plate: PlateKey,
         contrast: f32,
-        film: &Settings,
+        scan: &Scan,
         noise: &[[f32; 4]],
         row_scale: f32,
     ) -> Offsets {
-        let grain = [film.grain_colour, film.grain_strength, film.grain_tone];
+        let grain = [scan.grain_colour, scan.grain_strength, scan.grain_tone];
         let mut offsets = self.offsets.borrow_mut();
         let made = offsets.get_or_make((plate, contrast, grain), || {
-            let made = emulsion::black_offsets(film, noise, row_scale);
+            let made = emulsion::black_offsets(scan, noise, row_scale);
             Ok::<_, Infallible>(Rc::new(made))
         });
         let Ok(offsets) = made;
@@ -399,17 +390,17 @@ impl Pipeline {
             image.rendered = Some(render_key);
             return Ok(());
         }
-        let scan_optics = film.scan_blur > 0.0 || film.scan_aperture > 1.0;
+        let scan_optics = film.scan.scan_blur > 0.0 || film.scan.scan_aperture > 1.0;
         let balance = needs_balance(film);
         let quantized = scan_optics || balance;
         let exposed = self.density(encoder, image, edit, frame_size, lens_light);
         self.gpu.flush(encoder);
-        let key = PlateKey::new(edge, film, false);
+        let key = PlateKey::new(edge, &film.negative, &film.clouds, false);
         let plate = self.plates.get(&self.gpu, key);
         let Emulsion {
             noise, row_scale, ..
         } = &plate.info;
-        let offsets = self.offsets(key, 1.0, film, noise, *row_scale);
+        let offsets = self.offsets(key, 1.0, &film.scan, noise, *row_scale);
         let offsets = self.gpu.table("black offsets", &offsets);
         let (negative, formed, mean) = self.plate(
             encoder,
@@ -425,7 +416,8 @@ impl Pipeline {
         self.gpu.mark(encoder, "grain");
         if image.interactive && direct_scan(film) {
             image.grain = Some(GrainCache {
-                film: *film,
+                film: film.negative,
+                clouds: film.clouds,
                 frame_size,
                 seed,
                 exposed: exposed.clone(),
@@ -439,21 +431,21 @@ impl Pipeline {
                 encoder,
                 extent,
                 &negative,
-                &emulsion::optics(film.scan_blur, film.scan_aperture),
+                &emulsion::optics(film.scan.scan_blur, film.scan.scan_aperture),
             )
         } else {
             negative
         };
-        let (prints, curves) = self.curves(film);
+        let (prints, curves) = self.curves(&film.print);
         let uniform = self.gpu.params(&Optics {
             quantized: u32::from(quantized),
             curve: emulsion::scan_curve(),
-            fog: emulsion::fog(film),
+            fog: emulsion::fog(&film.negative),
             row_scale: *row_scale,
             prints,
             ..Optics::NEUTRAL
         });
-        if let Some(print) = self.darkroom(edge, film) {
+        if let Some(print) = self.darkroom(edge, &film.print) {
             let net_density = self.gpu.linear(extent);
             self.read_density.run(
                 &self.gpu,
@@ -511,7 +503,7 @@ impl Pipeline {
             image.origin,
             seed,
             negative,
-            edit.film.paper,
+            edit.film.print.paper,
             print,
             mounting.as_ref(),
             &image.output_view,
@@ -520,8 +512,8 @@ impl Pipeline {
     }
 
     /// Whether the controls of the print change the scan, and its curves.
-    fn curves(&self, film: &Settings) -> (u32, wgpu::Buffer) {
-        paper::curves(film).map_or_else(
+    fn curves(&self, paper: &Printing) -> (u32, wgpu::Buffer) {
+        paper::curves(paper).map_or_else(
             || (0, self.no_print.clone()),
             |curves| (1, self.gpu.table("print", &curves)),
         )
@@ -586,7 +578,8 @@ impl Pipeline {
             .grain
             .as_ref()
             .filter(|cache| cache.covers(film, frame_size, seed));
-        if cache.is_none() && (film.grain <= 1e-6 || emulsion::padding(edge, film).is_err()) {
+        if cache.is_none() && (film.clouds.grain <= 1e-6 || emulsion::padding(edge, film).is_err())
+        {
             return Ok(false);
         }
         self.gpu.raise_clock(true);
@@ -598,7 +591,7 @@ impl Pipeline {
             depth_or_array_layers: 1,
         };
         self.redevelop(encoder, image, edit, frame_size, seed, lens_light, half)?;
-        if !film.darkroom() {
+        if !film.print.darkroom() {
             self.gpu.mark(encoder, "redevelop");
         }
         image.rendered = None;
@@ -630,7 +623,7 @@ impl Pipeline {
             self.gpu.send(encoder);
         }
         let half_edge = edge.div_ceil(2);
-        let half_key = |mean| PlateKey::new(half_edge, film, mean);
+        let half_key = |mean| PlateKey::new(half_edge, &film.negative, &film.clouds, mean);
         let half_plate = |mean| self.plates.get(&self.gpu, half_key(mean));
         if cache.is_none() {
             self.plates
@@ -640,7 +633,7 @@ impl Pipeline {
         // The RMS of the grain by density. A draft reads it from its own plate, because a second
         // set of tables for every frame of the Size slider would take too long.
         let (plate, row_scale, noise, dye_contrast) = if cache.is_some() {
-            let key = PlateKey::new(edge, film, true);
+            let key = PlateKey::new(edge, &film.negative, &film.clouds, true);
             let info = &self.plates.get(&self.gpu, key).info;
             (key, info.row_scale, info.noise.clone(), 1.0)
         } else {
@@ -649,28 +642,29 @@ impl Pipeline {
             let noise = info.noise.iter().map(|rms| rms.map(|rms| rms * contrast));
             (half_key(false), info.row_scale, noise.collect(), contrast)
         };
-        let offsets = self.offsets(plate, dye_contrast, film, &noise, row_scale);
+        let offsets = self.offsets(plate, dye_contrast, &film.scan, &noise, row_scale);
         let mut grain = [&noise[..], &offsets].concat();
-        let (prints, curves) = self.curves(film);
+        let (prints, curves) = self.curves(&film.print);
         let mut settings = Live {
             curve: emulsion::scan_curve(),
-            grain_colour: film.grain_colour as f32,
-            grain_strength: film.grain_strength as f32,
-            grain_tone: film.grain_tone as f32,
+            grain_colour: film.scan.grain_colour as f32,
+            grain_strength: film.scan.grain_strength as f32,
+            grain_tone: film.scan.grain_tone as f32,
             dye_contrast,
             balanced: u32::from(needs_balance(film)),
             counts: 1,
             has_mean: 1,
             draft: 0,
-            fog: emulsion::fog(film),
+            fog: emulsion::fog(&film.negative),
             row_scale,
             prints,
             unused: [0; 2],
         };
         let (before, formed, mean) = if let Some(cache) = cache {
-            let plate = self
-                .plates
-                .get(&self.gpu, PlateKey::new(edge, &cache.film, true));
+            let plate = self.plates.get(
+                &self.gpu,
+                PlateKey::new(edge, &cache.film, &cache.clouds, true),
+            );
             grain.extend(&plate.info.noise);
             settings.counts = u32::from(cache.counts);
             settings.has_mean = u32::from(cache.mean.is_some());
@@ -718,7 +712,7 @@ impl Pipeline {
             entry(4, uniform.as_entire_binding()),
             entry(5, grain.as_entire_binding()),
         ];
-        if let Some(print) = self.darkroom(edge, film) {
+        if let Some(print) = self.darkroom(edge, &film.print) {
             let negative = self.gpu.linear(extent);
             let output = [entry(8, Resource::TextureView(&negative))];
             let entries = [&inputs[..], &output].concat();
@@ -746,31 +740,20 @@ impl Pipeline {
         frame_size: [u32; 2],
         lens_light: Option<&LensLight>,
     ) -> Light {
-        let ungrained = Settings::default();
-        let key = Edit {
-            film: Settings {
-                grain: ungrained.grain,
-                grain_size: ungrained.grain_size,
-                grain_load: ungrained.grain_load,
-                coarse_fraction: ungrained.coarse_fraction,
-                layer_size: ungrained.layer_size,
-                grain_colour: ungrained.grain_colour,
-                grain_strength: ungrained.grain_strength,
-                grain_tone: ungrained.grain_tone,
-                ..edit.film.without_print()
-            },
-            mount: Mount::default(),
-            ..*edit
-        };
-        let key = (key, frame_size);
+        let key = (edit.film.negative, edit.adjust, edit.lens, frame_size);
         if let Some(density) = image.density.find(&key) {
             return density.clone();
         }
         let edge = frame_size[0].max(frame_size[1]);
         let linear = self.trace(encoder, image, edit, frame_size, lens_light);
-        let density =
-            self.develop
-                .develop(&self.gpu, encoder, image.extent, &linear, &edit.film, edge);
+        let density = self.develop.develop(
+            &self.gpu,
+            encoder,
+            image.extent,
+            &linear,
+            &edit.film.negative,
+            edge,
+        );
         self.gpu.mark(encoder, "density");
         image.density.keep(key, density.clone());
         density
@@ -786,7 +769,7 @@ impl Pipeline {
         lens_light: Option<&LensLight>,
     ) -> Light {
         // Film exposure restores highlights too: both controls set how much light the film gets.
-        let exposure = edit.adjust.light[0] + edit.film.exposure as f32;
+        let exposure = edit.adjust.light[0] + edit.film.negative.exposure as f32;
         let graded = self.develop.grade(
             &self.gpu,
             encoder,
@@ -875,8 +858,16 @@ impl Pipeline {
         quantize: bool,
         balance: bool,
     ) -> Result<(Light, Light, Option<Light>), String> {
-        let scan = self.plates.get(&self.gpu, PlateKey::new(edge, film, false));
-        let mean = balance.then(|| self.plates.get(&self.gpu, PlateKey::new(edge, film, true)));
+        let scan = self.plates.get(
+            &self.gpu,
+            PlateKey::new(edge, &film.negative, &film.clouds, false),
+        );
+        let mean = balance.then(|| {
+            self.plates.get(
+                &self.gpu,
+                PlateKey::new(edge, &film.negative, &film.clouds, true),
+            )
+        });
         let (formed, reference) = self.plates.expose(
             &self.gpu,
             encoder,
@@ -894,10 +885,10 @@ impl Pipeline {
         let result = self.gpu.light(extent);
         let uniform = self.gpu.params(&Optics {
             curve: emulsion::scan_curve(),
-            grain_colour: film.grain_colour as f32,
-            grain_strength: film.grain_strength as f32,
-            grain_tone: film.grain_tone as f32,
-            fog: emulsion::fog(film),
+            grain_colour: film.scan.grain_colour as f32,
+            grain_strength: film.scan.grain_strength as f32,
+            grain_tone: film.scan.grain_tone as f32,
+            fog: emulsion::fog(&film.negative),
             ..Optics::NEUTRAL
         });
         self.balance.run(

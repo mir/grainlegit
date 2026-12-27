@@ -18,7 +18,7 @@ use crate::enlarger;
 use crate::iron::{self, HUMIDITY, Response, Sheet};
 use crate::mill::{self, Make};
 use crate::paper::{Image, PAPERS, Paper};
-use crate::settings::Settings;
+use crate::settings::Printing;
 use bytemuck::{Pod, Zeroable};
 use std::f64::consts::{FRAC_PI_2, LN_10};
 use std::sync::LazyLock;
@@ -332,7 +332,7 @@ struct Surface {
 impl Surface {
     /// The surface of a sheet with these mean squares of its slope: as it was made at the mill for an
     /// ordinary print, and for this one.
-    fn new(paper: &Paper, settings: &Settings, made: f64, slope: f64) -> Self {
+    fn new(paper: &Paper, settings: &Printing, made: f64, slope: f64) -> Self {
         let gloss = settings.paper_gloss.clamp(-1.0, 1.0);
         let target = if gloss > 0.0 { 0.04 } else { 0.32 };
         let rms = paper.roughness + (target - paper.roughness).max(-1.0) * gloss.abs();
@@ -422,17 +422,17 @@ impl Print {
 }
 
 /// Millimetres of the print in a pixel of a frame whose longer side has `edge` pixels.
-pub fn pitch_mm(edge: u32, settings: &Settings) -> f64 {
+pub fn pitch_mm(edge: u32, settings: &Printing) -> f64 {
     pitch(edge, settings) / 1000.0
 }
 
 /// Micrometres of the print in a pixel.
-fn pitch(edge: u32, settings: &Settings) -> f64 {
+fn pitch(edge: u32, settings: &Printing) -> f64 {
     1000.0 * settings.paper_size.clamp(20.0, 5000.0) / f64::from(edge)
 }
 
 /// As in [Params].
-fn wick(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 4] {
+fn wick(edge: u32, settings: &Printing, paper: &Paper) -> [f64; 4] {
     let Make::Cloth(cloth) = paper.make else {
         return [0.0; 4];
     };
@@ -444,7 +444,7 @@ fn wick(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 4] {
     })
 }
 
-fn spreads(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 2] {
+fn spreads(edge: u32, settings: &Printing, paper: &Paper) -> [f64; 2] {
     let pitch = pitch(edge, settings);
     let spreads = [EXPOSURE_SPREAD, paper.scatter].map(|spread| spread / pitch);
     let wick = wick(edge, settings, paper)[0];
@@ -455,7 +455,7 @@ fn spreads(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 2] {
     }
 }
 
-fn paper(settings: &Settings) -> Option<&'static Paper> {
+fn paper(settings: &Printing) -> Option<&'static Paper> {
     if !settings.darkroom() {
         return None;
     }
@@ -463,7 +463,7 @@ fn paper(settings: &Settings) -> Option<&'static Paper> {
 }
 
 /// How far a print spreads light, in pixels.
-pub fn padding(edge: u32, settings: &Settings) -> u32 {
+pub fn padding(edge: u32, settings: &Printing) -> u32 {
     paper(settings).map_or(0, |paper| {
         let spreads = spreads(edge, settings, paper);
         let blurs = spreads.map(|spread| (4.0 * spread).ceil() as u32);
@@ -479,15 +479,15 @@ pub fn padding(edge: u32, settings: &Settings) -> u32 {
 }
 
 /// How to print a frame whose longer side has `edge` pixels. None without a paper.
-pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
+pub fn print(edge: u32, settings: &Printing) -> Option<Print> {
     let paper = paper(settings)?;
     let _span = crate::trace::span("print tables");
-    let mill = |settings: &Settings| {
+    let mill = |settings: &Printing| {
         let pitch = pitch(edge, settings) / 1000.0;
         mill::sheet(paper.make, pitch, paper.scatter, paper.iron, settings)
     };
     let sheet = mill(settings);
-    let plain = Settings::default();
+    let plain = Printing::default();
     let made = match paper.make {
         Make::Cloth(cloth) => cloth.counted,
         _ => mill(&plain).slope,
@@ -787,7 +787,7 @@ struct IronPrint {
 impl IronPrint {
     /// `grey` is the density of a middle grey, and `veil` the light from the surface of the paper
     /// as it is made, relative to its white.
-    fn new(paper: &Paper, settings: &Settings, grey: f64, veil: f64) -> Self {
+    fn new(paper: &Paper, settings: &Printing, grey: f64, veil: f64) -> Self {
         let fibres = Fibres::new(paper, 0);
         let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
         let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
@@ -977,7 +977,7 @@ mod tests {
     const PLATINUM: usize = 4;
 
     /// Density over the bare paper for linear light in the scene, and the colour.
-    fn printed(settings: &Settings, light: f64) -> (f64, [f64; 3]) {
+    fn printed(settings: &Printing, light: f64) -> (f64, [f64; 3]) {
         let paper = &PAPERS[settings.paper as usize - 1];
         let print = print(4000, settings).unwrap();
         let grade: f64 = print.params.layers[0].iter().map(|&w| f64::from(w)).sum();
@@ -989,7 +989,7 @@ mod tests {
         (fibres.density(inks), fibres.colour(inks))
     }
 
-    fn surface(settings: &Settings) -> Surface {
+    fn surface(settings: &Printing) -> Surface {
         let paper = paper(settings).unwrap();
         let sheet = mill::sheet(paper.make, 0.06, paper.scatter, paper.iron, settings);
         Surface::new(paper, settings, sheet.slope, sheet.slope)
@@ -999,7 +999,7 @@ mod tests {
     fn iron_prints_keep_middle_grey_and_reach_from_white_to_black() {
         for palladium in [0.0, 1.0] {
             for humidity in [32.0, 55.0, 80.0] {
-                let settings = Settings {
+                let settings = Printing {
                     paper_palladium: palladium,
                     paper_humidity: humidity,
                     ..settings(PLATINUM)
@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn dry_paper_and_palladium_print_browner() {
         let warmth = |palladium: f64, humidity: f64| {
-            let settings = Settings {
+            let settings = Printing {
                 paper_palladium: palladium,
                 paper_humidity: humidity,
                 ..settings(PLATINUM)
@@ -1030,10 +1030,10 @@ mod tests {
         assert!(warmth(1.0, 55.0) > warmth(0.0, 55.0));
     }
 
-    fn settings(paper: usize) -> Settings {
-        Settings {
+    fn settings(paper: usize) -> Printing {
+        Printing {
             paper: paper as u32 + 1,
-            ..Settings::default()
+            ..Printing::default()
         }
     }
 
@@ -1092,7 +1092,7 @@ mod tests {
         for paper in 0..PAPERS.len() {
             for turn in 0..81 {
                 let [a, b, c, d] = [1, 3, 9, 27].map(|place| f64::from(turn / place % 3 - 1));
-                let settings = Settings {
+                let settings = Printing {
                     paper_contrast: a,
                     paper_brightness: b,
                     paper_black: c,
@@ -1133,7 +1133,7 @@ mod tests {
     fn silver_that_stays_adds_contrast_and_keeps_middle_grey() {
         // Total density of grey light, as the shader adds it.
         let density = |silver: f64, light: f64| {
-            let settings = Settings {
+            let settings = Printing {
                 paper_silver: silver,
                 ..settings(CINEMA)
             };
@@ -1152,7 +1152,7 @@ mod tests {
     #[test]
     fn a_rough_surface_lifts_the_black() {
         let veil = |gloss: f64| {
-            let settings = Settings {
+            let settings = Printing {
                 paper_gloss: gloss,
                 ..settings(CINEMA)
             };
@@ -1164,7 +1164,7 @@ mod tests {
     #[test]
     fn light_spreads_only_as_far_as_the_padding() {
         for size in [100.0, 254.0, 1000.0] {
-            let settings = Settings {
+            let settings = Printing {
                 paper_size: size,
                 ..settings(PLATINUM)
             };
@@ -1176,33 +1176,6 @@ mod tests {
                 .sum();
             assert_eq!(padding(8160, &settings), reach as u32);
         }
-        assert_eq!(padding(8160, &Settings::default()), 0);
-    }
-
-    /// The pipeline keeps prints while the exposure of the film changes.
-    #[test]
-    fn prints_do_not_depend_on_the_exposure_of_the_film() {
-        {
-            for paper in 1..=PAPERS.len() as u32 {
-                let [usual, bright] = [0.0, 1.5].map(|exposure| {
-                    let settings = Settings {
-                        paper,
-                        paper_strength: 1.0,
-                        exposure,
-                        ..Settings::default()
-                    };
-                    let print = print(1600, &settings).expect("a print");
-                    let params = bytemuck::bytes_of(&print.params).to_vec();
-                    (
-                        params,
-                        print.curves,
-                        print.sheet,
-                        print.uneven,
-                        print.spreads,
-                    )
-                });
-                assert!(usual == bright, "paper {paper}");
-            }
-        }
+        assert_eq!(padding(8160, &Printing::default()), 0);
     }
 }

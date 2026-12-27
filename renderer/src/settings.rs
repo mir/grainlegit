@@ -86,17 +86,36 @@ impl Default for Making {
     }
 }
 
+/// How the film is exposed and developed: all that its density depends on, but for the light.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
-pub struct Settings {
+pub struct Negative {
+    pub negative_width: f64,
+    pub exposure: f64,
+    pub development: f64,
+    /// Blend from the generic negative (0) to the selected stock (1); up to 4 exaggerates the
+    /// stock's tone and colour.
+    pub stock_strength: f64,
+    pub negative_stock: u32,
+    /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
+    pub filter: u32,
+}
+
+/// The dye clouds that the density is made of.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Clouds {
     pub grain: f64,
     pub grain_size: f64,
     pub grain_load: f64,
     pub coarse_fraction: f64,
     pub layer_size: [f64; 3],
-    pub negative_width: f64,
-    pub exposure: f64,
-    pub development: f64,
+}
+
+/// How the grain and the light of the negative are read.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Scan {
     pub scan_blur: f64,
     pub scan_aperture: f64,
     pub grain_colour: f64,
@@ -104,10 +123,13 @@ pub struct Settings {
     pub grain_strength: f64,
     /// Grain balance from shadows (-1, up to 2× there) to highlights (+1, up to 2× there).
     pub grain_tone: f64,
-    /// Blend from the generic negative (0) to the selected stock (1); up to 4 exaggerates the
-    /// stock's tone and colour.
-    pub stock_strength: f64,
-    pub negative_stock: u32,
+}
+
+/// The print: its paper, the darkroom, and how the sheet was made. A print depends on nothing else but the
+/// density of the negative, so none of the other sliders make its tables again.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Printing {
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
     /// Blend from the scan (0) to the paper (1), and beyond.
@@ -139,8 +161,22 @@ pub struct Settings {
     pub paper_coating: f64,
     /// How the sheet was made.
     pub making: Making,
-    /// The colour filter in front of a black-and-white film, as its place in [FILTERS].
-    pub filter: u32,
+}
+
+/// The film and its print, by what each stage reads. The group is also the key of what that stage keeps,
+/// so a setting belongs to the group of the first stage that needs it. Exports store them as one flat
+/// list.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Settings {
+    #[serde(flatten)]
+    pub negative: Negative,
+    #[serde(flatten)]
+    pub clouds: Clouds,
+    #[serde(flatten)]
+    pub scan: Scan,
+    #[serde(flatten)]
+    pub print: Printing,
 }
 
 /// A colour filter for black-and-white film.
@@ -167,7 +203,7 @@ const fn filter(
     }
 }
 
-/// Saved edits hold the id, but [Settings::filter] is the place in this list, so only append.
+/// Saved edits hold the id, but [Negative::filter] is the place in this list, so only append.
 pub static FILTERS: [Filter; 5] = [
     filter(
         "none",
@@ -227,7 +263,20 @@ pub fn negative_stocks() -> &'static [Stock] {
     })
 }
 
-impl Default for Settings {
+impl Default for Negative {
+    fn default() -> Self {
+        Self {
+            negative_width: 36.0,
+            exposure: 0.0,
+            development: 0.0,
+            stock_strength: 1.0,
+            negative_stock: 0,
+            filter: 0,
+        }
+    }
+}
+
+impl Default for Clouds {
     fn default() -> Self {
         Self {
             grain: 1.0,
@@ -235,16 +284,25 @@ impl Default for Settings {
             grain_load: 1.0,
             coarse_fraction: -1.0,
             layer_size: [1.0; 3],
-            negative_width: 36.0,
-            exposure: 0.0,
-            development: 0.0,
+        }
+    }
+}
+
+impl Default for Scan {
+    fn default() -> Self {
+        Self {
             scan_blur: 0.0,
             scan_aperture: 1.0,
             grain_colour: 1.0,
             grain_strength: 1.0,
             grain_tone: 0.0,
-            stock_strength: 1.0,
-            negative_stock: 0,
+        }
+    }
+}
+
+impl Default for Printing {
+    fn default() -> Self {
+        Self {
             paper: 0,
             paper_strength: 1.0,
             paper_contrast: 0.0,
@@ -261,12 +319,11 @@ impl Default for Settings {
             paper_press: 0.0,
             paper_coating: 1.0,
             making: Making::default(),
-            filter: 0,
         }
     }
 }
 
-impl Settings {
+impl Negative {
     pub fn effective_negative_stock(&self) -> u32 {
         // Without its strength, a black-and-white film is still black and white.
         if self.stock_strength == 0.0 && self.spectrum().is_none() {
@@ -287,7 +344,9 @@ impl Settings {
         let sum: f64 = light.iter().sum();
         Some(light.map(|share| share / sum))
     }
+}
 
+impl Printing {
     /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.
     pub fn on_rag(&self) -> bool {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
@@ -321,39 +380,17 @@ impl Settings {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
         self.darkroom() && paper.is_some_and(|paper| paper.image == Image::Dyes && paper.coated)
     }
+}
 
-    /// These settings with the default print, for what does not depend on it.
-    pub fn without_print(self) -> Self {
-        let scan = Self::default();
-        Self {
-            paper: scan.paper,
-            paper_strength: scan.paper_strength,
-            paper_contrast: scan.paper_contrast,
-            paper_brightness: scan.paper_brightness,
-            paper_black: scan.paper_black,
-            paper_tone: scan.paper_tone,
-            paper_size: scan.paper_size,
-            paper_texture: scan.paper_texture,
-            paper_gloss: scan.paper_gloss,
-            paper_grain: scan.paper_grain,
-            paper_palladium: scan.paper_palladium,
-            paper_humidity: scan.paper_humidity,
-            paper_silver: scan.paper_silver,
-            paper_press: scan.paper_press,
-            paper_coating: scan.paper_coating,
-            making: scan.making,
-            ..self
-        }
-    }
-
+impl Settings {
     pub fn bypass(&self) -> bool {
-        self.grain <= 1e-6
-            && self.effective_negative_stock() == 0
-            && self.exposure == 0.0
-            && self.development == 0.0
-            && self.scan_blur == 0.0
-            && self.scan_aperture == 1.0
-            && !self.prints()
+        self.clouds.grain <= 1e-6
+            && self.negative.effective_negative_stock() == 0
+            && self.negative.exposure == 0.0
+            && self.negative.development == 0.0
+            && self.scan.scan_blur == 0.0
+            && self.scan.scan_aperture == 1.0
+            && !self.print.prints()
     }
 }
 
@@ -399,12 +436,29 @@ mod tests {
     }
 
     #[test]
+    fn exports_hold_one_flat_list() {
+        let mut settings = Settings::default();
+        settings.negative.exposure = 0.5;
+        settings.clouds.grain = 2.0;
+        settings.scan.grain_tone = -0.5;
+        settings.print.paper = 3;
+        settings.print.making.curl = 1.5;
+        let saved = serde_json::to_value(settings).unwrap();
+        for (name, value) in [("exposure", 0.5), ("grain", 2.0), ("grain_tone", -0.5)] {
+            assert_eq!(saved[name], value, "{name}");
+        }
+        assert_eq!(saved["paper"], 3);
+        assert_eq!(saved["making"]["curl"], 1.5);
+        assert_eq!(serde_json::from_value::<Settings>(saved).unwrap(), settings);
+    }
+
+    #[test]
     fn stock_strength_defaults_to_full_in_saved_edits() {
         let mut settings: Settings =
             serde_json::from_str(r#"{"negative_stock":1,"grain":0}"#).unwrap();
-        assert_eq!(settings.stock_strength, 1.0);
+        assert_eq!(settings.negative.stock_strength, 1.0);
         assert!(!settings.bypass());
-        settings.stock_strength = 0.0;
+        settings.negative.stock_strength = 0.0;
         assert!(settings.bypass());
     }
 }

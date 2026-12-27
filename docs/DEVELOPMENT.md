@@ -25,6 +25,8 @@ While a slider moves, `Pipeline::encode_live` develops the last exact grain agai
 
 A stage keeps its last result in a `Memo` (`renderer/src/memo.rs`), under a key of its settings and the version of what it read. If one stage runs again, so does everything after it. The one exception is the grain in `encode_live`, which stands in for grain that is almost right.
 
+The settings of the film are in groups by what reads them (`renderer/src/settings.rs`): `Negative` for the density, `Clouds` for the grain, `Scan` for how both are read, and `Printing` for the print. A stage gets only its groups, and they are its key. So the compiler makes sure that a stage runs again when it has to, and that no other slider makes it run. Exports still store one flat list.
+
 Compiled shaders stay in `compiled-shaders` in the app's files. Without that file, a launch takes about 0.3 s longer. The shaders for borders, folds and cloth are only compiled on another thread after the launch (`Printer::compile_ahead`), which then saves them too. Compiled on first use, they held up the first look by 1.5 s.
 
 `app/src/android/app.rs` opens and saves photos, and gives slow work to other threads. They answer with `News`. Only `app/src/android/` needs a phone. Everything else also runs in the tests on macOS.
