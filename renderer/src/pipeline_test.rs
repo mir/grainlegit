@@ -1386,6 +1386,69 @@ fn a_new_print_of_the_same_negative_has_exact_grain() {
     }
 }
 
+/// What layers.rs promises for a new layer: it shows where it is, changes nothing elsewhere, is the
+/// same in tiles, and gets the room that it needs.
+#[test]
+fn a_layer_only_changes_what_it_covers() {
+    let film = metal();
+    let size = [600, 400];
+    let rgba = [150, 130, 110, 255].repeat(600 * 400);
+    let render = |edit: &Edit, [x, y, width, height]: [u32; 4]| {
+        let rgba = &rgba[..(4 * width * height) as usize];
+        let mut image = film
+            .upload([width, height], [x, y], 4 * width, rgba)
+            .unwrap();
+        film.read_rgb(&mut image, edit, size, SEED, [0, 0, width, height], None)
+            .unwrap()
+    };
+    let pitch = 254.0 / 600.0;
+    for id in ["cinema", "cotton"] {
+        let mut edit = mounted(id, 0, 0.0);
+        edit.mount.border = 0.0;
+        edit.mount.lit = true;
+        edit.film.clouds.grain = 1e-7;
+        let whole = [0, 0, size[0], size[1]];
+        let plain = render(&edit, whole);
+        let mut covered = edit;
+        covered.mount.swatch = 40.0;
+        let edge = (40.0 / pitch) as usize;
+        let shown = render(&covered, whole);
+        let mut changed = 0;
+        for (i, (before, after)) in plain.chunks(3).zip(shown.chunks(3)).enumerate() {
+            let [x, y] = [i % 600, i / 600];
+            if x > edge + 1 || y > edge + 1 {
+                assert_eq!(before, after, "{id}: something at {x}, {y}");
+            } else if after[1] < before[1] {
+                changed += 1;
+            }
+        }
+        assert!(changed > 9 * edge * edge / 10, "{id}: {changed} pixels");
+
+        // The part from the middle on, with the same swatch.
+        let part = [64, 32, 200, 150];
+        let tile = render(&covered, part);
+        let same = (0..150).all(|y| {
+            // The outer pixels of a tile would come from its neighbour.
+            let row = |rgb: &[u8], x: usize, y: usize, wide: usize| {
+                rgb[3 * (y * wide + x)..][..3 * 180].to_vec()
+            };
+            y < 10 || y > 139 || row(&tile, 10, y, 200) == row(&shown, 74, y + 32, 600)
+        });
+        assert!(same, "{id}: another tile");
+
+        covered.mount.border = 12.0;
+        let usual = Edit {
+            mount: crate::Mount {
+                swatch: 0.0,
+                ..covered.mount
+            },
+            ..covered
+        };
+        assert_eq!(covered.inset(size), (52.0_f64 / pitch).ceil() as u32);
+        assert_eq!(usual.inset(size), (19.0_f64 / pitch).ceil() as u32);
+    }
+}
+
 #[test]
 fn only_cloth_wrinkles() {
     let film = metal();

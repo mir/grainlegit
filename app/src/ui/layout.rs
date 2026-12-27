@@ -4,7 +4,7 @@ use super::sheet::{LOOK_WIDTH, Pictures, SWATCH_RING};
 use super::{Action, CROP_ROW, Gesture, Notice, Page, Ruler, Screen, Target, Ui};
 use crate::canvas::*;
 use crate::controls::{chip_title, controls};
-use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Tool, paper_name, sheet_title, stock_name};
+use crate::edit::{Edit, FORMATS, NEUTRAL_CURVE, Shows, Tool, paper_name, sheet_title, stock_name};
 use crate::geometry::{Geometry, RATIOS};
 use crate::icons::{Icon, cubic};
 use crate::looks::LOOKS;
@@ -112,14 +112,23 @@ impl Ui {
         let tool = ruler.tool;
         let mut edit = self.state.edit.clone();
         let simulated = edit.native().film.print.darkroom();
-        let pitch = close_up_pitch(tool).filter(|_| simulated);
+        let shows = tool.spec().shows;
+        let pitch = match shows {
+            Shows::CloseUp(pitch) if simulated => Some(pitch),
+            _ => None,
+        };
         let subject = match pitch {
             Some(pitch) => Subject::Sheet {
                 pitch,
                 // Black shows how much light the surface mirrors.
                 outline: matches!(tool, Tool::ClothBleed | Tool::PaperGloss),
             },
-            None => chart(tool)?,
+            None => match shows {
+                Shows::Photo => return None,
+                Shows::Chart(subject) => subject,
+                // Without a sheet.
+                Shows::CloseUp(_) => Subject::Colours,
+            },
         };
         // A sheet is shown by itself, without its usual value beside it.
         let alone = pitch.is_some() || tool.mounts();
@@ -1072,59 +1081,8 @@ impl Chip {
 /// Side of the close-up above the slider.
 const CLOSE_UP: f32 = 148.0;
 
-/// Millimetres of the sheet in a pixel of the close-up, so that what a tool changes is in it and
-/// large enough to see. None if it does not change the sheet.
-fn close_up_pitch(tool: Tool) -> Option<f64> {
-    Some(match tool {
-        Tool::ClothBleed | Tool::RagFibres => 0.01,
-        Tool::BarytaTooth | Tool::PaperGrain | Tool::WoolCurl => 0.0175,
-        Tool::ClothGaps | Tool::WoolLength | Tool::WoolTangle => 0.025,
-        Tool::ClothThreads
-        | Tool::WoolFluff
-        | Tool::WoolColours
-        | Tool::PaperTexture
-        | Tool::PaperGloss
-        | Tool::PaperPress
-        | Tool::PlasticPattern
-        | Tool::BarytaRipples
-        | Tool::BarytaRipple
-        | Tool::RagMarks => 0.03,
-        Tool::RagFelt | Tool::ClothUneven | Tool::ClothNeps | Tool::ClothStraw => 0.05,
-        Tool::ClothSlubs | Tool::ClothStretch | Tool::WoolPills => 0.1,
-        Tool::PaperCoating => 0.16,
-        _ => return None,
-    })
-}
-
 /// Behind the values on a chart.
 const LABEL: Color = [0.07, 0.07, 0.07, 0.72];
-
-/// The chart that shows best what a tool does. None where the photo itself says it all.
-fn chart(tool: Tool) -> Option<Subject> {
-    use Tool::*;
-    Some(match tool {
-        Exposure | Brightness | Highlights | Shadows | Contrast | Whites | Blacks
-        | CameraExposure | Development | PaperContrast | PaperBrightness | PaperBlack
-        | PaperPalladium | PaperHumidity => Subject::Greys,
-        Grain | GrainSize | GrainColour | GrainStrength | GrainTone | GrainLoad
-        | CoarseFraction | RedCloudSize | GreenCloudSize | BlueCloudSize | Aperture => {
-            Subject::Grain
-        }
-        Sharpen | ScanBlur => Subject::Lines,
-        LensAperture | LensVignette | LensWarmth => Subject::Wall,
-        LensSoftness | LensSaturation => Subject::Mosaic,
-        LensGlow | LensGhosts => Subject::Lamps,
-        LensHaze => Subject::Window,
-        PaperSize => Subject::Print,
-        Border => Subject::Corner,
-        Tears => Subject::Tear,
-        FoldThickness | FoldWear => Subject::Crease,
-        ClothWrinkles => Subject::Wrinkles,
-        Dust => Subject::Dust,
-        Straighten | Horizontal | Vertical => return None,
-        _ => Subject::Colours,
-    })
-}
 
 /// The faults that a lens loses as it stops down.
 const FAULTS: [Tool; 6] = [

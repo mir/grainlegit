@@ -4,7 +4,7 @@ use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
     Adjust, Clouds, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, Negative, PAPERS,
-    Printing, Scan, Settings, auto_grain_size, negative_stocks,
+    Printing, Scan, Settings, Subject, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -30,10 +30,42 @@ pub struct Spec {
     pub steps: u32,
     unit: &'static str,
     logarithmic: bool,
+    /// Its name in a panel that says what it belongs to.
+    pub chip: &'static str,
+    pub shows: Shows,
+}
+
+/// What appears above a slider while it moves.
+#[derive(Clone, Copy)]
+pub enum Shows {
+    /// Nothing: the photo itself says it all.
+    Photo,
+    /// The chart that shows best what it does.
+    Chart(Subject),
+    /// The sheet from close by, with as many millimetres in a pixel, so that what it changes is in
+    /// the picture and large enough to see.
+    CloseUp(f64),
+}
+
+/// The second of two titles, if there are two.
+const fn chip(titles: &[&'static str]) -> &'static str {
+    titles[titles.len() - 1]
+}
+
+macro_rules! shows {
+    (Photo) => {
+        Shows::Photo
+    };
+    (Chart($subject:ident)) => {
+        Shows::Chart(Subject::$subject)
+    };
+    (CloseUp($pitch:literal)) => {
+        Shows::CloseUp($pitch)
+    };
 }
 
 macro_rules! tools {
-    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal;)*) => {
+    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal $(as $chip:literal)? => $shows:ident $(($what:tt))?;)*) => {
         /// The names are part of the saved format.
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Tool { $($name),* }
@@ -43,102 +75,105 @@ macro_rules! tools {
 
             pub fn spec(self) -> &'static Spec {
                 match self {
-                    $(Tool::$name => &Spec {
+                    $(Tool::$name => const { &Spec {
                         name: stringify!($name), title: $title, min: $min, max: $max, initial: $initial,
                         steps: $steps, unit: $unit, logarithmic: $log,
-                    }),*
+                        chip: chip(&[$title $(, $chip)?]), shows: shows!($shows $(($what))?),
+                    } }),*
                 }
             }
         }
     };
 }
 
+// Name, title, least, most, usual, steps, unit, whether it is logarithmic, its name in a panel if that
+// is another one, and what it shows. A new one also needs its line in [Edit::native], and its place in
+// a panel in controls.rs.
 tools! {
-    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false;
-    Brightness "Brightness" -1.0 1.0 0.0 40 "" false;
-    Highlights "Highlights" -1.0 1.0 0.0 40 "" false;
-    Shadows "Shadows" -1.0 1.0 0.0 40 "" false;
-    Contrast "Contrast" -1.0 1.0 0.0 40 "" false;
-    Whites "Whites" -1.0 1.0 0.0 40 "" false;
-    Blacks "Blacks" -1.0 1.0 0.0 40 "" false;
-    Curves "Curves" -1.0 1.0 0.0 40 "" false;
-    Temperature "Temperature" -1.0 1.0 0.0 40 "" false;
-    Tint "Tint" -1.0 1.0 0.0 40 "" false;
-    Saturation "Saturation" -1.0 1.0 0.0 40 "" false;
-    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false;
-    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false;
-    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false;
-    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false;
-    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false;
-    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false;
-    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false;
-    LensGlow "Glow" 0.0 1.0 0.30 100 "" false;
-    LensHaze "Haze" 0.0 0.12 0.03 12 "" false;
-    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false;
-    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false;
-    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false;
-    LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false;
-    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false;
-    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true;
-    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false;
-    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false;
-    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false;
-    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false;
-    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false;
-    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true;
-    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true;
-    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true;
-    Development "Development" -2.0 2.0 0.0 80 "" false;
-    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false;
-    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false;
-    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false;
-    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false;
-    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false;
-    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false;
-    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false;
-    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false;
-    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false;
-    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false;
-    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false;
-    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false;
-    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false;
-    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
-    PaperPress "Press" -1.0 1.0 0.0 40 "" false;
-    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
-    Border "Border" 0.0 20.0 0.0 40 " mm" false;
-    Tears "Big tears" 0.0 4.0 1.0 4 "" false;
-    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true;
-    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false;
-    Dust "Dust" 0.0 5.0 1.0 50 "×" false;
-    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true;
-    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false;
-    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false;
-    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false;
-    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false;
-    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false;
-    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false;
-    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false;
-    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false;
-    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false;
-    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true;
-    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false;
-    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false;
-    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false;
-    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false;
-    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true;
-    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false;
-    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true;
-    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false;
-    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false;
-    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true;
-    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false;
-    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
-    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
-    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
-    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false;
-    Stock "Stock" -1.0 1.0 0.0 40 "" false;
-    Format "Format" -1.0 1.0 0.0 40 "" false;
-    Medium "Medium" -1.0 1.0 0.0 40 "" false;
+    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false => Chart(Greys);
+    Brightness "Brightness" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Highlights "Highlights" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Shadows "Shadows" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Contrast "Contrast" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Whites "Whites" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Blacks "Blacks" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Curves "Curves" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Temperature "Temperature" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Tint "Tint" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Saturation "Saturation" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false => Chart(Lines);
+    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false as "Exposure" => Chart(Greys);
+    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false => Chart(Colours);
+    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false => Chart(Wall);
+    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false => Chart(Wall);
+    LensGlow "Glow" 0.0 1.0 0.30 100 "" false => Chart(Lamps);
+    LensHaze "Haze" 0.0 0.12 0.03 12 "" false => Chart(Window);
+    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false => Chart(Mosaic);
+    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false => Chart(Wall);
+    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false => Chart(Mosaic);
+    LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false => Chart(Lamps);
+    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false as "Amount" => Chart(Grain);
+    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true as "Size" => Chart(Grain);
+    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false => Chart(Grain);
+    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false => Chart(Grain);
+    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Grain);
+    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false => Chart(Grain);
+    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false => Chart(Grain);
+    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true as "Red size" => Chart(Grain);
+    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true as "Green size" => Chart(Grain);
+    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true as "Blue size" => Chart(Grain);
+    Development "Development" -2.0 2.0 0.0 80 "" false => Chart(Greys);
+    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false => Chart(Lines);
+    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false => Chart(Grain);
+    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false => Chart(Colours);
+    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false as "Contrast" => Chart(Greys);
+    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false as "Brightness" => Chart(Greys);
+    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false as "Blacks" => Chart(Greys);
+    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Colours);
+    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false as "Texture" => CloseUp(0.03);
+    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false as "Surface" => CloseUp(0.03);
+    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false as "Grain" => CloseUp(0.0175);
+    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false => Chart(Print);
+    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false => Chart(Greys);
+    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false => Chart(Greys);
+    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false => Chart(Colours);
+    PaperPress "Press" -1.0 1.0 0.0 40 "" false => CloseUp(0.03);
+    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false => CloseUp(0.16);
+    Border "Border" 0.0 20.0 0.0 40 " mm" false => Chart(Corner);
+    Tears "Big tears" 0.0 4.0 1.0 4 "" false => Chart(Tear);
+    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true => Chart(Crease);
+    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false => Chart(Crease);
+    Dust "Dust" 0.0 5.0 1.0 50 "×" false => Chart(Dust);
+    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
+    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false => CloseUp(0.05);
+    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
+    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05);
+    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false => CloseUp(0.025);
+    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05);
+    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
+    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01);
+    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false => Chart(Wrinkles);
+    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false => CloseUp(0.03);
+    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true => CloseUp(0.025);
+    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false => CloseUp(0.0175);
+    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false => CloseUp(0.025);
+    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
+    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false => CloseUp(0.1);
+    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
+    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
+    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
+    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false => CloseUp(0.0175);
+    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
+    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.05);
+    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01);
+    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false => Chart(Colours);
+    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false => Photo;
+    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false => Photo;
+    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false => Photo;
+    Stock "Stock" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Format "Format" -1.0 1.0 0.0 40 "" false => Chart(Colours);
 }
 
 /// Rounds halves up, as Kotlin does.

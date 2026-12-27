@@ -15,6 +15,7 @@ mod gpu;
 mod iron;
 pub mod jpeg;
 mod lamp;
+mod layers;
 mod lens;
 mod memo;
 mod mill;

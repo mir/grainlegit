@@ -126,7 +126,9 @@ mod chosen {
         let texts: Vec<String> = parts
             .iter()
             .map(|(name, compiled)| {
-                let Some(path) = folder.as_ref().map(|folder| folder.join(name)) else {
+                // What layers.rs writes is no file.
+                let folder = folder.as_ref().filter(|_| name.ends_with(".wgsl"));
+                let Some(path) = folder.map(|folder| folder.join(name)) else {
                     return (*compiled).to_owned();
                 };
                 std::fs::read_to_string(&path)
@@ -312,10 +314,18 @@ pub use chosen::*;
 /// The files of `shaders/` that make up a shader.
 macro_rules! shader {
     ($($name:literal),+) => {
-        $crate::tune::module(&[$(($name, include_str!(concat!("shaders/", $name)))),+])
+        $crate::tune::module(&$crate::tune::parts!($($name),+))
     };
 }
 pub(crate) use shader;
+
+/// These files, for a shader that also has others.
+macro_rules! parts {
+    ($($name:literal),+) => {
+        [$(($name, include_str!(concat!("shaders/", $name)))),+]
+    };
+}
+pub(crate) use parts;
 
 /// Errors have it, and `scripts/perf` finds the file of a line by it.
 fn label(parts: &Parts) -> &'static str {

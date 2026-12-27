@@ -8,6 +8,7 @@ use crate::gpu::{
     COLOR, Compiler, Gpu, Kernel, LINEAR, Light, SIGNED, entry, sample, storage, uniform, write,
 };
 use crate::lamp;
+use crate::layers::{self, Layers};
 use crate::memo::Memo;
 use crate::mill::{self, Recipe};
 use crate::mount::{self, Mounting};
@@ -16,7 +17,7 @@ use crate::tune::shader;
 use bytemuck::{Pod, Zeroable};
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 
 /// The sheet, the light of the enlarger, and for cloth how its threads lie.
@@ -63,6 +64,9 @@ struct Kernels {
 /// uneven coating the print shows.
 type DyeKey = (u32, bool, u32);
 
+/// What the light on a sheet and its layers depend on.
+type SceneKey = (Recipe, mount::Params, lamp::Params, Layers, wgpu::Extent3d);
+
 /// Longest side of a sheet that is not for the photo itself.
 const SMALL: u32 = 512;
 
@@ -75,7 +79,8 @@ struct Later {
     /// For sheets beside a lamp: paper and cloth.
     lit: [OnceLock<Kernels>; 2],
     wear: [OnceLock<Kernel>; 2],
-    shine: [OnceLock<Kernel>; 2],
+    /// The layers of a scene around paper or cloth.
+    shine: Mutex<Vec<(bool, layers::Made, Arc<OnceLock<Kernel>>)>>,
     /// For making cloth.
     weave: OnceLock<Kernel>,
 }
@@ -87,7 +92,7 @@ pub struct Printer {
     /// a photo, and that of a close-up beside it.
     worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
     /// The same for their light beside a lamp.
-    shone: [RefCell<Memo<(Recipe, mount::Params, lamp::Params, wgpu::Extent3d), [Light; 2]>>; 2],
+    shone: [RefCell<Memo<SceneKey, [Light; 2]>>; 2],
     make: Kernel,
     /// The last sheet of a photo, and that of a close-up or thumbnail beside it. It stays the same
     /// while most sliders move.
@@ -245,10 +250,22 @@ impl Later {
         self.lit[usize::from(cloth)].get_or_init(|| Kernels::new(compiler, kind, Around::Lit))
     }
 
-    fn shine(&self, compiler: &Compiler, limp: bool) -> &Kernel {
-        self.shine[usize::from(limp)].get_or_init(|| {
-            let source = if limp {
-                shader!(
+    fn shine(&self, compiler: &Compiler, limp: bool, made: layers::Made) -> Arc<OnceLock<Kernel>> {
+        let mut kernels = self.shine.lock().unwrap_or_else(|error| error.into_inner());
+        let known = kernels
+            .iter()
+            .find(|(own, has, _)| *own == limp && *has == made);
+        let kernel = known.map(|(.., kernel)| kernel.clone());
+        let kernel = kernel.unwrap_or_else(|| {
+            let kernel = Arc::<OnceLock<Kernel>>::default();
+            kernels.push((limp, made.clone(), kernel.clone()));
+            kernel
+        });
+        // Others can be compiled at the same time.
+        drop(kernels);
+        kernel.get_or_init(|| {
+            let mut parts = if limp {
+                crate::tune::parts!(
                     "random.wgsl",
                     "rough.wgsl",
                     "limp.wgsl",
@@ -256,16 +273,19 @@ impl Later {
                     "lamp.wgsl"
                 )
             } else {
-                shader!(
+                crate::tune::parts!(
                     "random.wgsl",
                     "rough.wgsl",
                     "stiff.wgsl",
                     "wear.wgsl",
                     "lamp.wgsl"
                 )
-            };
+            }
+            .to_vec();
+            parts.extend(layers::shaders(&made));
+            let source = crate::tune::module(&parts);
             let module = compiler.device.create_shader_module(source);
-            let bindings = [
+            let mut bindings = vec![
                 (0, uniform(size_of::<mount::Params>(), false)),
                 (5, uniform(size_of::<lamp::Params>(), false)),
                 (6, sample(false)),
@@ -273,8 +293,12 @@ impl Later {
                 (8, write(LINEAR)),
                 (9, write(LINEAR)),
             ];
+            bindings.extend(
+                layers::bindings(&made).map(|(binding, size)| (binding, uniform(size, false))),
+            );
             Kernel::compile(compiler, &module, "shine", &bindings)
-        })
+        });
+        kernel
     }
 
     fn wear(&self, compiler: &Compiler, limp: bool) -> &Kernel {
@@ -336,11 +360,11 @@ impl Printer {
         std::thread::spawn(move || {
             // Most looks are on paper, so it comes first.
             later.wear(&compiler, false);
-            later.shine(&compiler, false);
+            later.shine(&compiler, false, layers::usual());
             later.lit(&compiler, false);
             later.weave(&compiler);
             later.wear(&compiler, true);
-            later.shine(&compiler, true);
+            later.shine(&compiler, true, layers::usual());
             later.lit(&compiler, true);
             // For close-ups of the sheet.
             later.threads(&compiler);
@@ -439,19 +463,31 @@ impl Printer {
         params: &mount::Params,
         recipe: Recipe,
         lamp: &lamp::Params,
+        layers: &Layers,
         [worn, state]: [Light; 2],
     ) -> [Light; 2] {
         let small = extent.width.max(extent.height) <= SMALL;
         let mut last = self.shone[usize::from(small)].borrow_mut();
-        let key = (recipe, *params, *lamp, extent);
+        let key = (recipe, *params, *lamp, layers.clone(), extent);
         if let Some(plates) = last.find(&key) {
             return plates.clone();
         }
-        let shine = self.later.shine(&gpu.compiler, params.limp());
+        let shine = self
+            .later
+            .shine(&gpu.compiler, params.limp(), layers.made());
+        let numbers: Vec<_> = layers
+            .numbers()
+            .map(|(binding, bytes)| {
+                (
+                    binding,
+                    gpu.buffer("layer", wgpu::BufferUsages::UNIFORM, bytes),
+                )
+            })
+            .collect();
         let [info, lamp] = [gpu.params(params), gpu.params(lamp)];
         let plates = [gpu.linear(extent), gpu.linear(extent)];
         let [scaled, added] = &plates;
-        let entries = [
+        let mut entries = vec![
             entry(0, info.as_entire_binding()),
             entry(5, lamp.as_entire_binding()),
             entry(6, Resource::TextureView(&worn)),
@@ -459,7 +495,15 @@ impl Printer {
             entry(8, Resource::TextureView(scaled)),
             entry(9, Resource::TextureView(added)),
         ];
-        shine.run(gpu, encoder, extent, &entries);
+        entries.extend(
+            numbers
+                .iter()
+                .map(|(binding, own)| entry(*binding, own.as_entire_binding())),
+        );
+        shine
+            .get()
+            .expect("just compiled")
+            .run(gpu, encoder, extent, &entries);
         gpu.mark(encoder, "lamp");
         last.keep(key, plates.clone());
         plates
@@ -508,7 +552,16 @@ impl Printer {
             let mount = &mounting.params;
             let worn = self.wear(gpu, encoder, extent, mount, recipe, &[made, lay.clone()]);
             let lamp = mounting.lamp.on(&params);
-            let [scaled, added] = self.shine(gpu, encoder, extent, mount, recipe, &lamp, worn);
+            let [scaled, added] = self.shine(
+                gpu,
+                encoder,
+                extent,
+                mount,
+                recipe,
+                &lamp,
+                &mounting.layers,
+                worn,
+            );
             (scaled, Some(added))
         } else {
             (made, None)

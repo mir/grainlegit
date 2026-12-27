@@ -108,21 +108,5 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
 }
 
 pub fn chip_title(tool: Tool) -> &'static str {
-    match tool {
-        Tool::CameraExposure => "Exposure",
-        Tool::Grain => "Amount",
-        Tool::GrainSize => "Size",
-        Tool::GrainTone => "Tone",
-        Tool::RedCloudSize => "Red size",
-        Tool::GreenCloudSize => "Green size",
-        Tool::BlueCloudSize => "Blue size",
-        Tool::PaperContrast => "Contrast",
-        Tool::PaperBrightness => "Brightness",
-        Tool::PaperBlack => "Blacks",
-        Tool::PaperTone => "Tone",
-        Tool::PaperTexture => "Texture",
-        Tool::PaperGloss => "Surface",
-        Tool::PaperGrain => "Grain",
-        tool => tool.spec().title,
-    }
+    tool.spec().chip
 }

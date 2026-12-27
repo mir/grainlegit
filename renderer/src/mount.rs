@@ -9,6 +9,7 @@
 use crate::darkroom;
 use crate::edit::Edit;
 use crate::lamp;
+use crate::layers::{self, Layers, Scene};
 use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
 use crate::settings::Printing;
@@ -51,6 +52,9 @@ pub struct Mount {
     pub lit: bool,
     /// How much dust and how many scratches it has there, 1 for the usual.
     pub dust: f64,
+    /// Width of the layer for tests; see layers.rs.
+    #[cfg(test)]
+    pub swatch: f64,
 }
 
 impl Default for Mount {
@@ -67,6 +71,8 @@ impl Default for Mount {
             ground: 0,
             lit: false,
             dust: 1.0,
+            #[cfg(test)]
+            swatch: 0.0,
         }
     }
 }
@@ -181,6 +187,7 @@ impl Edit {
         }
         let border = self.mount.border;
         let table = TABLE * (border / NARROW).min(1.0);
+        let table = table.max(layers::margin(&self.mount));
         let edge = frame[0].max(frame[1]);
         ((border + table) / darkroom::pitch_mm(edge, &self.film.print)).ceil() as u32
     }
@@ -290,11 +297,12 @@ pub struct Params {
 }
 
 /// The sheet around a picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mounting {
     pub region: Region,
     pub params: Params,
     pub lamp: lamp::Params,
+    pub layers: Layers,
 }
 
 impl Params {
@@ -676,6 +684,14 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     let wide = mount.border;
     let scale = size[0].max(size[1]) / USUAL_SIZE;
 
+    let layers = Layers::new(&Scene {
+        edit,
+        size,
+        wide,
+        material: &paper.material,
+        seed,
+    });
+
     let mut dice = Dice::new(seed, 0, 1);
     // Up to a ninth of the border off the middle, and up to a quarter of a degree askew. Without a
     // border there is no room for that.
@@ -772,6 +788,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         region,
         params,
         lamp,
+        layers,
     })
 }
 
