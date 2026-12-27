@@ -22,10 +22,10 @@ struct Optics {
 @group(0) @binding(2) var<uniform> info: Optics;
 @group(0) @binding(3) var<storage, read> weights: array<f32>;
 @group(0) @binding(4) var light: texture_storage_2d<rgba32float, write>;
-@group(0) @binding(5) var rgb: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(10) var rgb: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(6) var density: texture_2d<f32>;
 @group(0) @binding(7) var<storage, read> black_offsets: array<vec4<f32>, 256>;
-@group(0) @binding(8) var<storage, read> print_curves: array<vec4<f32>, 256>;
+@group(0) @binding(11) var<storage, read> print_curves: array<vec4<f32>, 256>;
 
 // Turns the code values of the scan into those of the print. Matches print_tone in live.wgsl.
 fn print_tone(scan: vec3<f32>) -> vec3<f32> {
@@ -90,7 +90,7 @@ fn read_scan(@builtin(global_invocation_id) at: vec3<u32>) {
     textureStore(rgb, point, vec4(print_tone(srgb), 1.0));
 }
 
-@group(0) @binding(9) var net_density: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var net_density: texture_storage_2d<rgba16float, write>;
 
 // The density of the negative above its fog, for a print.
 @compute @workgroup_size(8, 8)

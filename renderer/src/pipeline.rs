@@ -26,6 +26,54 @@ use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 /// Stops of a gain map that light the lens, whatever the exposure.
 const FULL_HEADROOM: f32 = 16.0;
 
+/// Where a [Reader] leaves the picture, finds the curves for it, or leaves the negative of a print.
+const RGB: u32 = 10;
+const CURVES: u32 = 11;
+const NEGATIVE: u32 = 12;
+
+/// How the film becomes a picture: scanned as it is, or as a negative for the darkroom.
+struct Reader {
+    scan: Kernel,
+    negative: Kernel,
+}
+
+impl Reader {
+    fn new(
+        gpu: &Gpu,
+        shader: &wgpu::ShaderModule,
+        [scan, negative]: [&'static str; 2],
+        inputs: &[(u32, wgpu::BindingType)],
+    ) -> Self {
+        let kernel =
+            |name, outputs: &[_]| Kernel::new(gpu, shader, name, &[inputs, outputs].concat());
+        Self {
+            scan: kernel(scan, &[(RGB, write(COLOR)), (CURVES, storage(true))]),
+            negative: kernel(negative, &[(NEGATIVE, write(LINEAR))]),
+        }
+    }
+}
+
+/// What an edit is rendered for: the whole frame that an image is part of, its grain, and the light
+/// of that frame in the lens.
+#[derive(Clone, Copy)]
+struct Shot<'a> {
+    edit: &'a Edit,
+    frame_size: [u32; 2],
+    seed: u64,
+    lens_light: Option<&'a LensLight>,
+}
+
+impl Shot<'_> {
+    fn edge(&self) -> u32 {
+        self.frame_size[0].max(self.frame_size[1])
+    }
+}
+
+/// What a density was developed from, with the size of its frame.
+type DensityKey = (Negative, Adjust, Lens, [u32; 2]);
+/// What a finished negative was made from: the version of its density, its grain, and the scan.
+type NegativeKey = (u64, Clouds, Scan, u64);
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Optics {
@@ -127,7 +175,9 @@ pub struct Image {
     pub output_view: wgpu::TextureView,
     pub gain: Option<GainMap>,
     /// The density of the negative's layers, and what it was developed for.
-    density: Memo<(Negative, Adjust, Lens, [u32; 2]), Light>,
+    density: Memo<DensityKey, Light>,
+    /// The exact negative of a print. What only changes the print uses it again.
+    negative: Memo<NegativeKey, Light>,
     rendered: Option<(Edit, [u32; 2], u64)>,
     grain: Option<GrainCache>,
     /// Keep the plates of exact renders for [Pipeline::encode_live].
@@ -142,11 +192,10 @@ pub struct Pipeline {
     pub source: SourcePipeline,
     blur: Kernel,
     balance: Kernel,
-    read_scan: Kernel,
-    live: Kernel,
-    /// Like `read_scan` and `live`, but for a print.
-    read_density: Kernel,
-    live_negative: Kernel,
+    /// Reads exact grain.
+    exact: Reader,
+    /// Reads the grain of an earlier render for a new density, or that of a draft.
+    live: Reader,
     pub printer: Printer,
     /// Stands in for the curves of a print.
     no_print: wgpu::Buffer,
@@ -203,50 +252,32 @@ impl Pipeline {
                 (4, write(LIGHT)),
             ],
         );
-        let read_scan = Kernel::new(
+        let exact = Reader::new(
             &gpu,
             &optics,
-            "read_scan",
-            &[
-                (0, sample(false)),
-                (2, params),
-                (5, write(COLOR)),
-                (6, sample(false)),
-                (7, storage(true)),
-                (8, storage(true)),
-            ],
-        );
-        let read_density = Kernel::new(
-            &gpu,
-            &optics,
-            "read_density",
+            ["read_scan", "read_density"],
             &[
                 (0, sample(false)),
                 (2, params),
                 (6, sample(false)),
                 (7, storage(true)),
-                (9, write(LINEAR)),
             ],
         );
         let adjust_shader = device.create_shader_module(crate::tune::shader!("adjust.wgsl"));
         let live_shader = device.create_shader_module(crate::tune::shader!("live.wgsl"));
         let develop = DevelopPipeline::new(&gpu, &adjust_shader);
-        let live_layout = [
-            (0, sample(false)),
-            (1, sample(false)),
-            (2, sample(false)),
-            (3, sample(false)),
-            (4, uniform(size_of::<Live>(), false)),
-            (5, storage(true)),
-            (6, write(COLOR)),
-            (7, storage(true)),
-        ];
-        let live = Kernel::new(&gpu, &live_shader, "redevelop_density", &live_layout);
-        let live_negative = Kernel::new(
+        let live = Reader::new(
             &gpu,
             &live_shader,
-            "redevelop_negative",
-            &[&live_layout[..6], &[(8, write(LINEAR))]].concat(),
+            ["redevelop_density", "redevelop_negative"],
+            &[
+                (0, sample(false)),
+                (1, sample(false)),
+                (2, sample(false)),
+                (3, sample(false)),
+                (4, uniform(size_of::<Live>(), false)),
+                (5, storage(true)),
+            ],
         );
         let printer = Printer::new(&gpu);
         let lens = LensPipeline::new(&gpu);
@@ -267,10 +298,8 @@ impl Pipeline {
             source,
             blur,
             balance,
-            read_scan,
+            exact,
             live,
-            read_density,
-            live_negative,
             printer,
             no_print,
             prints: RefCell::default(),
@@ -358,6 +387,7 @@ impl Pipeline {
             output,
             gain: None,
             density: Memo::default(),
+            negative: Memo::default(),
             rendered: None,
             grain: None,
             interactive: false,
@@ -379,21 +409,30 @@ impl Pipeline {
         }
         self.gpu.raise_clock(true);
         self.make_room(image, edit, frame_size);
-        let (extent, film) = (image.extent, &edit.film);
-        let edge = frame_size[0].max(frame_size[1]);
+        let shot = Shot {
+            edit,
+            frame_size,
+            seed,
+            lens_light,
+        };
+        let (extent, film, edge) = (image.extent, &edit.film, shot.edge());
         emulsion::padding(edge, film)?;
         if edit.needs_light() && lens_light.is_none() {
             return Err("Missing full-frame lens light".into());
         }
         if film.bypass() {
-            self.encode_without_film(encoder, image, edit, frame_size, lens_light);
+            self.encode_without_film(encoder, image, &shot);
             image.rendered = Some(render_key);
             return Ok(());
         }
         let scan_optics = film.scan.scan_blur > 0.0 || film.scan.scan_aperture > 1.0;
         let balance = needs_balance(film);
         let quantized = scan_optics || balance;
-        let exposed = self.density(encoder, image, edit, frame_size, lens_light);
+        let exposed = self.density(encoder, image, &shot);
+        if self.print_again(encoder, image, &shot) {
+            image.rendered = Some(render_key);
+            return Ok(());
+        }
         self.gpu.flush(encoder);
         let key = PlateKey::new(edge, &film.negative, &film.clouds, false);
         let plate = self.plates.get(&self.gpu, key);
@@ -445,65 +484,97 @@ impl Pipeline {
             prints,
             ..Optics::NEUTRAL
         });
-        if let Some(print) = self.darkroom(edge, &film.print) {
-            let net_density = self.gpu.linear(extent);
-            self.read_density.run(
-                &self.gpu,
-                encoder,
-                extent,
-                &[
-                    entry(0, Resource::TextureView(&scan)),
-                    entry(2, uniform.as_entire_binding()),
-                    entry(6, Resource::TextureView(&exposed)),
-                    entry(7, offsets.as_entire_binding()),
-                    entry(9, Resource::TextureView(&net_density)),
-                ],
-            );
-            self.gpu.mark(encoder, "scan");
-            self.expose_paper(encoder, image, seed, &net_density, edit, frame_size, &print);
-            image.rendered = Some(render_key);
-            return Ok(());
+        let inputs = [
+            entry(0, Resource::TextureView(&scan)),
+            entry(2, uniform.as_entire_binding()),
+            entry(6, Resource::TextureView(&exposed)),
+            entry(7, offsets.as_entire_binding()),
+        ];
+        let negative = self.read(encoder, image, &shot, &self.exact, &inputs, &curves, "scan");
+        if let Some(negative) = negative.filter(|_| image.interactive) {
+            let key = Self::negative_key(image, &shot);
+            image.negative.keep(key, negative);
         }
-        self.read_scan.run(
-            &self.gpu,
-            encoder,
-            extent,
-            &[
-                entry(0, Resource::TextureView(&scan)),
-                entry(2, uniform.as_entire_binding()),
-                entry(5, Resource::TextureView(&image.output_view)),
-                entry(6, Resource::TextureView(&exposed)),
-                entry(7, offsets.as_entire_binding()),
-                entry(8, curves.as_entire_binding()),
-            ],
-        );
-        self.gpu.mark(encoder, "scan");
         image.rendered = Some(render_key);
         Ok(())
     }
 
+    /// Turns the film into the picture: a scan, or a print of the negative that it returns.
     #[allow(clippy::too_many_arguments)]
+    fn read(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &Image,
+        shot: &Shot,
+        reader: &Reader,
+        inputs: &[wgpu::BindGroupEntry],
+        curves: &wgpu::Buffer,
+        stage: &'static str,
+    ) -> Option<Light> {
+        let extent = image.extent;
+        let print = self.darkroom(shot.edge(), &shot.edit.film.print);
+        let Some(print) = print else {
+            let output = [
+                entry(RGB, Resource::TextureView(&image.output_view)),
+                entry(CURVES, curves.as_entire_binding()),
+            ];
+            let entries = [inputs, &output].concat();
+            reader.scan.run(&self.gpu, encoder, extent, &entries);
+            self.gpu.mark(encoder, stage);
+            return None;
+        };
+        let negative = self.gpu.linear(extent);
+        let output = [entry(NEGATIVE, Resource::TextureView(&negative))];
+        let entries = [inputs, &output].concat();
+        reader.negative.run(&self.gpu, encoder, extent, &entries);
+        self.gpu.mark(encoder, stage);
+        self.expose_paper(encoder, image, shot, &negative, &print);
+        Some(negative)
+    }
+
+    fn negative_key(image: &Image, shot: &Shot) -> NegativeKey {
+        let film = &shot.edit.film;
+        (image.density.version(), film.clouds, film.scan, shot.seed)
+    }
+
+    /// Prints the last exact negative, if that is still the one of this edit. It has to know its
+    /// [density](Self::density) already.
+    fn print_again(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &mut Image,
+        shot: &Shot,
+    ) -> bool {
+        let key = Self::negative_key(image, shot);
+        let Some(negative) = image.negative.find(&key).cloned() else {
+            return false;
+        };
+        let Some(print) = self.darkroom(shot.edge(), &shot.edit.film.print) else {
+            return false;
+        };
+        self.expose_paper(encoder, image, shot, &negative, &print);
+        true
+    }
+
     fn expose_paper(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         image: &Image,
-        seed: u64,
+        shot: &Shot,
         negative: &Light,
-        edit: &Edit,
-        frame_size: [u32; 2],
         print: &darkroom::Print,
     ) {
         let mounting = image
             .region
-            .and_then(|region| mount::mounting(edit, frame_size, seed, region));
+            .and_then(|region| mount::mounting(shot.edit, shot.frame_size, shot.seed, region));
         self.printer.print(
             &self.gpu,
             encoder,
             image.shown(),
             image.origin,
-            seed,
+            shot.seed,
             negative,
-            edit.film.print.paper,
+            shot.edit.film.print.paper,
             print,
             mounting.as_ref(),
             &image.output_view,
@@ -520,18 +591,12 @@ impl Pipeline {
     }
 
     /// Renders an edit that leaves the film out, but perhaps not the adjustments and the lens.
-    fn encode_without_film(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        image: &Image,
-        edit: &Edit,
-        frame_size: [u32; 2],
-        lens_light: Option<&LensLight>,
-    ) {
+    fn encode_without_film(&self, encoder: &mut wgpu::CommandEncoder, image: &Image, shot: &Shot) {
+        let edit = shot.edit;
         let untouched =
             edit.adjust == Adjust::default() && edit.lens_effects() == LensEffects::default();
         if !untouched {
-            let linear = self.trace(encoder, image, edit, frame_size, lens_light);
+            let linear = self.trace(encoder, image, shot);
             self.develop.encode.run(
                 &self.gpu,
                 encoder,
@@ -552,7 +617,8 @@ impl Pipeline {
 
     /// Renders an edit fast enough to follow a slider. The grain comes from the last exact render,
     /// or from a half-size draft if the edit changes the dye clouds. Returns false, without
-    /// recording any work, if the edit needs the exact render.
+    /// recording any work, if the edit needs the exact render, or if that is as fast because only
+    /// the print changed.
     pub fn encode_live(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -582,6 +648,15 @@ impl Pipeline {
         {
             return Ok(false);
         }
+        let shot = Shot {
+            edit,
+            frame_size,
+            seed,
+            lens_light,
+        };
+        if self.prints_again(image, &shot) {
+            return Ok(false);
+        }
         self.gpu.raise_clock(true);
         self.make_room(image, edit, frame_size);
 
@@ -590,30 +665,22 @@ impl Pipeline {
             height: image.extent.height.div_ceil(2),
             depth_or_array_layers: 1,
         };
-        self.redevelop(encoder, image, edit, frame_size, seed, lens_light, half)?;
-        if !film.print.darkroom() {
-            self.gpu.mark(encoder, "redevelop");
-        }
+        self.redevelop(encoder, image, &shot, half)?;
         image.rendered = None;
         Ok(true)
     }
 
     /// Records a live frame; see [Self::encode_live].
-    #[allow(clippy::too_many_arguments)]
     fn redevelop(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         image: &mut Image,
-        edit: &Edit,
-        frame_size: [u32; 2],
-        seed: u64,
-        lens_light: Option<&LensLight>,
+        shot: &Shot,
         half: wgpu::Extent3d,
     ) -> Result<(), String> {
-        let film = &edit.film;
-        let edge = frame_size[0].max(frame_size[1]);
-        let extent = image.extent;
-        let exposed = self.density(encoder, image, edit, frame_size, lens_light);
+        let (film, edge) = (&shot.edit.film, shot.edge());
+        let (frame_size, seed) = (shot.frame_size, shot.seed);
+        let exposed = self.density(encoder, image, shot);
         let cache = image
             .grain
             .as_ref()
@@ -712,62 +779,50 @@ impl Pipeline {
             entry(4, uniform.as_entire_binding()),
             entry(5, grain.as_entire_binding()),
         ];
-        if let Some(print) = self.darkroom(edge, &film.print) {
-            let negative = self.gpu.linear(extent);
-            let output = [entry(8, Resource::TextureView(&negative))];
-            let entries = [&inputs[..], &output].concat();
-            self.live_negative.run(&self.gpu, encoder, extent, &entries);
-            self.gpu.mark(encoder, "redevelop");
-            self.expose_paper(encoder, image, seed, &negative, edit, frame_size, &print);
-            return Ok(());
-        }
-        let output = [
-            entry(6, Resource::TextureView(&image.output_view)),
-            entry(7, curves.as_entire_binding()),
-        ];
-        let entries = [&inputs[..], &output].concat();
-        self.live.run(&self.gpu, encoder, extent, &entries);
+        self.read(
+            encoder,
+            image,
+            shot,
+            &self.live,
+            &inputs,
+            &curves,
+            "redevelop",
+        );
         Ok(())
+    }
+
+    fn density_key(shot: &Shot) -> DensityKey {
+        let edit = shot.edit;
+        (edit.film.negative, edit.adjust, edit.lens, shot.frame_size)
+    }
+
+    /// Whether only the print of an image changed since its last exact render.
+    fn prints_again(&self, image: &Image, shot: &Shot) -> bool {
+        shot.edit.film.print.darkroom()
+            && image.density.key() == Some(&Self::density_key(shot))
+            && image.negative.key() == Some(&Self::negative_key(image, shot))
     }
 
     /// The density of the layers for an edit. Edits that only change the grain
     /// or the print reuse it.
-    fn density(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        image: &mut Image,
-        edit: &Edit,
-        frame_size: [u32; 2],
-        lens_light: Option<&LensLight>,
-    ) -> Light {
-        let key = (edit.film.negative, edit.adjust, edit.lens, frame_size);
+    fn density(&self, encoder: &mut wgpu::CommandEncoder, image: &mut Image, shot: &Shot) -> Light {
+        let key = Self::density_key(shot);
         if let Some(density) = image.density.find(&key) {
             return density.clone();
         }
-        let edge = frame_size[0].max(frame_size[1]);
-        let linear = self.trace(encoder, image, edit, frame_size, lens_light);
-        let density = self.develop.develop(
-            &self.gpu,
-            encoder,
-            image.extent,
-            &linear,
-            &edit.film.negative,
-            edge,
-        );
+        let film = &shot.edit.film.negative;
+        let linear = self.trace(encoder, image, shot);
+        let density =
+            self.develop
+                .develop(&self.gpu, encoder, image.extent, &linear, film, shot.edge());
         self.gpu.mark(encoder, "density");
         image.density.keep(key, density.clone());
         density
     }
 
     /// The light that reaches the film, after the adjustments and the lens.
-    fn trace(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        image: &Image,
-        edit: &Edit,
-        frame_size: [u32; 2],
-        lens_light: Option<&LensLight>,
-    ) -> Light {
+    fn trace(&self, encoder: &mut wgpu::CommandEncoder, image: &Image, shot: &Shot) -> Light {
+        let edit = shot.edit;
         // Film exposure restores highlights too: both controls set how much light the film gets.
         let exposure = edit.adjust.light[0] + edit.film.negative.exposure as f32;
         let graded = self.develop.grade(
@@ -784,7 +839,14 @@ impl Pipeline {
         }
         let traced = self.gpu.linear(image.extent);
         self.lens.apply(
-            &self.gpu, encoder, image, &graded, frame_size, effects, lens_light, &traced,
+            &self.gpu,
+            encoder,
+            image,
+            &graded,
+            shot.frame_size,
+            effects,
+            shot.lens_light,
+            &traced,
         );
         self.gpu.mark(encoder, "lens");
         traced

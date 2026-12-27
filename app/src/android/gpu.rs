@@ -486,10 +486,10 @@ impl Renderer {
             engine.queue().present(texture);
         }
         self.timing
-            .add(grain, scene.page.is_some(), film, engine.stages());
+            .add(live || scene.page.is_some(), grain, film, engine.stages());
         if grain != Grain::Stopped
             && let Some(touched) = self.touched.take()
-            && grain == Grain::Live
+            && live
         {
             self.timing.touch.push((now() - touched) * 1000.0);
         }
@@ -510,14 +510,14 @@ struct Timing {
 }
 
 impl Timing {
-    fn add(&mut self, grain: Grain, page: bool, film: Duration, stages: &[(&'static str, f64)]) {
+    fn add(&mut self, moving: bool, grain: Grain, film: Duration, stages: &[(&'static str, f64)]) {
         const STILL: Duration = Duration::from_millis(100);
         let now = Instant::now();
         if self.last.is_some_and(|last| now - last > STILL) {
             self.report();
         }
         let film = film.as_secs_f64() * 1000.0;
-        if grain == Grain::Live || page {
+        if moving && grain != Grain::Stopped {
             if let Some(last) = self.last.replace(now) {
                 self.interval.push((now - last).as_secs_f64() * 1000.0);
             }

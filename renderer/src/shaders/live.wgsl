@@ -40,8 +40,8 @@ struct Live {
 // The grain by density: the RMS for the new settings, their black offsets, then the RMS for the
 // cached plate.
 @group(0) @binding(5) var<storage, read> grain: array<vec4<f32>, 768>;
-@group(0) @binding(6) var rgb: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(7) var<storage, read> print_curves: array<vec4<f32>, 256>;
+@group(0) @binding(10) var rgb: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(11) var<storage, read> print_curves: array<vec4<f32>, 256>;
 
 // Matches print_tone in optics.wgsl.
 fn print_tone(scan: vec3<f32>) -> vec3<f32> {
@@ -109,7 +109,7 @@ fn redevelop_density(@builtin(global_invocation_id) at: vec3<u32>) {
     scan(point, before, after, contrast, grain_at(after, 256u));
 }
 
-@group(0) @binding(8) var net_density: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var net_density: texture_storage_2d<rgba16float, write>;
 
 // The same, but leaves the negative for a print. Matches read_density in optics.wgsl.
 @compute @workgroup_size(8, 8)

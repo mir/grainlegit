@@ -1327,6 +1327,66 @@ fn wool_from_afar() {
 }
 
 #[test]
+fn a_new_print_of_the_same_negative_has_exact_grain() {
+    let film = metal();
+    let size = [96, 64];
+    let rgba = flat(size, |x, y| [(2 * x) as u8, (3 * y) as u8, 120]);
+    let whole = [0, 0, size[0], size[1]];
+    let mut edit = filmed("portra-400");
+    edit.film.clouds.grain = 2.0;
+    edit.film.scan.grain_colour = 0.4;
+    edit.film.print.paper = place("cinema");
+    let upload = || film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+    let mut image = upload();
+    image.interactive = true;
+    let mut live = |edit: &Edit| {
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        film.encode_live(&mut encoder, &mut image, edit, size, SEED, None)
+            .unwrap()
+    };
+    assert!(live(&edit), "nothing to print again yet");
+    film.read_rgb(&mut image, &edit, size, SEED, whole, None)
+        .unwrap();
+
+    let mut printed = edit;
+    printed.film.print.paper_contrast = 0.5;
+    let mut live = |edit: &Edit| {
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        film.encode_live(&mut encoder, &mut image, edit, size, SEED, None)
+            .unwrap()
+    };
+    assert!(!live(&printed), "a print of the same negative is exact");
+    let again = film
+        .read_rgb(&mut image, &printed, size, SEED, whole, None)
+        .unwrap();
+    let anew = film
+        .read_rgb(&mut upload(), &printed, size, SEED, whole, None)
+        .unwrap();
+    assert!(again == anew);
+
+    // Everything before the print needs another negative.
+    let changes: [fn(&mut Edit); 4] = [
+        |edit| edit.film.negative.exposure = 0.5,
+        |edit| edit.film.clouds.grain_size = 1.5,
+        |edit| edit.film.scan.grain_tone = 0.5,
+        |edit| edit.adjust.light[0] = 0.5,
+    ];
+    for change in changes {
+        let mut other = printed;
+        change(&mut other);
+        film.read_rgb(&mut image, &printed, size, SEED, whole, None)
+            .unwrap();
+        let kept = film
+            .read_rgb(&mut image, &other, size, SEED, whole, None)
+            .unwrap();
+        let anew = film
+            .read_rgb(&mut upload(), &other, size, SEED, whole, None)
+            .unwrap();
+        assert!(kept == anew && kept != again);
+    }
+}
+
+#[test]
 fn only_cloth_wrinkles() {
     let film = metal();
     let size = [480, 360];
