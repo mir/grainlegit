@@ -85,6 +85,11 @@ impl Scroll {
     pub fn moving(&self) -> bool {
         self.velocity != 0.0
     }
+
+    /// Whether it goes faster than this, in pixels a second.
+    pub fn faster(&self, speed: f32) -> bool {
+        self.velocity.abs() > speed
+    }
 }
 
 #[cfg(test)]
