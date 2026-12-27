@@ -1,7 +1,7 @@
-//! The faults of a lens: falloff, glow, haze, softness, warmth and ghosts.
+//! The faults of a lens: falloff, glow, haze, softness and warmth.
 
 use crate::edit::{LensEffects, softness_radius};
-use crate::gpu::{Gpu, Kernel, LINEAR, entry, sample, storage, uniform, write};
+use crate::gpu::{Gpu, Kernel, LINEAR, entry, sample, uniform, write};
 use crate::pipeline::Image;
 use bytemuck::{Pod, Zeroable};
 use wgpu::{BindingResource as Resource, TextureFormat, TextureUsages as Usage};
@@ -16,12 +16,10 @@ struct LensUniform {
     frame_size: [u32; 2],
     effects: LensEffects,
     radius: f32,
-    unused: [f32; 2],
 }
 
 pub struct LensLight {
     glow: wgpu::TextureView,
-    highlight: wgpu::Buffer,
     /// Light scattered over the frame, for the haze.
     veil: wgpu::TextureView,
 }
@@ -31,9 +29,7 @@ pub struct LensPipeline {
     veil: Kernel,
     glow_x: Kernel,
     glow_y: Kernel,
-    find_highlight: Kernel,
     apply: Kernel,
-    empty_highlight: wgpu::Buffer,
 }
 
 impl LensPipeline {
@@ -52,12 +48,6 @@ impl LensPipeline {
             ),
             glow_x: Kernel::new(gpu, &shader, "glow_x", &map),
             glow_y: Kernel::new(gpu, &shader, "glow_y", &map),
-            find_highlight: Kernel::new(
-                gpu,
-                &shader,
-                "find_highlight",
-                &[(0, sample(false)), (6, storage(false))],
-            ),
             apply: Kernel::new(
                 gpu,
                 &shader,
@@ -67,17 +57,10 @@ impl LensPipeline {
                     (1, write(LINEAR)),
                     (2, uniform(size_of::<LensUniform>(), false)),
                     (3, sample(true)),
-                    (4, storage(true)),
                     (7, sampler_type),
                     (8, sample(true)),
                 ],
             ),
-            empty_highlight: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("no lens highlight"),
-                size: 16,
-                usage: wgpu::BufferUsages::STORAGE,
-                mapped_at_creation: false,
-            }),
         }
     }
 
@@ -121,25 +104,6 @@ impl LensPipeline {
                 ],
             );
         }
-        let highlight = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("brightest lens highlight"),
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        self.find_highlight.run(
-            gpu,
-            encoder,
-            wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            &[
-                entry(0, Resource::TextureView(&overview)),
-                entry(6, highlight.as_entire_binding()),
-            ],
-        );
         let veil = {
             // Each step averages four by four pixels, so no light falls between the samples.
             let mut light = overview;
@@ -171,11 +135,7 @@ impl LensPipeline {
             );
             veil
         };
-        LensLight {
-            glow,
-            highlight,
-            veil,
-        }
+        LensLight { glow, veil }
     }
 
     /// Puts the faults of the lens on a `source` in linear light.
@@ -196,12 +156,8 @@ impl LensPipeline {
             frame_size,
             effects,
             radius: softness_radius(frame_size),
-            unused: [0.0; 2],
         });
-        let (glow, highlight, veil) = light
-            .map_or((source, &self.empty_highlight, source), |light| {
-                (&light.glow, &light.highlight, &light.veil)
-            });
+        let (glow, veil) = light.map_or((source, source), |light| (&light.glow, &light.veil));
         self.apply.run(
             gpu,
             encoder,
@@ -211,7 +167,6 @@ impl LensPipeline {
                 entry(1, Resource::TextureView(output)),
                 entry(2, params.as_entire_binding()),
                 entry(3, Resource::TextureView(glow)),
-                entry(4, highlight.as_entire_binding()),
                 entry(7, Resource::Sampler(&gpu.smooth)),
                 entry(8, Resource::TextureView(veil)),
             ],

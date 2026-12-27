@@ -28,6 +28,7 @@ mod present;
 mod printer;
 mod settings;
 mod source;
+mod table;
 mod timer;
 pub mod trace;
 pub mod tune;
@@ -46,10 +47,11 @@ pub use film::{CloseUp, Developed, Export, Film, Pixels, Subject, Tile};
 pub use gain::Gain;
 pub use gpu::interrupt;
 pub use memo::Memo;
-pub use mount::{BorderStyle, FOLDS, GROUNDS, Mount, Region};
+pub use mount::{BorderStyle, FOLDS, Mount, Region};
 pub use paper::{PAPERS, Paper};
 pub use present::View;
 pub use settings::{
     Clouds, FILTERS, Filter, Making, Negative, Printing, Scan, Settings, Stock, negative_stocks,
 };
+pub use table::Table;
 pub use white_balance::{Sample, white_balance};

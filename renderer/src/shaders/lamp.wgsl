@@ -31,6 +31,8 @@ struct Lamp {
     scale: f32,
     turn: f32,
     salt: u32,
+    // How much of this light there is on the sheet.
+    share: f32,
 }
 
 @group(0) @binding(5) var<uniform> lamp: Lamp;

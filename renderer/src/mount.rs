@@ -14,6 +14,7 @@ use crate::layers::{self, Layers, Scene};
 use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
 use crate::settings::Printing;
+use crate::table::Table;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
@@ -21,38 +22,49 @@ use serde::{Deserialize, Serialize};
 pub const FOLDS: [&str; 4] = ["None", "Half", "Quarter", "Diagonal"];
 const DIAGONAL: u32 = 3;
 
-/// What a print can lie on: a name and its sRGB code values. [Mount::ground] is the place here.
-pub const GROUNDS: [(&str, [u8; 3]); 3] = [
-    ("Off-white", [233, 230, 223]),
-    ("White", [255, 255, 255]),
-    ("Dark", [43, 40, 38]),
-];
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Mount {
+    /// Each number is another piece of the same paper or cloth, with wrinkles, threads, ripples and
+    /// strokes of the brush of its own.
+    pub sheet: u32,
     /// Width of the border, in millimetres. Without one, there is no edge and no table either, and
     /// folds only show in the picture.
     pub border: f64,
     /// Whether the border shows how the print was made: the clear film in a filed carrier, or the
     /// strokes of the brush that coated the sheet. Only for papers with a [BorderStyle].
     pub exposed: bool,
+    /// How much it was handled, 1 for the usual: how many short tears and rubbed places its sides
+    /// have, and how far its corners are bent. Each number of `handled` does it in other places.
+    pub handling: f64,
+    pub handled: u32,
     /// How it is folded, as a place in [FOLDS]. Each number of `folded` misses in its own way.
     pub folds: u32,
     pub folded: u32,
     /// How many big tears it has. Each number of `torn` places and shapes them differently.
     pub tears: u32,
     pub torn: u32,
+    /// How far they reach, 1 for the usual.
+    pub tear_length: f64,
+    /// How far they gape, and how much of the inside of a stiff sheet shows beside them.
+    pub tear_width: f64,
+    pub torn_edge: f64,
+    /// How far its corners are bent, for how much it was handled.
+    pub corners: f64,
     /// How thick a fold is, 1 for the material's own, and how worn, from fresh (0) to torn (1).
     pub thickness: f64,
     pub wear: f64,
-    /// What it lies on, as a place in [GROUNDS].
-    pub ground: u32,
+    /// What it lies on.
+    pub table: Table,
     /// Whether a print without a border or folds also lies beside the lamp, where dust and slight
     /// marks show on it.
     pub lit: bool,
-    /// How much dust and how many scratches it has there, 1 for the usual.
+    /// How much of that light there is, from the even light of a picture (0) to all of it (1).
+    pub light: f64,
+    /// How much dust and how many scratches it has there, 1 for the usual. Each number of `dusted`
+    /// puts them, the bent corners and the lamp elsewhere.
     pub dust: f64,
+    pub dusted: u32,
     /// How it was kept, as a place in [age::AGING]. Each number of `aging_turn` damages it elsewhere.
     pub aging: u32,
     pub aging_turn: u32,
@@ -68,17 +80,26 @@ pub struct Mount {
 impl Default for Mount {
     fn default() -> Self {
         Self {
+            sheet: 0,
             border: 0.0,
             exposed: false,
+            handling: 1.0,
+            handled: 0,
             folds: 0,
             folded: 0,
             tears: 0,
             torn: 0,
+            tear_length: 1.0,
+            tear_width: 1.0,
+            torn_edge: 1.0,
+            corners: 1.0,
             thickness: 1.0,
             wear: 0.35,
-            ground: 0,
+            table: Table::default(),
             lit: false,
+            light: 1.0,
             dust: 1.0,
+            dusted: 0,
             aging: 0,
             aging_turn: 0,
             age: 0.5,
@@ -86,6 +107,13 @@ impl Default for Mount {
             #[cfg(test)]
             swatch: 0.0,
         }
+    }
+}
+
+impl Mount {
+    /// The seed of the sheet of a photo, and of what is on it in all places.
+    pub(crate) fn sheet_seed(&self, seed: u64) -> u64 {
+        seed ^ u64::from(self.sheet).wrapping_mul(0x9e37_79b9_7f4a_7c15)
     }
 }
 
@@ -116,6 +144,8 @@ impl Kind {
     }
 }
 
+/// The thinnest fold, compared with the material's own.
+const FINEST: f64 = 0.25;
 /// Table that shows around a sheet, for its shadow and its loose threads.
 const TABLE: f64 = 7.0;
 /// The widest border that the app offers.
@@ -151,6 +181,11 @@ impl Printing {
     /// Whether its sheet keeps a fold.
     pub fn creases(&self) -> bool {
         paper(self).is_some_and(|paper| kind(paper) != Kind::Wool)
+    }
+
+    /// Whether its corners stay bent, and a tear shows its inside. Cloth is limp and does neither.
+    pub fn stiff(&self) -> bool {
+        paper(self).is_some_and(|paper| !kind(paper).stretches())
     }
 
     /// The ways of [age::AGING] in which it gets old, besides none. Gelatin on a smooth base sticks and
@@ -329,7 +364,7 @@ pub struct Params {
     upright: u32,
     exposed: u32,
     limp: u32,
-    unused: u32,
+    crease: f32,
     marks: [[f32; 4]; MARKS],
     rips: [Rip; RIPS],
 }
@@ -359,6 +394,7 @@ impl Mounting {
         params.inset = [0, 1].map(|i| at[i] as i32 - self.region.origin[i]);
         params.exposed = self.params.exposed;
         params.size = self.params.size;
+        params.lamp = self.lamp.share;
         // The sheet has it already.
         params.relief = 1.0;
     }
@@ -421,16 +457,19 @@ fn diagonal(dice: &mut Dice, [width, height]: [f64; 2], wide: f64) -> [f64; 4] {
     ]
 }
 
-/// The most marks that handling leaves on the sides of a sheet.
-const MARKS: usize = 10;
+/// The most marks that handling leaves on the sides of a sheet, and the most that are usual.
+const MARKS: usize = 15;
+const USUAL_MARKS: usize = 10;
+/// The handling that leaves all of them.
+const WORST: f64 = 3.0;
 /// Kinds of marks. The order is shared with wear.wgsl.
 const TEAR: u32 = 0;
 const RUB: u32 = 1;
 /// Half the length of a rubbed place, in depths. As in wear.wgsl.
 const RUBBED: f64 = 7.0;
 
-/// Up to [MARKS] slight marks on the sides of a sheet: short tears and rubbed places. Each has the
-/// side plus four times the kind, the place along the side, the depth, and the lean. A side below
+/// Up to [MARKS] slight marks on the sides of a sheet: short tears and rubbed places. More handling
+/// adds some to those that there are, and the last one grows out of nothing. Each has the side plus four times the kind, the place along the side, the depth, and the lean. A side below
 /// zero is no mark. Where they are does not depend on the border, so they stay while it grows.
 fn marks(
     dice: &mut Dice,
@@ -438,6 +477,7 @@ fn marks(
     wide: f64,
     sheet: Kind,
     fray: f64,
+    handling: f64,
 ) -> [[f32; 4]; MARKS] {
     let mut marks = [[-1.0; 4]; MARKS];
     // The fringe of cloth is gone already, so its marks begin behind it. None reaches the picture.
@@ -446,10 +486,17 @@ fn marks(
     if room <= 0.0 {
         return marks;
     }
-    let count = (dice.unit() * (MARKS + 1) as f64) as usize;
+    let usual = (dice.unit() * (USUAL_MARKS + 1) as f64).floor();
+    let amount = if handling <= 1.0 {
+        usual * handling.max(0.0)
+    } else {
+        let more = ((handling - 1.0) / (WORST - 1.0)).min(1.0);
+        usual + (MARKS as f64 - usual) * more
+    };
+    let count = amount.ceil() as usize;
     let mut taken: Vec<(u32, f64, f64)> = Vec::new();
     // Two marks in one place look like a mistake. A few more tries find room for most of them.
-    for _ in 0..4 * count {
+    for _ in 0..4 * count.max(usual as usize) {
         if taken.len() == count {
             break;
         }
@@ -473,10 +520,11 @@ fn marks(
         {
             continue;
         }
+        let grown = (amount - taken.len() as f64).min(1.0);
         marks[taken.len()] = [
             f64::from(side + 4 * kind),
             along,
-            fringe + depth.min(room),
+            fringe + grown * depth.min(room),
             lean,
         ]
         .map(|value| value as f32);
@@ -606,9 +654,12 @@ fn rips(
     };
     let mut rips = [none; RIPS];
     let wide = mount.border;
-    if wide <= 0.0 {
+    if wide <= 0.0 || mount.tear_length <= 0.0 {
         return rips;
     }
+    // Shorter ones keep the places of the usual ones.
+    let longest = mount.tear_length.max(1.0);
+    let share = mount.tear_length / longest;
     // They grow with the print, and out of nothing with the border.
     let scale = width.max(height) / USUAL_SIZE;
     let grown = (wide / NARROW).min(1.0);
@@ -621,7 +672,7 @@ fn rips(
             let upright = dice.unit() * (width + height) < height;
             let side = 2 * u32::from(dice.unit() < 0.5) + u32::from(!upright);
             let along = if upright { height } else { width } * dice.between(0.06, 0.94);
-            let depth = scale * (13.0 + 35.0 * dice.unit().powf(1.4));
+            let depth = longest * scale * (13.0 + 35.0 * dice.unit().powf(1.4));
             // Its sides still nearly meet, since nothing is missing between them.
             let open = dice.between(0.004, 0.017);
             let [lean, bend] = [dice.miss(0.0, 0.6), dice.miss(0.1, 0.5)];
@@ -655,15 +706,15 @@ fn rips(
                 continue;
             }
             paths.push(own);
-            let depth = (grown * depth + fringe).min(shortest);
+            let depth = (share * grown * depth + fringe).min(shortest);
             rips[index] = Rip {
                 side: side as f32,
                 along: along as f32,
                 depth: depth as f32,
-                half: (open * depth) as f32,
+                half: (mount.tear_width * open * depth) as f32,
                 lean: lean as f32,
                 bend: bend as f32,
-                lip: (grown * lip) as f32,
+                lip: (mount.torn_edge * share * grown * lip) as f32,
                 salt: salt as f32,
             };
             break;
@@ -743,7 +794,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         )
     });
 
-    let mut dice = Dice::new(seed, 0, 1);
+    let mut dice = Dice::new(seed, mount.handled, 1);
     // Up to a ninth of the border off the middle, and up to a quarter of a degree askew. Without a
     // border there is no room for that.
     let moved = [(); 2].map(|()| wide * dice.miss(0.02, 0.11));
@@ -765,7 +816,14 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         _ => (0.0, 0.0),
     };
     let [bend, thick, fray] = body(kind, yarn, film);
-    let mut marks = marks(&mut Dice::new(seed, 0, 9), size, wide, kind, fray);
+    let mut marks = marks(
+        &mut Dice::new(seed, mount.handled, 9),
+        size,
+        wide,
+        kind,
+        fray,
+        mount.handling,
+    );
     let rips = rips(
         &mut Dice::new(seed, mount.torn, 10),
         size,
@@ -774,25 +832,16 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         fray,
     );
     clear(&mut marks, &rips, size, kind);
-    let linear = |code: u8| {
-        let code = f32::from(code) / 255.0;
-        if code <= 0.04045 {
-            code / 12.92
-        } else {
-            ((code + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let ground = GROUNDS.get(mount.ground as usize).unwrap_or(&GROUNDS[0]).1;
-    let [red, green, blue] = ground.map(linear);
     let exposed = match film.border_style().filter(|_| mount.exposed) {
         None => 0,
         Some(BorderStyle::Carrier) => 1,
         Some(BorderStyle::Brushed) => 2,
     };
     let floats = |values: [f64; 2]| values.map(|value| value as f32);
-    // Each look has folds of its own, and so dust of its own.
-    let mut dust = Dice::new(seed, mount.folded, 20);
-    let seed = seed ^ crate::emulsion::PRINT_SEED_MASK;
+    let mut dust = Dice::new(seed, mount.dusted, 20);
+    // A fold can't get finer than this, and gets flatter instead.
+    let thickness = mount.thickness.clamp(0.0, 4.0);
+    let seed = mount.sheet_seed(seed) ^ crate::emulsion::PRINT_SEED_MASK;
     let params = Params {
         size: floats(size),
         origin: region.origin,
@@ -807,7 +856,7 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         },
         wide: wide as f32,
         wear: mount.wear.clamp(0.0, 1.0) as f32,
-        bend: (bend * mount.thickness.clamp(0.1, 4.0)) as f32,
+        bend: (bend * thickness.max(FINEST)) as f32,
         fray: fray as f32,
         thick: thick as f32,
         relief: film.paper_texture.max(0.0) as f32,
@@ -821,17 +870,23 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         upright: u32::from(size[1] > size[0]),
         exposed,
         limp: u32::from(kind.stretches()),
-        unused: 0,
+        crease: (thickness / FINEST).min(1.0) as f32,
         marks,
         rips,
     };
+    let [red, green, blue] = mount.table.reflects().map(|share| share as f32);
     let ground = [red, green, blue, 0.0];
     let lamp = lamp::Params::new(
         &mut dust,
         size,
         wide,
         &paper.material,
-        mount.dust,
+        lamp::Amounts {
+            dust: mount.dust,
+            handling: mount.handling,
+            corners: mount.corners,
+            light: mount.light,
+        },
         ground,
         core(kind),
     );
@@ -920,10 +975,10 @@ mod tests {
             (Kind::Wool, 2.2),
         ];
         for (sheet, fray) in sheets {
-            let mut counts = [0; MARKS + 1];
+            let mut counts = [0; USUAL_MARKS + 1];
             let mut kinds = [0; 2];
             for seed in 0..2000 {
-                let of = |wide| marks(&mut Dice::new(seed, 0, 9), size, wide, sheet, fray);
+                let of = |wide| marks(&mut Dice::new(seed, 0, 9), size, wide, sheet, fray, 1.0);
                 let found = of(12.0);
                 let found: Vec<_> = found.iter().filter(|mark| mark[0] >= 0.0).collect();
                 counts[found.len()] += 1;
@@ -946,6 +1001,51 @@ mod tests {
             }
             assert!(counts.iter().all(|&count| count > 100), "{counts:?}");
             assert!(kinds.iter().all(|&count| count > 4000), "{kinds:?}");
+        }
+    }
+
+    #[test]
+    fn handling_adds_marks_and_keeps_those_that_there_are() {
+        for seed in 0..500 {
+            let of = |handling: f64| {
+                let dice = &mut Dice::new(seed, 0, 9);
+                let marks = marks(dice, [254.0, 169.0], 12.0, Kind::Plastic, 0.0, handling);
+                marks.into_iter().filter(|mark| mark[0] >= 0.0).collect()
+            };
+            let mut before: Vec<[f32; 4]> = of(0.0);
+            assert!(before.is_empty());
+            for step in 1..=60 {
+                let now = of(f64::from(step) / 20.0);
+                assert!(now.len() >= before.len());
+                for (old, new) in before.iter().zip(&now) {
+                    assert_eq!(old[..2], new[..2]);
+                    // None appears at once: a step adds at most a part of one.
+                    assert!(old[2] <= new[2] && new[2] - old[2] < 3.0, "{old:?} {new:?}");
+                }
+                before = now;
+            }
+            assert!(before.len() > 10, "{}", before.len());
+        }
+    }
+
+    #[test]
+    fn a_shorter_tear_stays_in_its_place() {
+        for torn in 0..200 {
+            let of = |tear_length| {
+                let mount = Mount {
+                    border: 12.0,
+                    tears: 3,
+                    tear_length,
+                    ..Mount::default()
+                };
+                let dice = &mut Dice::new(5, torn, 10);
+                rips(dice, [254.0, 169.0], &mount, Kind::Rag, 0.0)
+            };
+            assert!(of(0.0).iter().all(|rip| rip.side < 0.0));
+            for (short, long) in of(0.3).iter().zip(of(1.0)).take(3) {
+                assert_eq!((short.side, short.along), (long.side, long.along));
+                assert!(short.depth < 0.4 * long.depth);
+            }
         }
     }
 
@@ -1017,8 +1117,14 @@ mod tests {
                             ..Mount::default()
                         };
                         let rips = rips(&mut Dice::new(5, torn, 10), size, &mount, sheet, 2.0);
-                        let mut marks =
-                            marks(&mut Dice::new(torn.into(), 0, 9), size, border, sheet, 2.0);
+                        let mut marks = marks(
+                            &mut Dice::new(torn.into(), 0, 9),
+                            size,
+                            border,
+                            sheet,
+                            2.0,
+                            1.0,
+                        );
                         clear(&mut marks, &rips, size, sheet);
                         let big = rips.map(|rip| {
                             let at = [rip.side, rip.along, rip.depth, rip.lean, rip.bend];
@@ -1091,6 +1197,7 @@ mod tests {
                 12.0,
                 sheet,
                 1.5,
+                1.0,
             );
             for kind in [TEAR, RUB] {
                 let shown = |mark: &&[f32; 4]| {

@@ -83,9 +83,6 @@ const VEIL: f32 = 0.35;
 const SOFTNESS_GAIN: f32 = 1.5;
 /// At this strength, colours are gone before the corners, or three times as strong there.
 const SATURATION_GAIN: f32 = 2.0;
-const GHOST_GAIN: f32 = 3.0;
-/// How much larger ghosts are at full strength.
-const GHOST_GROWTH: f32 = 0.8;
 
 /// Unit of the blur of the corners, in pixels of the frame.
 pub fn softness_radius([width, height]: [u32; 2]) -> f32 {
@@ -103,7 +100,6 @@ pub struct Lens {
     pub softness: f32,
     pub warmth: f32,
     pub saturation: f32,
-    pub ghosts: f32,
 }
 
 impl Default for Lens {
@@ -116,7 +112,6 @@ impl Default for Lens {
             softness: 0.0,
             warmth: 0.0,
             saturation: 0.0,
-            ghosts: 0.0,
         }
     }
 }
@@ -130,14 +125,12 @@ pub struct LensEffects {
     pub softness: f32,
     pub warmth: f32,
     pub saturation: f32,
-    pub ghosts: f32,
     pub centre_softness: f32,
-    pub ghost_growth: f32,
 }
 
 impl LensEffects {
     pub fn needs_light(self) -> bool {
-        self.glow > 0.0 || self.ghosts > 0.0 || self.haze > 0.0
+        self.glow > 0.0 || self.haze > 0.0
     }
 }
 
@@ -155,7 +148,6 @@ impl Lens {
     /// All faults but the glow last until f/5.6.
     pub fn effects(self) -> LensEffects {
         let residual = self.residual();
-        let ghosts = self.ghosts.clamp(0.0, 1.0) * residual;
         let soft = self.softness.clamp(0.0, 1.0);
         let softness = soft * residual * (1.0 + SOFTNESS_GAIN * soft);
         LensEffects {
@@ -165,9 +157,7 @@ impl Lens {
             softness,
             warmth: self.warmth.clamp(-1.0, 1.0) * residual,
             saturation: SATURATION_GAIN * (self.saturation.clamp(-1.0, 1.0) * residual),
-            ghosts: GHOST_GAIN * ghosts,
             centre_softness: CENTRE_SOFTNESS * softness * residual,
-            ghost_growth: GHOST_GROWTH * ghosts,
         }
     }
 }

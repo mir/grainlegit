@@ -54,7 +54,8 @@ struct Print {
     size: vec2<f32>,
     // How widely the room around the lamp is lit, as a slope squared.
     glow: f32,
-    unused: f32,
+    // How much of the light is that of a lamp beside the sheet.
+    lamp: f32,
 }
 
 @group(0) @binding(0) var negative: texture_2d<f32>;

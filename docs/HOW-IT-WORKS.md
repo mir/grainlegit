@@ -33,12 +33,12 @@ The preview and the full-size export use the same renderer and the same clouds. 
 
 | Film | Where the strength of its grain comes from |
 | --- | --- |
-| **Kodak Ektar 100** | Measured on two film scans |
-| **Kodak Gold 200** | Measured on raw captures of negatives |
-| **Kodak Vision3 500T** | Kodak's granularity curves |
-| **Fujicolor Superia X-TRA 400** | Fujifilm's published granularity |
-| **Kodak Portra 160, 400, 800** and **UltraMax 400** | Estimated from Kodak's Print Grain Index |
-| **Kodak Tri-X 400**, **T-Max 400**, **T-Max P3200** | Kodak's published granularity |
+| **Ektar 100** | Measured on two film scans |
+| **Gold 200** | Measured on raw captures of negatives |
+| **Vision3 500T** | Kodak's granularity curves |
+| **Superia X-TRA 400** | Fujifilm's published granularity |
+| **Portra 160, 400, 800** and **UltraMax 400** | Estimated from Kodak's Print Grain Index |
+| **Tri-X 400**, **T-Max 400**, **T-Max P3200** | Kodak's published granularity |
 
 The [calibration notes](../profiles/grain-calibration.md) have the numbers, sources and method.
 
@@ -147,7 +147,6 @@ A perfect lens sends all the light from one point of the scene to one point on t
 | **Haze** | Stray light spreads over the whole picture and lifts the blacks. It comes from the scene, so a bright sky washes out shadows and a night street stays dark. |
 | **Softness** | Rays from the edge of the glass miss the focus. Corners blur most. |
 | **Saturation**, **Warmth** | Change colour towards the edges. |
-| **Ghosts** | Discs opposite the brightest highlight. They start at zero, and grow with the slider. |
 
 At f/5.6 the default lens is completely clean.
 
@@ -187,7 +186,7 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 
 | Control | What it does |
 | --- | --- |
-| **Paper** | The sheet. Its **Strength** goes from the bare scan to 150%. |
+| **Material** | The paper or cloth of the sheet. Its **Strength** goes from the bare scan to 150%. |
 | **Contrast** | The grade of the paper. On **Fibre** it goes from 00 over 2 in the middle to 5. Middle grey stays where it is. |
 | **Brightness** | How long the enlarger's lamp is on. Less light makes a brighter print. |
 | **Blacks** | From deep to faded. |
@@ -245,9 +244,9 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a clean cut edge with a rubbed spot, dust and a few hairs. Platinum has a soft, ragged edge and a gently bent corner. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](readme/lamp-corners.webp)
 
-A print is an object, and it can look like one. **Border** in the Table tab leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Every look but Clean comes with a border, at the middle of the slider. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+A print is an object, and it can look like one. **Border** in the Table tab leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Most looks come with a border, at the middle of the slider. Vivid, Cinema and Portrait are cut to the picture. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
 
-A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. **Dust & scratches** sets how much there is, and the rest has no sliders. Prints that you saved before keep their old light until you tap **Older light**.
+A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. **Dust & scratches** and **Wear marks** set how much there is. Each look has its own amount, and some have none. Prints that you saved before keep their old light until you tap **Older light**.
 
 What the edge looks like depends on the sheet:
 
@@ -256,15 +255,28 @@ What the edge looks like depends on the sheet:
 - **Cotton and linen** fray. Close to the cut, the threads beside it fall out. Those across it stay as a fringe: they lean together in clumps and come undone at their ends. Here and there a long one came out and curls beside the edge.
 - **Wool** hardly frays. A mist of short fibres softens its edge, and a few longer hairs stick out.
 
-The sides also show that the print was handled, with up to ten short tears and rubbed places. Paper parts into its layers beside a tear, and where it is rubbed, its inside shows. Cloth tears along its threads and loses more of them where it is worn, and wool wears back. The seed of the photo decides how many there are and where, so they stay the same for a photo. They never reach the picture.
+The sides also show that the print was handled, with up to ten short tears and rubbed places. Paper parts into its layers beside a tear, and where it is rubbed, its inside shows. Cloth tears along its threads and loses more of them where it is worn, and wool wears back. **Wear marks** sets how many there are, up to fifteen, and how far the corners are bent. **Bent corners** changes the corners alone. Cloth is too limp for them. More of them join those that are there. They never reach the picture.
 
-**Big tears** do. The slider sets how many there are, from none to four, and a border that you add to a photo without a look comes with one. Every stop that you pass, and every new drag, tears the sheet in other places and other ways, so move it until you like them. Tears never cross each other. They stay as you leave them. Paper tears along a ragged line and shows its inside on the side that was pulled. The others stretch before they give way, and stay open. Linen and cotton tear along their threads, and now and then cross to another one close by. Broken threads hang into the gap, and near its end some still hold. Wool is felted, so no thread leads the tear, and loose fibres reach across it. Past the end of the tear, the pull leaves a few soft, uneven creases, though hardly any in wool.
+Every tap on a look makes another print on another sheet: wrinkles, threads, ripples and brush strokes are new, and marks, dust, tears, bent corners, folds and the damage of years are in other places. The grain of the film stays, since the negative is the same. A tap on the look that you already have changes nothing else, and undo brings the last print back. In between, all of it stays where it is, also while you move a slider.
+
+**Big tears** do. The slider sets how many there are, from none to four, **Tear depth** how far they reach into the print, **Tear width** how far they gape, and **Torn edge** how much of the inside of paper shows beside them. Cloth has no such edge. A border that you add to a photo without a look comes with one. Every stop that you pass, and every new drag, tears the sheet in other places and other ways, so move it until you like them. Tears never cross each other. They stay as you leave them. Paper tears along a ragged line and shows its inside on the side that was pulled. The others stretch before they give way, and stay open. Linen and cotton tear along their threads, and now and then cross to another one close by. Broken threads hang into the gap, and near its end some still hold. Wool is felted, so no thread leads the tear, and loose fibres reach across it. Past the end of the tear, the pull leaves a few soft, uneven creases, though hardly any in wool.
 
 Nothing is missing from torn paper, so the two sides of a tear nearly meet. But what held the sheet flat is gone. Each side curls by itself, like paper that was on a roll, and catches the light in its own way. Stiff paper curls most, and wool hardly does.
 
-While you move **Border**, a small picture shows a corner of the sheet, always with a tear and a rubbed place, so you see what they look like on it. Your print has its own. **Big tears** shows a tear, and the sliders for folds show a fold, from close by.
+While you move **Border**, a small picture shows a corner of the sheet, with a tear and a rubbed place if the print has wear marks. Your print has its own. **Big tears** shows a tear, and the sliders for folds show a fold, from close by.
 
 **Border style** shows how the print was made. On fibre paper, it is the black line of a film carrier that was filed open, so that light passed the clear film around the picture. On platinum paper, it is the strokes of the brush that coated the sheet.
+
+**Behind** is the table that the print lies on. It is off-white at first.
+
+| Control | What it does |
+| --- | --- |
+| **Brightness** | From black to white. |
+| **Temperature** | From a cool grey over a plain one to a warm one. |
+| **Colour** | How much colour is in it, from none to a strong paint. |
+| **Hue** | Which colour that is. It waits until there is some **Colour**. |
+
+The slider shows the colours that you can get. Like the border, the table stays when you choose another look.
 
 **Folds** has a fold in half, one in quarters, and a random diagonal one, which mostly takes off a corner. Choose the same fold again to get another one. Every sheet but wool can be folded.
 
@@ -364,7 +376,8 @@ Measured on a Xiaomi 17 Ultra with synthetic photos and simulated fingers, durin
 | The simulated print, on colour paper | 0.8 ms of GPU time per frame |
 | The Print size slider* on Platinum, which makes a new sheet of fibres at each step | about 60 frames per second, with 9 ms of GPU time per frame for the print |
 | Saving a 19.5 MP photo on Platinum | 1.8 s |
-| Strength of a look*, which forms new grain at each step | about 97 frames per second |
+| Strength of a look on paper, with its border and wear | 7.8 ms for a usual frame, and up to 26 ms when the sheet changes |
+| The same on cotton | 12 ms, and up to 45 ms |
 | Exact grain after you tap a look | 21–32 ms |
 | Final grain after you let go of a slider | about 0.14 s |
 | First render of an opened 50 MP photo | 17–22 ms |

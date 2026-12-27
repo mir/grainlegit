@@ -84,7 +84,7 @@ impl Stage {
         // Without its border, which has scenarios of its own.
         let natural = Edit::plain().with_look(natural);
         ui.state
-            .commit(natural.with(Tool::Border, 0.0).with(Tool::Tears, 1.0));
+            .commit(natural.with(Tool::Border, 0.0).with(Tool::Dust, 1.0));
         for frame in 0..200 {
             ui.tick(f64::from(frame) * 0.016);
         }

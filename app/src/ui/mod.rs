@@ -54,7 +54,6 @@ pub enum Action {
     BorderStyle,
     /// Lays the picture on its sheet again, a little differently.
     Fold(u32),
-    Ground(u32),
     Aging(u32),
     Ratio(usize),
     CropTool(Tool),

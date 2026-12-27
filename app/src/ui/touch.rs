@@ -74,8 +74,6 @@ impl Ui {
                     }
                 }
             }
-        } else if tool == Tool::LookStrength {
-            self.state.set_look_strength(value);
         } else if tool == Tool::Tears {
             // There are only whole tears. Each stop that the thumb passes makes others.
             let count = value.round();

@@ -622,7 +622,6 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             aperture: 1.4,
             glow: 0.3,
             softness: 0.35,
-            ghosts: 1.0,
             ..Default::default()
         };
         let open = render(lens);
@@ -636,10 +635,6 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
         assert!(
             pixel(&open, 197, 133)[0] > 77,
             "glow should spill outside the lamp"
-        );
-        assert!(
-            pixel(&open, 610, 420)[1] > 86,
-            "the ghost should appear opposite the lamp"
         );
         assert!(pixel(&open, 814, 554)[0] < 185, "the corners should soften");
         assert_eq!(pixel(&open, width / 2, height / 2), [72; 3]);
@@ -1709,7 +1704,6 @@ fn film_and_lens_effects_match_across_tiles() {
         softness: 1.0,
         warmth: 0.3,
         saturation: -0.3,
-        ghosts: 1.0,
     };
     let mut full = film.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
     full.gain = gain([0, 0]);
@@ -1812,7 +1806,6 @@ fn a_closed_lens_has_no_faults() {
         haze: 0.12,
         softness: 1.0,
         saturation: -1.0,
-        ghosts: 1.0,
         ..Lens::default()
     };
     assert!(edit.lens_effects() != Default::default());

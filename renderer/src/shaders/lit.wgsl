@@ -18,7 +18,7 @@ fn surface(point: vec2<i32>, picture: vec3<f32>) -> vec3<f32> {
 fn finished(point: vec2<i32>, print: vec3<f32>) -> vec3<f32> {
     let light = to_linear(print) * textureLoad(sheet, point, 0).rgb + textureLoad(state, point, 0).rgb;
     let room = 1.0 - KNEE;
-    let bright = KNEE + room * (1.0 - exp(-(light - KNEE) / room));
+    let bright = mix(light, KNEE + room * (1.0 - exp(-(light - KNEE) / room)), info.lamp);
     return to_srgb(clamp(select(light, bright, light > vec3(KNEE)), vec3(0.0), vec3(1.0)));
 }
 

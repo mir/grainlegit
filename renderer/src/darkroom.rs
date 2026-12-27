@@ -398,7 +398,8 @@ pub struct Params {
     pitch: f32,
     pub size: [f32; 2],
     glow: f32,
-    unused: f32,
+    /// How much of the light is that of a lamp beside the sheet.
+    pub lamp: f32,
 }
 
 pub struct Print {
@@ -632,7 +633,7 @@ pub fn print(edge: u32, settings: &Printing) -> Option<Print> {
             film_scale: (1.0 / (enlarger::REACH[1] - enlarger::REACH[0])) as f32,
             relief: settings.paper_texture.max(0.0) as f32,
             glow: GLOW as f32,
-            unused: 0.0,
+            lamp: 1.0,
             wick: wick(edge, settings, paper).map(|value| value as f32),
             inset: [0; 2],
             exposed: 0,

@@ -79,11 +79,11 @@ CURVES = {
 # 48 µm aperture. Everything else is an estimate: the cloud sizes in µm, the share of coarse
 # clouds, the tone curve, and how much red, green and blue light counts.
 MONO = [
-    {"id": "tri-x-400", "name": "Kodak Tri-X 400", "rms": 17, "clouds": (2.3, 4.4, 0.24),
+    {"id": "tri-x-400", "name": "Tri-X 400", "rms": 17, "clouds": (2.3, 4.4, 0.24),
      "curve": (1.55, 0.30, 0.80), "spectrum": (0.30, 0.45, 0.25)},
-    {"id": "t-max-400", "name": "Kodak T-Max 400", "rms": 10, "clouds": (1.7, 3.2, 0.16),
+    {"id": "t-max-400", "name": "T-Max 400", "rms": 10, "clouds": (1.7, 3.2, 0.16),
      "curve": (1.55, 0.25, 0.85), "spectrum": (0.27, 0.50, 0.23)},
-    {"id": "t-max-p3200", "name": "Kodak T-Max P3200", "rms": 18, "clouds": (2.8, 5.4, 0.30),
+    {"id": "t-max-p3200", "name": "T-Max P3200", "rms": 18, "clouds": (2.8, 5.4, 0.30),
      "curve": (1.55, 0.36, 0.75), "spectrum": (0.33, 0.43, 0.24)},
 ]
 # The three layers of the model carry the same picture and are mixed by their luma into one grain,

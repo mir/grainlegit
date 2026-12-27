@@ -2,7 +2,7 @@
 
 use crate::edit::{Edit, FORMATS, Tool, making, paper_name, sheet_title, stock_name};
 use crate::state::Sheet;
-use grainlegit_renderer::{AGING, BorderStyle, FILTERS, FOLDS, GROUNDS};
+use grainlegit_renderer::{AGING, BorderStyle, FILTERS, FOLDS};
 
 /// The tabs, in the order in which a photo passes them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +30,7 @@ pub enum Section {
     Tones,
     Texture,
     Border,
+    Behind,
     Folds,
     Age,
 }
@@ -51,7 +52,12 @@ impl Panel {
             Self::Lens => &[Section::Glass, Section::Edges],
             Self::Film => &[Section::Stock, Section::Grain, Section::Clouds],
             Self::Print => &[Section::Paper, Section::Tones, Section::Texture],
-            Self::Table => &[Section::Border, Section::Folds, Section::Age],
+            Self::Table => &[
+                Section::Border,
+                Section::Behind,
+                Section::Folds,
+                Section::Age,
+            ],
         }
     }
 }
@@ -137,7 +143,7 @@ impl Section {
             Self::Glass | Self::Edges => Panel::Lens,
             Self::Stock | Self::Grain | Self::Clouds => Panel::Film,
             Self::Paper | Self::Tones | Self::Texture => Panel::Print,
-            Self::Border | Self::Folds | Self::Age => Panel::Table,
+            Self::Border | Self::Behind | Self::Folds | Self::Age => Panel::Table,
         }
     }
 
@@ -151,11 +157,12 @@ impl Section {
             Self::Stock => "Stock",
             Self::Grain => "Grain",
             Self::Clouds => "Dye clouds",
-            Self::Paper => "Paper",
+            Self::Paper => "Material",
             Self::Tones => "Tones",
             Self::Texture => "Texture",
             Self::Border => "Border",
-            Self::Folds => "Folds & tears",
+            Self::Behind => "Behind",
+            Self::Folds => "Tears & folds",
             Self::Age => "Dust & age",
         }
     }
@@ -169,9 +176,12 @@ impl Section {
         let mono = edit.is_mono();
         let print = edit.native().film.print;
         // Without a sheet, there is nothing to choose but one.
-        let needs_sheet = matches!(self, Self::Texture | Self::Border | Self::Folds | Self::Age);
+        let needs_sheet = matches!(
+            self,
+            Self::Texture | Self::Border | Self::Behind | Self::Folds | Self::Age
+        );
         if needs_sheet && !print.mounts() {
-            return vec![list(Sheet::Paper, "Paper", paper_name(edit.paper))];
+            return vec![list(Sheet::Paper, "Material", paper_name(edit.paper))];
         }
         let mounted = edit.mounted;
         let border = edit.get(Border) > 0.0;
@@ -192,7 +202,7 @@ impl Section {
                 row
             }
             // The usual glow depends on the aperture, so that comes first.
-            Self::Glass => sliders(&[LensAperture, LensGlow, LensHaze, LensGhosts]),
+            Self::Glass => sliders(&[LensAperture, LensGlow, LensHaze]),
             Self::Edges => sliders(&[LensVignette, LensSoftness, LensWarmth, LensSaturation]),
             Self::Stock => {
                 let mut row = vec![
@@ -227,7 +237,7 @@ impl Section {
                 row
             }
             Self::Paper => vec![
-                list(Sheet::Paper, "Paper", paper_name(edit.paper)),
+                list(Sheet::Paper, "Material", paper_name(edit.paper)),
                 slider(edit, PaperStrength).when(edit.paper > 0),
                 slider(edit, PaperSize).when(print.darkroom()),
             ],
@@ -248,7 +258,7 @@ impl Section {
                 // The sheets of cloth have a relief as a whole. The ripples and the tooth of baryta,
                 // or the felt and the fibres of rag, have a height each. What an edit changed can
                 // still be undone.
-                let changed = edit.get(PaperTexture) != PaperTexture.spec().initial;
+                let changed = edit.own(PaperTexture).is_some();
                 if print.wrinkles() || changed {
                     tools.push(PaperTexture);
                 }
@@ -276,18 +286,39 @@ impl Section {
                         ready: border,
                     });
                 }
-                let ground = GROUNDS[mounted.ground as usize].0;
-                row.push(list(Sheet::Ground, "Behind", ground).when(border || folded));
+                row
+            }
+            Self::Behind => {
+                let shows = border || folded;
+                let mut row: Vec<Control> = [TableLight, TableWarmth, TableColour]
+                    .map(|tool| slider(edit, tool).when(shows))
+                    .into();
+                let coloured = edit.get(TableColour) > 0.0;
+                row.push(slider(edit, TableHue).when(shows && coloured));
                 row
             }
             Self::Folds => {
-                let mut row = Vec::new();
+                let torn = border && edit.get(Tears) > 0.0;
+                let reaches = torn && edit.get(TearLength) > 0.0;
+                // The marks and the bent corners come from the same hands.
+                let handled = border && edit.get(WearMarks) > 0.0;
+                let mut row = vec![
+                    slider(edit, Tears).when(border),
+                    slider(edit, TearLength).when(torn),
+                    slider(edit, TearWidth).when(reaches),
+                ];
+                if print.stiff() {
+                    row.push(slider(edit, TornEdge).when(reaches));
+                }
+                row.push(slider(edit, WearMarks).when(border));
+                if print.stiff() {
+                    row.push(slider(edit, BentCorners).when(handled));
+                }
                 if print.creases() {
                     row.push(list(Sheet::Folds, "Folds", FOLDS[mounted.folds as usize]));
                     row.push(slider(edit, FoldThickness).when(folded));
                     row.push(slider(edit, FoldWear).when(folded));
                 }
-                row.push(slider(edit, Tears).when(border));
                 row
             }
             Self::Age => {
@@ -331,11 +362,14 @@ impl Section {
     /// What to say when there is no slider to move.
     pub fn hint(self, edit: &Edit) -> &'static str {
         if edit.native().film.print.mounts() {
-            "Choose a fold, or add a border to tear it"
+            match self {
+                Self::Behind => "Add a border to see the table",
+                _ => "Choose a fold, or add a border to tear it",
+            }
         } else if edit.paper > 0 {
-            "The paper has no strength"
+            "The material has no strength"
         } else {
-            "Choose a paper to make a print"
+            "Choose a material to make a print"
         }
     }
 
@@ -353,18 +387,20 @@ impl Section {
             }
             Self::Clouds => reset.stock_grain_mix = base.stock_grain_mix,
             Self::Paper => reset.paper = base.paper,
-            Self::Border => {
-                reset.mounted.exposed = base.mounted.exposed;
-                reset.mounted.ground = base.mounted.ground;
-            }
+            Self::Border => reset.mounted.exposed = base.mounted.exposed,
             Self::Folds => reset.mounted.folds = base.mounted.folds,
             Self::Age => reset.mounted.aging = base.mounted.aging,
-            Self::Looks | Self::Glass | Self::Edges | Self::Grain | Self::Tones | Self::Texture => {
-            }
+            Self::Looks
+            | Self::Glass
+            | Self::Edges
+            | Self::Grain
+            | Self::Tones
+            | Self::Texture
+            | Self::Behind => {}
         }
         for control in self.controls(edit) {
             if let Kind::Slider(tool) = control.kind {
-                reset.set(tool, base.get(tool));
+                reset.forget(tool);
             }
         }
         reset
@@ -420,6 +456,7 @@ mod tests {
             ScanBlur,
             Aperture,
             PaperSilver,
+            LampLight,
         ];
         for &tool in Tool::ALL {
             let here = seen.contains(&Kind::Slider(tool)) || seen.contains(&Kind::Mode(tool));
@@ -434,6 +471,7 @@ mod tests {
             plain.paper = paper;
             let mut worn = plain.clone().with(Tool::Border, 10.0);
             worn.set(Tool::ClothAge, 0.5);
+            worn.set(Tool::TableColour, 0.5);
             worn.mounted.folds = 1;
             worn.mounted.aging = 2;
             assert_eq!(offered(&plain), offered(&worn), "{paper}");
@@ -449,7 +487,7 @@ mod tests {
     #[test]
     fn a_section_goes_back_to_its_look_alone() {
         for look in 0..LOOKS.len() {
-            let edit = Edit::plain().with_look(look).with_look_strength(0.6);
+            let edit = Edit::plain().with_look(look).with(Tool::LookStrength, 0.6);
             let base = edit.untouched();
             for section in all() {
                 assert_eq!(section.reset(&edit, &base), edit, "{look} {section:?}");

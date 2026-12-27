@@ -154,7 +154,6 @@ impl Subject {
                 }
             }
             Self::Lamps => {
-                // On one side, since ghosts mirror them on the other.
                 let near = |[a, b]: [f32; 2], radius: f32| {
                     let [dx, dy] = [x as f32 - a * width as f32, y as f32 - b * height as f32];
                     dx.hypot(dy) < radius * height as f32
@@ -203,6 +202,8 @@ impl Subject {
                 own.mount = edit.mount;
                 // What years do is all over the photo, and would hide the point here.
                 own.mount.aging = 0;
+                // The corner was chosen for its marks, which are only there without another turn.
+                own.mount.handled = 0;
                 if self != Self::Crease {
                     // Without a border, it still shows where the print would end.
                     own.mount.border = own.mount.border.max(0.01);
