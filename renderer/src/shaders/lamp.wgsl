@@ -1,5 +1,5 @@
 // A warm lamp beside the print, and what the layers of the scene share. It comes after wear.wgsl,
-// whose numbers and noise it uses, and before the layers; see layers.rs.
+// whose numbers and noise it uses, and before even.wgsl or uneven.wgsl and the layers; see layers.rs.
 //
 // A layer only scales the light of the picture and adds to it, so it does not depend on the
 // picture, and other sliders don't pay for it. lit.wgsl puts both on the print. Lengths are in
@@ -102,6 +102,8 @@ struct Spot {
     strength: f32,
     key: vec3<f32>,
     room: vec3<f32>,
+    // The surface, as in Lamp.
+    optics: vec4<f32>,
 }
 
 // What the light of the picture is multiplied with, and what is added to it.
@@ -124,7 +126,7 @@ fn shine(@builtin(global_invocation_id) id: vec3<u32>) {
     let away = e - lamp.place;
     let pool = 1.16 * pow(lamp.closest / (dot(away, away) + lamp.high * lamp.high), 0.62);
     let depth = inside(p, vec2(-info.wide), info.size + info.wide, 0.3);
-    let at = Spot(point, e, p, made, state, state.x, depth, mix(1.0, pool, 0.65), key, room);
+    let at = Spot(point, e, p, made, state, state.x, depth, mix(1.0, pool, 0.65), key, room, optics_at(point));
     let stack = stacked(at);
     textureStore(scaled, point, vec4(stack.scale, made.w));
     textureStore(added, point, vec4(stack.add, at.cover));

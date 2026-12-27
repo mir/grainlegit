@@ -9,7 +9,7 @@ use crate::painter::THUMBNAIL_EDGE;
 use crate::photo::fit;
 use crate::scene::{Color, Paint, Rect};
 use crate::state::{Mode, Sheet};
-use grainlegit_renderer::{FILTERS, FOLDS, GROUNDS, PAPERS, negative_stocks};
+use grainlegit_renderer::{AGING, FILTERS, FOLDS, GROUNDS, PAPERS, negative_stocks};
 
 /// Width of a preview in the row of looks, and the space between previews, in dp.
 pub(super) const LOOK_WIDTH: f32 = 72.0;
@@ -32,6 +32,11 @@ pub(super) struct Pictures {
 }
 
 impl Ui {
+    /// The ways in which the sheet of the print gets old, as places in [AGING].
+    fn agings(&self) -> &'static [u32] {
+        self.state.edit.native().film.print.agings()
+    }
+
     /// One and a half thumbnails fit across, so the next one shows that the row scrolls.
     pub(super) fn thumbnail_width(&self) -> f32 {
         (self.size[0] - self.dp(24.0 + 32.0 + 8.0)) / 1.5
@@ -52,6 +57,7 @@ impl Ui {
             Sheet::Filter => self.dp(CHOICE * FILTERS.len() as f32),
             Sheet::Folds => self.dp(CHOICE * FOLDS.len() as f32),
             Sheet::Ground => self.dp(CHOICE * GROUNDS.len() as f32),
+            Sheet::Aging => self.dp(CHOICE * (1 + self.agings().len()) as f32),
             Sheet::Ratio => self.dp(CHOICE * RATIOS.len() as f32),
             Sheet::Save => self.dp(CHOICE * if self.deletable { 2.0 } else { 1.0 }),
         };
@@ -83,6 +89,7 @@ impl Ui {
             Sheet::Paper => "Paper",
             Sheet::Folds => "Folds",
             Sheet::Ground => "Behind the print",
+            Sheet::Aging => "Aging",
             Sheet::Ratio => "Aspect ratio",
             Sheet::Save => "Save",
         };
@@ -203,6 +210,34 @@ impl Ui {
                     let selected = self.state.edit.mounted.ground == index as u32;
                     let action = Action::Ground(index as u32);
                     self.choice(canvas, row, name, None, selected, action);
+                    y += row.height;
+                }
+            }
+            Sheet::Aging => {
+                let details = [
+                    "As new",
+                    "Damp glued it to the glass of a frame",
+                    "Yellow edges, damp and cracks",
+                ];
+                let agings = self.agings();
+                // One that is for other sheets does nothing to this one.
+                let current = self.state.edit.mounted.aging;
+                let current = if agings.contains(&current) {
+                    current
+                } else {
+                    0
+                };
+                for index in std::iter::once(0).chain(agings.iter().copied()) {
+                    let (name, detail) = (AGING[index as usize], details[index as usize]);
+                    let row = Rect::new(panel.x, y, panel.width, self.dp(CHOICE));
+                    let selected = current == index;
+                    let detail = if selected && index > 0 {
+                        "Tap to damage it in other places"
+                    } else {
+                        detail
+                    };
+                    let action = Action::Aging(index);
+                    self.choice(canvas, row, name, Some(detail), selected, action);
                     y += row.height;
                 }
             }

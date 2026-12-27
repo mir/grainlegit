@@ -3,12 +3,13 @@
 use super::{
     Action, DOUBLE_TAP, Finger, Gesture, LONG_PRESS, Request, Ruler, SLOP, Target, Touch, Ui,
 };
+use crate::controls::Panel;
 use crate::edit::Tool;
 use crate::geometry::{Geometry, Reframe};
 use crate::haptics::{Haptic, cross_lines};
 use crate::motion::Scroll;
 use crate::scene::Rect;
-use crate::state::{Mode, Panel};
+use crate::state::Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct CropDrag {
@@ -139,7 +140,7 @@ impl Ui {
             self.state.finish();
         }
         if matches!(self.gesture, Gesture::Tabs(_)) {
-            self.tab.target = self.state.panel as usize as f32;
+            self.tab.target = self.state.panel() as usize as f32;
         }
         self.gallery.end_sweep();
         self.gallery.end_jump();
@@ -490,7 +491,7 @@ impl Ui {
             1.0
         };
         let fit = self.fit();
-        let next = (scale * factor).clamp(fit, 1.0);
+        let next = (scale * factor).clamp(fit, self.closest());
         let anchor = self.to_frame(from);
         let middle = self.area().center();
         let center = [0, 1].map(|i| anchor[i] - (to[i] - middle[i]) / next);
@@ -562,6 +563,14 @@ impl Ui {
                 let end = self.landing.map_or(0.0, |step| -step as f32);
                 self.slide.throw(velocity, end * self.page_width());
             }
+            Gesture::Photo { tap: false } => {
+                // Close to full size, it is worth to have each pixel on one of the screen.
+                if let Some((_, scale)) = &mut self.zoom
+                    && (*scale - 1.0).abs() < 0.05
+                {
+                    *scale = 1.0;
+                }
+            }
             Gesture::Photo { tap: true } => {
                 let at = self.to_frame(finger.at);
                 let (picture, inset) = (self.picture(), self.inset() as f32);
@@ -599,8 +608,10 @@ impl Ui {
                     self.down(at);
                 } else if matches!(self.gesture, Gesture::Crop(_) | Gesture::Reframe(_)) {
                     self.gesture = self.hold_photo();
-                } else if let Gesture::Photo { tap } = &mut self.gesture {
-                    *tap = false;
+                } else if matches!(self.gesture, Gesture::Photo { .. } | Gesture::Swipe { .. }) {
+                    // Fingers rarely land together, and the first may have begun to swipe.
+                    self.slide.target = 0.0;
+                    self.gesture = Gesture::Photo { tap: false };
                 }
             }
             Touch::Move => {

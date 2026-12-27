@@ -36,7 +36,7 @@ It all runs on your phone and follows your finger. The app has no internet permi
 
 ![The same picture in all twenty looks, from Clean and Natural to Palladium and Antique. All but Clean are prints with a border. Some have a faint fold, and some are on linen, cotton or wool](docs/readme/every-look.webp)
 
-One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it. **Clean** leaves the photo as it is.
+One tap sets the film, the lens and the print. A slider makes the look weaker or stronger, and the other tabs change any part of it, in the order in which light passes them: the photo, the lens, the film, the print, and the table it lies on. A dot marks what you changed since you chose the look, and one tap on its arrow takes that back. **Clean** leaves the photo as it is.
 
 ## The print
 

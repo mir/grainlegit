@@ -2,10 +2,12 @@
 
 use super::sheet::{LOOK_WIDTH, PICTURE_GAP};
 use super::{Action, PICTURE_ROW, Request, Ui};
+use crate::controls::{Panel, Section};
 use crate::edit::Tool;
 use crate::geometry::Geometry;
+use crate::haptics::Haptic;
 use crate::motion::Scroll;
-use crate::state::{Mode, Panel, Sheet};
+use crate::state::{Mode, Sheet};
 use grainlegit_renderer::Sample;
 
 impl Ui {
@@ -14,7 +16,7 @@ impl Ui {
         if let Some(look) = self.state.edit.look() {
             // Leave a part of the look before it, which shows that the row scrolls.
             let step = self.dp(LOOK_WIDTH + PICTURE_GAP);
-            self.rows[Panel::Looks as usize].offset = step * (look as f32 - 0.5).max(0.0);
+            self.rows[Section::Looks as usize].offset = step * (look as f32 - 0.5).max(0.0);
         }
     }
 
@@ -36,13 +38,18 @@ impl Ui {
                 }
             }
             Action::Panel(panel) => {
-                if state.panel != panel {
+                if state.panel() != panel {
                     state.select_panel(panel);
                 }
                 self.tab.target = panel as usize as f32;
                 if panel == Panel::Looks {
                     self.scroll_to_look();
                 }
+            }
+            Action::Section(section) => state.select_section(section),
+            Action::Reset(section) => {
+                state.reset(section);
+                self.haptics.push(Haptic::Confirm);
             }
             Action::Tool(tool) => state.select_tool(tool),
             Action::Crop => {
@@ -94,13 +101,8 @@ impl Ui {
                 edit.mounted.exposed ^= true;
                 state.commit(edit);
             }
-            Action::Fold(folds) => {
-                state.fold(folds);
-                if folds > 0 {
-                    // The slider for the wear is close to the end. The layout stops there.
-                    self.rows[Panel::Print as usize].offset = f32::MAX;
-                }
-            }
+            Action::Fold(folds) => state.fold(folds),
+            Action::Aging(aging) => state.set_aging(aging),
             Action::Ground(ground) => {
                 let mut edit = state.edit.clone();
                 edit.mounted.ground = ground;

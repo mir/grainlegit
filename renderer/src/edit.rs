@@ -51,7 +51,12 @@ impl Edit {
             0
         };
         let print = crate::darkroom::padding(edge, &self.film.print);
-        Ok(film + print + lens + self.strays(size) + u32::from(self.adjust.tones[3] > 0.0))
+        Ok(film
+            + print
+            + lens
+            + self.strays(size)
+            + self.bleeds(size)
+            + u32::from(self.adjust.tones[3] > 0.0))
     }
 
     /// Whether the lens needs [crate::lens::LensLight] of the whole frame.

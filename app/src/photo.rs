@@ -160,7 +160,7 @@ pub fn missing_detail(
     shown: Option<&DetailKey>,
 ) -> Option<DetailKey> {
     const SPARE: u32 = 48;
-    if view.scale != 1.0 || view.warp.is_some() || view.compare {
+    if view.scale < 1.0 || view.warp.is_some() || view.compare {
         return None;
     }
     let frame = Layout::new(photo, &geometry).output;

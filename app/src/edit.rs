@@ -3,8 +3,8 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    Adjust, Clouds, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, Negative, PAPERS,
-    Printing, Scan, Settings, Subject, auto_grain_size, negative_stocks,
+    AGING, Adjust, Clouds, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, Negative,
+    PAPERS, Printing, Scan, Settings, Subject, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -88,7 +88,7 @@ macro_rules! tools {
 
 // Name, title, least, most, usual, steps, unit, whether it is logarithmic, its name in a panel if that
 // is another one, and what it shows. A new one also needs its line in [Edit::native], and its place in
-// a panel in controls.rs.
+// a section in controls.rs.
 tools! {
     Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false => Chart(Greys);
     Brightness "Brightness" -1.0 1.0 0.0 40 "" false => Chart(Greys);
@@ -105,19 +105,19 @@ tools! {
     WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false => Chart(Colours);
     Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false => Chart(Lines);
     CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false as "Exposure" => Chart(Greys);
-    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false => Chart(Colours);
+    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false as "Strength" => Chart(Colours);
     LensAperture "Aperture" 1.4 5.6 5.6 12 "" false => Chart(Wall);
     LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false => Chart(Wall);
     LensGlow "Glow" 0.0 1.0 0.30 100 "" false => Chart(Lamps);
     LensHaze "Haze" 0.0 0.12 0.03 12 "" false => Chart(Window);
     LensSoftness "Softness" 0.0 1.0 0.35 100 "" false => Chart(Mosaic);
-    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false => Chart(Wall);
-    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false => Chart(Mosaic);
+    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false as "Warmth" => Chart(Wall);
+    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false as "Saturation" => Chart(Mosaic);
     LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false => Chart(Lamps);
     Grain "Grain amount" 0.0 3.0 1.0 60 "×" false as "Amount" => Chart(Grain);
     GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true as "Size" => Chart(Grain);
-    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false => Chart(Grain);
-    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false => Chart(Grain);
+    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false as "Colour" => Chart(Grain);
+    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false as "Strength" => Chart(Grain);
     GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Grain);
     GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false => Chart(Grain);
     CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false => Chart(Grain);
@@ -127,7 +127,7 @@ tools! {
     Development "Development" -2.0 2.0 0.0 80 "" false => Chart(Greys);
     ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false => Chart(Lines);
     Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false => Chart(Grain);
-    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false => Chart(Colours);
+    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false as "Strength" => Chart(Colours);
     PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false as "Contrast" => Chart(Greys);
     PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false as "Brightness" => Chart(Greys);
     PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false as "Blacks" => Chart(Greys);
@@ -141,11 +141,14 @@ tools! {
     PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false => Chart(Colours);
     PaperPress "Press" -1.0 1.0 0.0 40 "" false => CloseUp(0.03);
     PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false => CloseUp(0.16);
-    Border "Border" 0.0 20.0 0.0 40 " mm" false => Chart(Corner);
+    Border "Border" 0.0 20.0 0.0 40 " mm" false as "Width" => Chart(Corner);
     Tears "Big tears" 0.0 4.0 1.0 4 "" false => Chart(Tear);
     FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true => Chart(Crease);
     FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false => Chart(Crease);
     Dust "Dust" 0.0 5.0 1.0 50 "×" false => Chart(Dust);
+    Age "Age" 0.0 1.0 0.5 50 "" false => Photo;
+    ClothAge "Age" 0.0 1.0 0.0 50 "" false => Photo;
+    Yellowing "Yellowing depth" 0.0 1.0 0.2 50 "" false => Photo;
     ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
     ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false => CloseUp(0.05);
     ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
@@ -219,6 +222,7 @@ impl Tool {
             Tool::PaperPress => "As made".into(),
             Tool::Border if value == 0.0 => "Off".into(),
             Tool::Tears | Tool::Dust if value == 0.0 => "None".into(),
+            Tool::Age | Tool::ClothAge if value == 0.0 => "New".into(),
             Tool::Tears => decimals(value, 0),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
@@ -227,11 +231,18 @@ impl Tool {
     }
 
     /// Whether it is about the print as an object. A look has folds of its own, but the border, the
-    /// number of tears and the dust stay when it changes.
+    /// number of tears, the dust and the age stay when it changes.
     pub fn mounts(self) -> bool {
         matches!(
             self,
-            Tool::Border | Tool::Tears | Tool::FoldThickness | Tool::FoldWear | Tool::Dust
+            Tool::Border
+                | Tool::Tears
+                | Tool::FoldThickness
+                | Tool::FoldWear
+                | Tool::Dust
+                | Tool::Age
+                | Tool::ClothAge
+                | Tool::Yellowing
         )
     }
 
@@ -305,6 +316,8 @@ pub struct Mounted {
     /// Changes with every move of the slider for tears.
     pub torn: u32,
     pub ground: u32,
+    pub aging: u32,
+    pub aging_turn: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -411,6 +424,8 @@ pub fn sheet_title(paper: usize, tool: Tool) -> Option<&'static str> {
         (Tool::PaperGrain, "platinum") => "Metal grain",
         // Cloth and rag have no coating to scratch.
         (Tool::Dust, "gloss" | "cinema" | "matte" | "fibre") => "Dust & scratches",
+        // There, the slider is about the sun.
+        (Tool::Yellowing, "cotton" | "linen" | "wool") => "Fading depth",
         _ => return None,
     })
 }
@@ -747,6 +762,11 @@ impl Edit {
             Lens::default()
         };
         let mounted = self.mounted;
+        // A sheet that gets old in only one way needs no choice, just an age, which is new at first.
+        let (aging, aging_turn, age) = match film.print.agings() {
+            &[only] => (only, 0, Tool::ClothAge),
+            _ => (mounted.aging, mounted.aging_turn, Tool::Age),
+        };
         let mount = Mount {
             border: wide(Tool::Border),
             exposed: mounted.exposed,
@@ -759,6 +779,10 @@ impl Edit {
             ground: mounted.ground,
             lit: true,
             dust: wide(Tool::Dust),
+            aging,
+            aging_turn,
+            age: wide(age),
+            yellowing: wide(Tool::Yellowing),
         };
         Native {
             film,
@@ -790,6 +814,8 @@ impl Edit {
                 "folded": self.mounted.folded,
                 "torn": self.mounted.torn,
                 "ground": self.mounted.ground,
+                "aging": self.mounted.aging,
+                "aging_turn": self.mounted.aging_turn,
             },
             "useCoarseProfile": self.stock_grain_mix,
             "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
@@ -839,6 +865,8 @@ impl Edit {
                     folded: number("folded"),
                     torn: number("torn"),
                     ground: number("ground").min(GROUNDS.len() as u32 - 1),
+                    aging: number("aging").min(AGING.len() as u32 - 1),
+                    aging_turn: number("aging_turn"),
                 }
             },
             stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
@@ -1024,6 +1052,8 @@ mod tests {
             folded: 7,
             torn: 9,
             ground: 1,
+            aging: 2,
+            aging_turn: 4,
         };
         assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
         // The folds are those of the look, and the tears are in other places.

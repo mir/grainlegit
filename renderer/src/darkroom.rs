@@ -431,6 +431,13 @@ fn pitch(edge: u32, settings: &Printing) -> f64 {
     1000.0 * settings.paper_size.clamp(20.0, 5000.0) / f64::from(edge)
 }
 
+/// Pixels that ink runs further along the threads of cloth where it got wet again; see faded.wgsl.
+pub fn bleeding(edge: u32, settings: &Printing) -> u32 {
+    const BLED: f64 = 2.0;
+    let paper = &PAPERS[settings.paper as usize - 1];
+    (2.25 * BLED * wick(edge, settings, paper)[0]).ceil() as u32
+}
+
 /// As in [Params].
 fn wick(edge: u32, settings: &Printing, paper: &Paper) -> [f64; 4] {
     let Make::Cloth(cloth) = paper.make else {

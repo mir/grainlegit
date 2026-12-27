@@ -1,29 +1,11 @@
 //! The open photo's edit, its history, and the drafts of tools that need Apply.
 
+use crate::controls::{Panel, Section};
 use crate::edit::{Edit, NEUTRAL_CURVE, Tool};
 use crate::geometry::Geometry;
 use grainlegit_renderer::Sample;
 
 const HISTORY: usize = 60;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Panel {
-    Looks,
-    Lens,
-    Film,
-    Print,
-    Adjust,
-}
-
-impl Panel {
-    pub const ALL: [Self; 5] = [
-        Self::Looks,
-        Self::Lens,
-        Self::Film,
-        Self::Print,
-        Self::Adjust,
-    ];
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Sheet {
@@ -33,6 +15,7 @@ pub enum Sheet {
     Paper,
     Folds,
     Ground,
+    Aging,
     Ratio,
     Save,
 }
@@ -56,7 +39,10 @@ pub enum Mode {
 
 pub struct State {
     pub edit: Edit,
-    pub panel: Panel,
+    pub section: Section,
+    /// The section that each tab opens with.
+    last: [Section; Panel::ALL.len()],
+    /// The slider that was chosen last. [Self::slider] is the one that shows.
     pub tool: Tool,
     pub sheet: Option<Sheet>,
     pub mode: Option<Mode>,
@@ -70,7 +56,8 @@ impl State {
     pub fn new(edit: Edit) -> Self {
         Self {
             edit,
-            panel: Panel::Looks,
+            section: Section::Looks,
+            last: Panel::ALL.map(|panel| panel.sections()[0]),
             tool: Tool::LookStrength,
             sheet: None,
             mode: None,
@@ -80,17 +67,35 @@ impl State {
         }
     }
 
+    pub fn panel(&self) -> Panel {
+        self.section.panel()
+    }
+
+    /// Opens a tab at the section that was last open there.
     pub fn select_panel(&mut self, panel: Panel) {
-        self.panel = panel;
-        self.tool = match panel {
-            Panel::Lens => Tool::LensAperture,
-            Panel::Film if self.edit.stock > 0 => Tool::StockStrength,
-            Panel::Film => Tool::CameraExposure,
-            Panel::Print if self.edit.paper > 0 => Tool::PaperStrength,
-            Panel::Print => Tool::PaperContrast,
-            Panel::Looks => Tool::LookStrength,
-            Panel::Adjust => Tool::Exposure,
-        };
+        self.select_section(self.last[panel as usize]);
+    }
+
+    pub fn select_section(&mut self, section: Section) {
+        self.section = section;
+        self.last[section.panel() as usize] = section;
+    }
+
+    /// Opens the same place of the menu as for another photo.
+    pub fn stay_at(&mut self, other: &Self) {
+        self.section = other.section;
+        self.last = other.last;
+        self.tool = other.tool;
+    }
+
+    /// The slider that shows, if there is one to move.
+    pub fn slider(&self) -> Option<Tool> {
+        self.section.slider(&self.edit, self.tool)
+    }
+
+    /// Takes back what was changed in a section since its look was chosen.
+    pub fn reset(&mut self, section: Section) {
+        self.commit(section.reset(&self.edit, &self.edit.untouched()));
     }
 
     pub fn select_tool(&mut self, tool: Tool) {
@@ -113,11 +118,7 @@ impl State {
 
     pub fn select_stock(&mut self, stock: usize) {
         self.commit(self.edit.clone().with_stock(stock));
-        self.tool = if stock == 0 {
-            Tool::CameraExposure
-        } else {
-            Tool::StockStrength
-        };
+        self.tool = Tool::StockStrength;
         self.sheet = None;
     }
 
@@ -125,7 +126,7 @@ impl State {
         let mut edit = self.edit.clone();
         edit.paper = paper;
         self.commit(edit);
-        self.select_panel(Panel::Print);
+        self.tool = Tool::PaperStrength;
         self.sheet = None;
     }
 
@@ -137,11 +138,23 @@ impl State {
         }
         edit.mounted.folds = folds;
         self.commit(edit);
-        self.tool = if folds > 0 {
-            Tool::FoldWear
-        } else {
-            Tool::Border
-        };
+        self.tool = Tool::FoldWear;
+        self.sheet = None;
+    }
+
+    /// Keeps the print like this for years. The same choice again damages it in other places.
+    pub fn set_aging(&mut self, aging: u32) {
+        let mut edit = self.edit.clone();
+        if aging > 0 && aging == edit.mounted.aging {
+            edit.mounted.aging_turn = edit.mounted.aging_turn.wrapping_add(1);
+        }
+        edit.mounted.aging = aging;
+        if aging > 0 && edit.get(Tool::Age) == 0.0 {
+            // Otherwise the choice would show nothing.
+            edit.set(Tool::Age, Tool::Age.spec().initial);
+        }
+        self.commit(edit);
+        self.tool = Tool::Age;
         self.sheet = None;
     }
 

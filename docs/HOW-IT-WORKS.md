@@ -7,6 +7,7 @@ This page follows a photo through the app: what each step imitates, which number
 - [A lens with flaws](#a-lens-with-flaws)
 - [A print on real paper](#a-print-on-real-paper)
 - [Prints on cloth](#prints-on-cloth)
+- [Years behind glass, in an album or in the sun](#years-behind-glass-in-an-album-or-in-the-sun)
 - [Silver that stays](#silver-that-stays)
 - [Prints made with iron](#prints-made-with-iron)
 - [How fast it is](#how-fast-it-is)
@@ -145,7 +146,7 @@ A perfect lens sends all the light from one point of the scene to one point on t
 | **Glow** | Light scatters close to bright areas and forms a halo in their colour. |
 | **Haze** | Stray light spreads over the whole picture and lifts the blacks. It comes from the scene, so a bright sky washes out shadows and a night street stays dark. |
 | **Softness** | Rays from the edge of the glass miss the focus. Corners blur most. |
-| **Edge saturation**, **Edge warmth** | Change colour towards the edges. |
+| **Saturation**, **Warmth** | Change colour towards the edges. |
 | **Ghosts** | Discs opposite the brightest highlight. They start at zero, and grow with the slider. |
 
 At f/5.6 the default lens is completely clean.
@@ -186,7 +187,7 @@ What is too fine to see at your zoom still counts: it makes the surface duller b
 
 | Control | What it does |
 | --- | --- |
-| **Paper** | The sheet. Its strength goes from the bare scan to 150%. |
+| **Paper** | The sheet. Its **Strength** goes from the bare scan to 150%. |
 | **Contrast** | The grade of the paper. On **Fibre** it goes from 00 over 2 in the middle to 5. Middle grey stays where it is. |
 | **Brightness** | How long the enlarger's lamp is on. Less light makes a brighter print. |
 | **Blacks** | From deep to faded. |
@@ -244,7 +245,7 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a clean cut edge with a rubbed spot, dust and a few hairs. Platinum has a soft, ragged edge and a gently bent corner. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](readme/lamp-corners.webp)
 
-A print is an object, and it can look like one. **Border** in the Print panel leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Every look but Clean comes with a border, at the middle of the slider. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+A print is an object, and it can look like one. **Border** in the Table tab leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Every look but Clean comes with a border, at the middle of the slider. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
 
 A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. **Dust & scratches** sets how much there is, and the rest has no sliders. Prints that you saved before keep their old light until you tap **Older light**.
 
@@ -273,6 +274,33 @@ While you move **Border**, a small picture shows a corner of the sheet, always w
 | **Fold wear** | From fresh to torn. The emulsion of paper cracks and flakes off before the sheet splits, first at its edge and where folds cross. Cloth loses its ink where threads are highest, and then the threads break one by one. |
 
 The sizes of all this are estimates, chosen by eye.
+
+## Years behind glass, in an album or in the sun
+
+**Aging** in the Table tab says how a print was kept, and **Age** for how long. Gloss, Matte, Cinema and Fibre stick to glass and crack in albums, which takes gelatin on a smooth base. Cotton, linen and wool get old in one way, in the sun and the damp, so they have no **Aging**: **Age** is always there, and at zero they are new. Platinum paper does neither. Damage does not fade in. The app works out once for a photo *when* what happens to each place, and the slider only moves through that time: spots appear, grow and join. Tap the same choice again for damage in other places.
+
+**Stuck to glass.** In damp air gelatin gets soft and sticks where the print is closest to the glass. The contact spreads, quickly at first and then ever more slowly. There the surface takes on that of the glass: gloss gets duller, matte gets smoother, and the pebbles of Cinema are pressed flat. What stuck for long enough tears off with the glass, from the middle of the spot. The layers go from the top down, cyan, then magenta, then yellow, so the hole has a thin rim of red and yellow. The rest of the picture stays as it was.
+
+**Old album.** One thing leads to the next:
+
+1. *Air* gets in between the pages from the sides, and is used up on its way. How far it gets goes with the root of the gap, and pages bend in long waves, so the edge yellows unevenly. Dyes fade there too, cyan first. In a silver print the image turns brown.
+2. *Damp* comes from one side, more than once. Each time it stops where as much dries off as follows, and leaves a brown line there.
+3. *Cracks* come from swelling and drying, because the gelatin shrinks and its base does not. They run in from the edge at right angles, each keeps others away, and later ones cross from one to the next.
+4. *Pieces* with cracks all around them curl up, and come off one by one as the damp loosens them.
+
+**Cloth in the sun and the damp.** Something covered most of the cloth, and one side stayed free:
+
+1. *Sun* fades the ink, all colours nearly alike and magenta a little more. The cover was moved now and then, and each of its places left a soft edge. Cotton and linen are bleached, so linen loses its straw colour. Wool is bleached a little at first and then turns yellow.
+2. *Damp* runs in along the threads, each by itself, so its front is ragged. Ink bleeds where it was wet. In cotton and linen it leaves a brown line where it stopped, and mildew follows. Wool has no such line. The cloth puckers beside what shrank.
+3. *Threads* that lay in the sun get weak, damp ones sooner. They break one by one at their weakest places. Those along the side go first, and those across them hang out as a fringe. Wool gets thin until there are holes. Without a border, none of the cloth is lost.
+
+| Control | What it does |
+| --- | --- |
+| **Age** | How long the print was kept like that, from new to as bad as it gets. |
+| **Yellowing depth** | How far the yellow of an album goes in. At zero it stays at the very edge, and the picture keeps its colours. At the other end all of it is yellow. Cracks, tide lines and missing pieces do not depend on it. |
+| **Fading depth** | The same for the sun on cloth. Damp and broken threads do not depend on it. |
+
+The laws are those of diffusion, of water in paper and of thin layers that crack. How the air gets in follows a study of [glass plates that lay in stacks](https://cool.culturalheritage.org/jaic/articles/jaic41-02-002_indx.html). That wool is first bleached and then yellowed is from [a study of 1968](https://journals.sagepub.com/doi/abs/10.1177/004051756803800711), and the brown line in wet cotton from [a review of water stains](https://cool.culturalheritage.org/jaic/articles/jaic22-02-001.html). That dyes and paper yellow by the same law is an assumption, and the rates, sizes and colours were chosen by eye.
 
 ## Silver that stays
 

@@ -1,6 +1,7 @@
 //! Runs the editor offscreen on the Mac's GPU, with synthetic touches.
 #![cfg(target_os = "macos")]
 
+use grainlegit_app::controls::{Panel, Section};
 use grainlegit_app::edit::{Edit, Tool};
 use grainlegit_app::engine::{Engine, Grain, SWATCHES, THUMBNAILS};
 use grainlegit_app::export::Job;
@@ -10,7 +11,7 @@ use grainlegit_app::haptics::Haptic;
 use grainlegit_app::looks::LOOKS;
 use grainlegit_app::photo::{self, Memory, Photo, Source};
 use grainlegit_app::scene::{Paint, Rect, Scene};
-use grainlegit_app::state::{Mode, Panel, Sheet};
+use grainlegit_app::state::{Mode, Sheet};
 use grainlegit_app::ui::{Notice, Page, Request, Touch, Ui};
 use grainlegit_renderer::{FILTERS, Gain, PAPERS, jpeg::CANCELLED, negative_stocks};
 use std::sync::Arc;
@@ -118,6 +119,17 @@ impl Editor {
             engine,
             screen,
         }
+    }
+
+    /// Pinches a place almost to full size, which is near enough.
+    fn full_size(&mut self, [x, y]: [f32; 2]) {
+        let apart = 50.0 * 0.97 / self.ui.scene().view.scale;
+        self.touch(Touch::Down, 1, [x, y - 50.0]);
+        self.touch(Touch::Down, 2, [x, y + 50.0]);
+        self.touch(Touch::Move, 1, [x, y - apart]);
+        self.touch(Touch::Move, 2, [x, y + apart]);
+        self.touch(Touch::Up, 1, [x, y - apart]);
+        self.touch(Touch::Up, 2, [x, y + apart]);
     }
 
     fn frame(&mut self, live: bool) -> Grain {
@@ -228,6 +240,14 @@ impl Editor {
         self.ui.scene().items.iter().any(|item| is(&item.paint))
     }
 
+    /// Whether such a control does something now.
+    fn ready(&mut self, wanted: &str) -> bool {
+        self.ui.scene().items.iter().any(|item| {
+            matches!(&item.paint, Paint::Text { text, .. } if text == wanted)
+                && item.color[3] == 1.0
+        })
+    }
+
     /// The glass around the slider and the chips.
     fn panel(&mut self) -> Rect {
         let scene = self.ui.scene();
@@ -306,6 +326,7 @@ fn patch(rgba: &[u8]) -> (f64, f64) {
 fn a_slider_follows_the_finger_and_settles_on_an_exact_render() {
     let mut editor = Editor::new(chart(SIZE));
     editor.press("Film");
+    editor.press("Grain");
     editor.press("Amount");
     editor.settle();
     let (_, grain) = patch(&editor.screenshot("grain-before.ppm"));
@@ -352,10 +373,10 @@ fn glass_blurs_the_photo_only_inside_the_panel() {
     // The photo reaches under the controls only when it is larger than the space above them.
     editor.touch(Touch::Down, 1, [500.0, 900.0]);
     editor.touch(Touch::Down, 2, [580.0, 900.0]);
-    editor.touch(Touch::Move, 1, [100.0, 900.0]);
-    editor.touch(Touch::Move, 2, [980.0, 900.0]);
-    editor.touch(Touch::Up, 1, [100.0, 900.0]);
-    editor.touch(Touch::Up, 2, [980.0, 900.0]);
+    editor.touch(Touch::Move, 1, [460.0, 900.0]);
+    editor.touch(Touch::Move, 2, [620.0, 900.0]);
+    editor.touch(Touch::Up, 1, [460.0, 900.0]);
+    editor.touch(Touch::Up, 2, [620.0, 900.0]);
     editor.drag([500.0, 900.0], [500.0, 700.0]);
     editor.settle();
     let panel = editor.panel();
@@ -408,6 +429,44 @@ fn pinch_keeps_the_photo_under_the_fingers() {
 }
 
 #[test]
+fn a_small_photo_comes_closer_too() {
+    let mut ui = Ui::default();
+    ui.resize(SIZE, DENSITY, [0.0; 2]);
+    ui.open([1200, 900]);
+    ui.touch(Touch::Down, 1, [500.0, 800.0], 0.0);
+    ui.touch(Touch::Down, 2, [580.0, 800.0], 0.0);
+    ui.touch(Touch::Move, 1, [40.0, 800.0], 0.1);
+    ui.touch(Touch::Move, 2, [1040.0, 800.0], 0.1);
+    assert_eq!(ui.scene().view.scale, DENSITY);
+}
+
+#[test]
+fn a_second_finger_turns_a_swipe_into_a_pinch() {
+    let mut ui = Ui::default();
+    ui.resize(SIZE, DENSITY, [0.0; 2]);
+    ui.open([3000, 4000]);
+    let fit = ui.scene().view.scale;
+    ui.touch(Touch::Down, 1, [500.0, 800.0], 0.0);
+    // Far enough to swipe.
+    ui.touch(Touch::Move, 1, [440.0, 800.0], 0.02);
+    ui.touch(Touch::Down, 2, [640.0, 800.0], 0.04);
+    ui.touch(Touch::Move, 1, [340.0, 800.0], 0.06);
+    ui.touch(Touch::Move, 2, [740.0, 800.0], 0.08);
+    let scale = ui.scene().view.scale;
+    assert!(
+        (scale / fit - 2.0).abs() < 0.05,
+        "scaled by {}",
+        scale / fit
+    );
+    ui.touch(Touch::Up, 1, [340.0, 800.0], 0.1);
+    ui.touch(Touch::Up, 2, [740.0, 800.0], 0.1);
+    for frame in 0..120 {
+        ui.tick(0.1 + f64::from(frame) / 60.0);
+    }
+    assert_eq!(ui.scene().view.scale, scale, "it stays there");
+}
+
+#[test]
 fn full_size_shows_every_pixel_of_the_photo() {
     // Columns one pixel wide, which the smaller preview cannot hold.
     let size = [4000, 6000];
@@ -425,19 +484,39 @@ fn full_size_shows_every_pixel_of_the_photo() {
     edit.set(Tool::Grain, 0.0);
     // On a smaller print, such fine lines blur in the paper.
     edit.set(Tool::PaperSize, 100.0);
+    edit.set(Tool::Dust, 0.0);
     editor.ui.state.commit(edit);
-    editor.touch(Touch::Down, 1, [530.0, 800.0]);
-    editor.touch(Touch::Down, 2, [550.0, 800.0]);
-    editor.touch(Touch::Move, 1, [40.0, 800.0]);
-    editor.touch(Touch::Move, 2, [1040.0, 800.0]);
-    editor.touch(Touch::Up, 1, [40.0, 800.0]);
-    editor.touch(Touch::Up, 2, [1040.0, 800.0]);
+    editor.full_size([540.0, 800.0]);
     assert_eq!(editor.settle().view.scale, 1.0);
     let rgba = editor.screenshot("full-size.ppm");
     let row = 800 * SIZE[0] as usize;
     for x in 300..700 {
         let [a, b] = [0, 1].map(|next| rgba[(row + x + next) * 4]);
         assert!(a.abs_diff(b) > 150, "{a} beside {b} at {x}");
+    }
+    // Closer, every line is wider, and still there.
+    editor.touch(Touch::Down, 1, [440.0, 800.0]);
+    editor.touch(Touch::Down, 2, [640.0, 800.0]);
+    editor.touch(Touch::Move, 1, [0.0, 800.0]);
+    editor.touch(Touch::Move, 2, [1079.0, 800.0]);
+    editor.touch(Touch::Up, 1, [0.0, 800.0]);
+    editor.touch(Touch::Up, 2, [1079.0, 800.0]);
+    assert_eq!(editor.settle().view.scale, DENSITY);
+    let rgba = editor.screenshot("closest.ppm");
+    let step = DENSITY as usize;
+    for x in 300..700 {
+        let [a, b] = [0, step].map(|next| rgba[(row + x + next) * 4]);
+        let [c, d] = [2 * step, 3 * step].map(|next| rgba[(row + x + next) * 4]);
+        assert!(
+            a.abs_diff(c) < 30 && b.abs_diff(d) < 30,
+            "the same lines at {x}"
+        );
+    }
+    for x in 300..700 {
+        // Two lines of the photo.
+        let pair = (x..x + 2 * step).map(|x| rgba[(row + x) * 4]);
+        let (low, high) = (pair.clone().min().unwrap(), pair.max().unwrap());
+        assert!(high - low > 100, "{low} to {high} at {x}");
     }
 }
 
@@ -714,6 +793,7 @@ fn previews_of_papers_have_a_close_up_of_the_sheet() {
 fn each_material_has_its_own_controls() {
     let mut editor = Editor::new(pictured());
     editor.press("Print");
+    editor.press("Texture");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     for (id, own, other) in [
         ("cotton", "Neps", "Straw"),
@@ -729,7 +809,7 @@ fn each_material_has_its_own_controls() {
         editor.screenshot(&format!("making-{id}.ppm"));
         assert!(editor.offers(own), "{id} {own}");
         assert!(!editor.offers(other), "{id} {other}");
-        assert!(!editor.offers("Grain") && !editor.offers("Texture"), "{id}");
+        assert!(!editor.offers("Grain"), "{id}");
         let cloth = ["cotton", "linen", "wool"].contains(&id);
         assert_eq!(editor.offers("Relief"), cloth, "{id}");
     }
@@ -738,7 +818,6 @@ fn each_material_has_its_own_controls() {
 #[test]
 fn a_slider_of_the_sheet_shows_it_from_close_by() {
     let mut editor = Editor::new(pictured());
-    editor.press("Print");
     let paper = |id: &str| PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     for (id, tool, name) in [
         ("linen", Tool::ClothSlubs, "Slubs"),
@@ -756,12 +835,12 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
         ("platinum", Tool::RagMarks, "Felt marks"),
         ("platinum", Tool::RagFibres, "Fibres"),
         ("platinum", Tool::PaperCoating, "Brushwork"),
-        ("cinema", Tool::Border, "Border"),
+        ("cinema", Tool::Border, "Width"),
         ("gloss", Tool::Dust, "Dust & scratches"),
         ("wool", Tool::Dust, "Dust"),
-        ("platinum", Tool::Border, "Border"),
-        ("linen", Tool::Border, "Border"),
-        ("wool", Tool::Border, "Border"),
+        ("platinum", Tool::Border, "Width"),
+        ("linen", Tool::Border, "Width"),
+        ("wool", Tool::Border, "Width"),
         ("fibre", Tool::Tears, "Big tears"),
         ("platinum", Tool::Tears, "Big tears"),
         ("cotton", Tool::Tears, "Big tears"),
@@ -778,6 +857,12 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
             edit.mounted.folds = if id == "linen" { 2 } else { 3 };
         }
         editor.ui.state.commit(edit);
+        editor.ui.state.select_section(match tool {
+            Tool::Border => Section::Border,
+            Tool::Tears | Tool::FoldThickness | Tool::FoldWear => Section::Folds,
+            Tool::Dust => Section::Age,
+            _ => Section::Texture,
+        });
         editor.settle();
         editor.rewind();
         editor.press(name);
@@ -817,7 +902,7 @@ fn a_slider_of_the_sheet_shows_it_from_close_by() {
 }
 
 /// Moves sliders, and expects each to change its chart.
-fn charts_change(panel: Panel, id: &str, tools: &[Tool]) {
+fn charts_change(section: Section, id: &str, tools: &[Tool]) {
     let mut editor = Editor::new(pictured());
     let paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
     let mut dull = Vec::new();
@@ -828,8 +913,9 @@ fn charts_change(panel: Panel, id: &str, tools: &[Tool]) {
             edit.stock_grain_mix = false;
         }
         editor.ui.state.commit(edit);
-        editor.ui.state.panel = panel;
+        editor.ui.state.select_section(section);
         editor.ui.state.tool = tool;
+        assert_eq!(editor.ui.state.slider(), Some(tool));
         editor.settle();
         let ruler = editor.panel().y
             + if tool == Tool::CoarseFraction {
@@ -886,7 +972,7 @@ fn the_strength_of_a_look_has_a_chart_that_other_edits_leave_alone() {
     for exposure in [0.0, 2.0] {
         let edit = editor.ui.state.edit.clone().with(Tool::Exposure, exposure);
         editor.ui.state.commit(edit);
-        editor.ui.state.panel = Panel::Looks;
+        editor.ui.state.select_section(Section::Looks);
         editor.settle();
         let ruler = editor.panel().y + 23.0 * DENSITY;
         editor.touch(Touch::Down, 1, [500.0, ruler]);
@@ -906,25 +992,22 @@ fn the_strength_of_a_look_has_a_chart_that_other_edits_leave_alone() {
 fn sliders_of_the_film_have_charts() {
     use Tool::*;
     charts_change(
-        Panel::Film,
+        Section::Stock,
         "cinema",
-        &[
-            StockStrength,
-            CameraExposure,
-            Grain,
-            GrainSize,
-            GrainStrength,
-            GrainTone,
-            GrainColour,
-        ],
+        &[StockStrength, CameraExposure, Development],
+    );
+    charts_change(
+        Section::Grain,
+        "cinema",
+        &[Grain, GrainSize, GrainStrength, GrainTone, GrainColour],
     );
 }
 
 #[test]
-fn sliders_of_the_grain_have_charts() {
+fn sliders_of_the_clouds_have_charts() {
     use Tool::*;
     charts_change(
-        Panel::Film,
+        Section::Clouds,
         "cinema",
         &[
             GrainLoad,
@@ -932,7 +1015,6 @@ fn sliders_of_the_grain_have_charts() {
             RedCloudSize,
             GreenCloudSize,
             BlueCloudSize,
-            Development,
         ],
     );
 }
@@ -941,25 +1023,21 @@ fn sliders_of_the_grain_have_charts() {
 fn sliders_of_the_lens_have_charts() {
     use Tool::*;
     charts_change(
-        Panel::Lens,
+        Section::Glass,
         "cinema",
-        &[
-            LensAperture,
-            LensVignette,
-            LensGlow,
-            LensHaze,
-            LensSoftness,
-            LensWarmth,
-            LensSaturation,
-            LensGhosts,
-        ],
+        &[LensAperture, LensGlow, LensHaze, LensGhosts],
+    );
+    charts_change(
+        Section::Edges,
+        "cinema",
+        &[LensVignette, LensSoftness, LensWarmth, LensSaturation],
     );
 }
 
 #[test]
 fn wrinkles_have_a_chart() {
     for id in ["cotton", "linen", "wool"] {
-        charts_change(Panel::Print, id, &[Tool::ClothWrinkles]);
+        charts_change(Section::Texture, id, &[Tool::ClothWrinkles]);
     }
 }
 
@@ -967,40 +1045,28 @@ fn wrinkles_have_a_chart() {
 fn sliders_of_the_print_have_charts() {
     use Tool::*;
     charts_change(
-        Panel::Print,
+        Section::Tones,
         "cinema",
-        &[
-            PaperStrength,
-            PaperContrast,
-            PaperBrightness,
-            PaperBlack,
-            PaperTone,
-            PaperSize,
-        ],
+        &[PaperContrast, PaperBrightness, PaperBlack, PaperTone],
     );
-    charts_change(Panel::Print, "platinum", &[PaperPalladium, PaperHumidity]);
+    charts_change(Section::Paper, "cinema", &[PaperStrength, PaperSize]);
+    charts_change(Section::Tones, "platinum", &[PaperPalladium, PaperHumidity]);
 }
 
 #[test]
 fn sliders_of_the_adjustments_have_charts() {
     use Tool::*;
     charts_change(
-        Panel::Adjust,
+        Section::Light,
         "cinema",
         &[
-            Exposure,
-            Brightness,
-            Highlights,
-            Shadows,
-            Contrast,
-            Whites,
-            Blacks,
-            Vibrance,
-            Temperature,
-            Tint,
-            Saturation,
-            Sharpen,
+            Exposure, Brightness, Highlights, Shadows, Contrast, Whites, Blacks, Sharpen,
         ],
+    );
+    charts_change(
+        Section::Colour,
+        "cinema",
+        &[Vibrance, Temperature, Tint, Saturation],
     );
 }
 
@@ -1018,13 +1084,14 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
         editor.ui.state.select_paper(paper(id));
         editor.settle();
         editor.screenshot(&format!("print-{id}.ppm"));
-        for (control, offered) in [
-            ("Palladium", iron),
-            ("Humidity", iron),
-            ("Dust & scratches", !iron && id != "cotton"),
-            ("Bleach bypass", false),
-            ("Press", iron),
+        for (section, control, offered) in [
+            (Section::Tones, "Palladium", iron),
+            (Section::Tones, "Humidity", iron),
+            (Section::Tones, "Bleach bypass", false),
+            (Section::Age, "Dust & scratches", !iron && id != "cotton"),
+            (Section::Texture, "Press", iron),
         ] {
+            editor.ui.state.select_section(section);
             assert_eq!(editor.offers(control), offered, "{id} {control}");
         }
     }
@@ -1053,13 +1120,13 @@ fn filters_are_offered_for_black_and_white_film() {
 #[test]
 fn photos_open_with_their_look_in_view() {
     let mut editor = Editor::new(chart(SIZE));
-    assert_eq!(editor.ui.state.panel, Panel::Looks);
+    assert_eq!(editor.ui.state.panel(), Panel::Looks);
     for name in ["Clean", "Golden", "Antique"] {
         let look = LOOKS.iter().position(|look| look.name == name).unwrap();
         editor.ui.edit(Edit::default().with_look(look), true);
         editor.ui.open(SIZE);
         editor.settle();
-        assert_eq!(editor.ui.state.panel, Panel::Looks);
+        assert_eq!(editor.ui.state.panel(), Panel::Looks);
         assert!(editor.find(name).is_some(), "{name} is out of view");
     }
 }
@@ -1099,6 +1166,7 @@ fn white_balance_makes_the_tapped_area_neutral() {
     // Neither a film nor a paper should tint it.
     editor.ui.state.commit(Edit::plain());
     editor.press("Adjust");
+    editor.press("Colour");
     editor.press("WB picker");
     assert!(!editor.ui.state.can_apply());
     editor.tap([540.0, 700.0]);
@@ -1127,7 +1195,7 @@ fn every_panel_lays_out() {
     editor.screenshot("adjust.ppm");
     editor.press("Lens");
     editor.settle();
-    assert_eq!(editor.ui.state.panel, Panel::Lens);
+    assert_eq!(editor.ui.state.panel(), Panel::Lens);
     let to = editor.slider(0.0);
     let from = editor.slider(0.9);
     editor.drag(from, to);
@@ -1140,6 +1208,64 @@ fn every_panel_lays_out() {
     editor.screenshot("format.ppm");
     editor.press("Super 16");
     assert_eq!(editor.ui.state.edit.format, 0);
+}
+
+#[test]
+fn the_menu_keeps_its_place_and_takes_changes_back() {
+    let mut editor = Editor::new(pictured());
+    // Clean has no sheet to put on the table, and offers one there.
+    editor.press("Table");
+    assert!(editor.offers("Choose a paper to make a print"));
+    editor.screenshot("table-empty.ppm");
+    editor.press("None");
+    assert_eq!(editor.ui.state.sheet, Some(Sheet::Paper));
+    editor.press("Gloss");
+    assert_eq!(editor.ui.state.section, Section::Border);
+    assert!(editor.offers("Width"));
+
+    editor.ui.state.commit(natural());
+    let look = natural();
+    let mut height = None;
+    for panel in Panel::ALL.into_iter().skip(1) {
+        for &section in panel.sections() {
+            editor.ui.state.select_section(section);
+            editor.settle();
+            editor.screenshot(&format!("menu-{section:?}.ppm"));
+            // The photo stays where it is.
+            let now = editor.panel().height;
+            assert_eq!(*height.get_or_insert(now), now, "{section:?}");
+            assert!(editor.ui.state.slider().is_some(), "{section:?}");
+        }
+    }
+
+    // A tab opens where it was left.
+    editor.press("Film");
+    editor.press("Grain");
+    editor.press("Lens");
+    editor.press("Film");
+    assert_eq!(editor.ui.state.section, Section::Grain);
+
+    // Nothing was changed, so this only opens it again.
+    editor.press("Grain");
+    assert_eq!(editor.ui.state.edit, look);
+    let to = editor.slider(1.0);
+    editor.tap(to);
+    for _ in 0..30 {
+        editor.time += 0.016;
+        editor.ui.tick(editor.time);
+    }
+    assert_ne!(editor.ui.state.edit, look);
+    editor.settle();
+    editor.screenshot("menu-changed.ppm");
+    editor.press("Stock");
+    editor.screenshot("menu-dot.ppm");
+    // From another section, the first tap opens it, and the next one takes the change back.
+    editor.press("Grain");
+    assert_ne!(editor.ui.state.edit, look);
+    editor.press("Grain");
+    assert_eq!(editor.ui.state.edit, look);
+    editor.ui.state.undo();
+    assert_ne!(editor.ui.state.edit, look);
 }
 
 /// Exports an edit, and returns the RGB pixels that went into the JPEG, and the JPEG.
@@ -1190,12 +1316,7 @@ fn an_export_matches_the_full_size_view() {
     edit.set(Tool::LensAperture, 1.4);
     edit.geometry.turns = 1;
     editor.ui.state.commit(edit.clone());
-    editor.touch(Touch::Down, 1, [530.0, 800.0]);
-    editor.touch(Touch::Down, 2, [550.0, 800.0]);
-    editor.touch(Touch::Move, 1, [0.0, 800.0]);
-    editor.touch(Touch::Move, 2, [1079.0, 800.0]);
-    editor.touch(Touch::Up, 1, [0.0, 800.0]);
-    editor.touch(Touch::Up, 2, [1079.0, 800.0]);
+    editor.full_size([540.0, 800.0]);
     let view = editor.settle().view;
     assert_eq!(view.scale, 1.0);
     let screen = editor.screenshot("before-export.ppm");
@@ -1203,7 +1324,8 @@ fn an_export_matches_the_full_size_view() {
     assert_eq!(rgb.len(), 3200 * 2400 * 3);
     let [left, top] = [0, 1].map(|i| (view.center[i] - SIZE[i] as f32 / 2.0).round() as i32);
     let mut worst = 0;
-    for y in 500..1500 {
+    // Between the toolbar and the panel.
+    for y in 400..1400 {
         for x in 0..SIZE[0] as i32 {
             for channel in 0..3 {
                 let shown = screen[((y * SIZE[0] as i32 + x) * 4 + channel) as usize];
@@ -1229,15 +1351,17 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
     edit.geometry.turns = 1;
     edit.paper = PAPERS.iter().position(|paper| paper.id == "linen").unwrap() + 1;
     editor.ui.state.commit(edit);
-    editor.press("Print");
+    editor.press("Table");
     editor.settle();
     let plain = editor.screenshot("mount-none.ppm");
-    editor.press("Border");
+    editor.press("Width");
     let [from, to] = [0.05, 0.6].map(|share| editor.slider(share));
     editor.drag(from, to);
     editor.settle();
     assert!(editor.ui.state.edit.get(Tool::Border) > 5.0);
     assert!(editor.screenshot("mount-border.ppm") != plain);
+    editor.press("Folds & tears");
+    assert!(!editor.ready("Fold wear"), "nothing is folded");
     editor.press("Folds");
     editor.settle();
     assert_eq!(editor.ui.state.sheet, Some(Sheet::Folds));
@@ -1250,17 +1374,14 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
     editor.ui.state.fold(2);
     editor.settle();
     assert!(editor.screenshot("mount-again.ppm") != folded);
+    assert!(editor.ready("Fold wear"));
+    editor.press("Border");
     editor.press("Behind");
     editor.settle();
     editor.press("Dark");
 
     // The left end of the sheet in full size.
-    editor.touch(Touch::Down, 1, [10.0, 800.0]);
-    editor.touch(Touch::Down, 2, [30.0, 800.0]);
-    editor.touch(Touch::Move, 1, [0.0, 800.0]);
-    editor.touch(Touch::Move, 2, [1079.0, 800.0]);
-    editor.touch(Touch::Up, 1, [0.0, 800.0]);
-    editor.touch(Touch::Up, 2, [1079.0, 800.0]);
+    editor.full_size([0.0, 800.0]);
     let view = editor.settle().view;
     assert_eq!(view.scale, 1.0);
     let screen = editor.screenshot("mount-close.ppm");
@@ -1284,11 +1405,95 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
 }
 
 #[test]
+fn a_print_gets_old_where_it_was_kept() {
+    let mut editor = Editor::new(chart([2400, 3200]));
+    let mut edit = printed();
+    edit.paper = PAPERS
+        .iter()
+        .position(|paper| paper.id == "platinum")
+        .unwrap()
+        + 1;
+    editor.ui.state.commit(edit.clone());
+    editor.press("Table");
+    editor.press("Dust & age");
+    editor.settle();
+    assert!(
+        !editor.offers("Aging"),
+        "it has no gelatin, and does not fade"
+    );
+    edit.paper = PAPERS
+        .iter()
+        .position(|paper| paper.id == "cinema")
+        .unwrap()
+        + 1;
+    edit.set(Tool::Border, 10.0);
+    editor.ui.state.commit(edit);
+    editor.settle();
+    editor.rewind();
+    let new = editor.screenshot("age-new.ppm");
+    assert!(editor.offers("Age") && !editor.ready("Age"));
+    editor.press("Aging");
+    editor.settle();
+    editor.screenshot("aging.ppm");
+    editor.press("Stuck to glass");
+    editor.settle();
+    assert_eq!(editor.ui.state.tool, Tool::Age);
+    assert!(editor.ready("Age") && !editor.ready("Yellowing depth"));
+    let glass = editor.screenshot("age-glass.ppm");
+    assert!(glass != new);
+    // The same again sticks elsewhere.
+    editor.ui.state.set_aging(1);
+    editor.settle();
+    assert!(editor.screenshot("age-glass-again.ppm") != glass);
+    editor.press("Aging");
+    editor.settle();
+    editor.press("Old album");
+    editor.settle();
+    assert!(editor.ready("Yellowing depth"));
+    let album = editor.screenshot("age-album.ppm");
+    editor.press("Age");
+    let [from, to] = [0.5, 0.95].map(|share| editor.slider(share));
+    editor.drag(from, to);
+    editor.settle();
+    assert!(editor.ui.state.edit.get(Tool::Age) > 0.8);
+    assert!(editor.screenshot("age-album-old.ppm") != album);
+    let mut edit = editor.ui.state.edit.clone();
+    assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
+
+    // Cloth gets old in one way, so it has no choice. It is new until its own slider moves, however
+    // old the paper was.
+    edit.paper = PAPERS.iter().position(|paper| paper.id == "linen").unwrap() + 1;
+    editor.ui.state.commit(edit);
+    editor.settle();
+    assert!(!editor.offers("Aging") && !editor.offers("Yellowing depth"));
+    assert!(editor.ready("Age") && !editor.ready("Fading depth"));
+    assert_eq!(editor.ui.state.edit.native().mount.age, 0.0);
+    let new = editor.screenshot("age-linen-new.ppm");
+    editor.press("Age");
+    let [from, to] = [0.0, 0.8].map(|share| editor.slider(share));
+    editor.drag(from, to);
+    editor.settle();
+    assert!(editor.ui.state.edit.native().mount.age > 0.7);
+    assert!(editor.screenshot("age-linen.ppm") != new);
+    // Back at the start, it is as new.
+    let mut edit = editor.ui.state.edit.clone();
+    assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
+    edit.set(Tool::ClothAge, 0.0);
+    editor.ui.state.commit(edit);
+    editor.settle();
+    // Only the photo, since the controls moved on.
+    let photo = 4 * (SIZE[0] * SIZE[1] / 2) as usize;
+    assert!(editor.screenshot("age-linen-again.ppm")[..photo] == new[..photo]);
+}
+
+#[test]
 fn every_move_of_the_slider_tears_the_print_in_other_ways() {
     let mut editor = Editor::new(chart([1500, 2000]));
-    editor.press("Print");
-    assert!(!editor.offers("Big tears"), "without a border");
     let mut edit = printed();
+    editor.ui.state.commit(edit.clone());
+    editor.press("Table");
+    editor.press("Folds & tears");
+    assert!(!editor.ready("Big tears"), "without a border");
     edit.set(Tool::Border, 12.0);
     editor.ui.state.commit(edit.clone());
     editor.settle();
@@ -1738,10 +1943,7 @@ fn hdr_highlights_look_the_same_everywhere() {
         low.abs_diff(dark) <= 2 && high.abs_diff(bright) <= 2,
         "{low} and {high}"
     );
-    editor.touch(Touch::Down, 1, [530.0, 800.0]);
-    editor.touch(Touch::Down, 2, [550.0, 800.0]);
-    editor.touch(Touch::Move, 1, [0.0, 800.0]);
-    editor.touch(Touch::Move, 2, [1079.0, 800.0]);
+    editor.full_size([540.0, 800.0]);
     let view = editor.settle().view;
     assert_eq!(view.scale, 1.0);
     let edge = (SIZE[1] as f32 / 2.0 + 1200.0 - view.center[1]) as usize;

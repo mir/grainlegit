@@ -1,5 +1,6 @@
 //! Prints a negative on the GPU; see [crate::darkroom] for the physics.
 
+use crate::age::{self, Age, History};
 use crate::cloth;
 use crate::darkroom::{self, DYE_NODES, Print};
 use crate::emulsion::{self, PRINT_SEED_MASK};
@@ -26,6 +27,9 @@ const SPECTRA: u32 = 10;
 const LAY: u32 = 11;
 /// From lamp.wgsl.
 const STATE: u32 = 12;
+/// From age.wgsl: what is left of the picture and of the surface.
+const YEARS: u32 = 13;
+const SKIN: u32 = 14;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -40,6 +44,10 @@ struct Spread {
 enum Kind {
     Solid,
     Threads,
+    /// Solid, and no longer new.
+    Aged,
+    /// The same with threads.
+    Faded,
 }
 
 /// What is around the picture.
@@ -65,7 +73,25 @@ struct Kernels {
 type DyeKey = (u32, bool, u32);
 
 /// What the light on a sheet and its layers depend on.
-type SceneKey = (Recipe, mount::Params, lamp::Params, Layers, wgpu::Extent3d);
+type SceneKey = (
+    Recipe,
+    mount::Params,
+    Option<Age>,
+    lamp::Params,
+    Layers,
+    wgpu::Extent3d,
+);
+
+/// Which sheet and layers a shader for the light is for: whether the sheet is limp or got old.
+type SceneKind = (bool, bool, layers::Made);
+
+/// A [History] on the GPU.
+struct Record {
+    fields: wgpu::TextureView,
+    pieces: wgpu::TextureView,
+    cracks: wgpu::Buffer,
+    cells: wgpu::Buffer,
+}
 
 /// Longest side of a sheet that is not for the photo itself.
 const SMALL: u32 = 512;
@@ -76,11 +102,13 @@ const SMALL: u32 = 512;
 struct Later {
     /// For cloth.
     threads: OnceLock<Kernels>,
-    /// For sheets beside a lamp: paper and cloth.
-    lit: [OnceLock<Kernels>; 2],
+    /// For sheets beside a lamp: paper, cloth, and both when they got old.
+    lit: [OnceLock<Kernels>; 4],
     wear: [OnceLock<Kernel>; 2],
-    /// The layers of a scene around paper or cloth.
-    shine: Mutex<Vec<(bool, layers::Made, Arc<OnceLock<Kernel>>)>>,
+    /// For paper and for cloth that got old.
+    age: [OnceLock<Kernel>; 2],
+    /// The layers of a scene around a sheet.
+    shine: Mutex<Vec<(SceneKind, Arc<OnceLock<Kernel>>)>>,
     /// For making cloth.
     weave: OnceLock<Kernel>,
 }
@@ -91,6 +119,11 @@ pub struct Printer {
     /// The last worn sheets and their state, which stay the same while other sliders move: that of
     /// a photo, and that of a close-up beside it.
     worn: [RefCell<Memo<(Recipe, mount::Params, wgpu::Extent3d), [Light; 2]>>; 2],
+    /// The last history of a sheet, which stays the same while its age moves.
+    history: RefCell<Memo<age::Key, Record>>,
+    /// The same as `worn` for sheets that got old: the sheet and its state, and what is left of its
+    /// picture and of its surface.
+    aged: [RefCell<Memo<(Recipe, mount::Params, Age, wgpu::Extent3d), [Light; 4]>>; 2],
     /// The same for their light beside a lamp.
     shone: [RefCell<Memo<SceneKey, [Light; 2]>>; 2],
     make: Kernel,
@@ -118,6 +151,24 @@ impl Kernels {
                 "print.wgsl",
                 "sheet.wgsl",
                 "threads.wgsl",
+                "fast.wgsl",
+                "rough.wgsl",
+                "mounted.wgsl",
+                "lit.wgsl"
+            ),
+            (Kind::Aged, _) => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "aged.wgsl",
+                "rough.wgsl",
+                "mounted.wgsl",
+                "lit.wgsl"
+            ),
+            (Kind::Faded, _) => shader!(
+                "print.wgsl",
+                "sheet.wgsl",
+                "threads.wgsl",
+                "faded.wgsl",
                 "rough.wgsl",
                 "mounted.wgsl",
                 "lit.wgsl"
@@ -134,6 +185,7 @@ impl Kernels {
                 "sheet.wgsl",
                 "surface.wgsl",
                 "threads.wgsl",
+                "fast.wgsl",
                 "flat.wgsl"
             ),
         };
@@ -141,8 +193,9 @@ impl Kernels {
         let kernel = |entry, bindings: &[_]| {
             // Only cloth has threads.
             let own = |&(binding, _): &(u32, _)| match binding {
-                LAY => matches!(kind, Kind::Threads),
+                LAY => matches!(kind, Kind::Threads | Kind::Faded),
                 STATE => around != Around::Flat,
+                YEARS | SKIN => matches!(kind, Kind::Aged | Kind::Faded),
                 _ => true,
             };
             let bindings: Vec<_> = bindings.iter().copied().filter(own).collect();
@@ -162,13 +215,15 @@ impl Kernels {
         let sheet = (SHEET, sample(false));
         let lay = (LAY, sample(false));
         let state = (STATE, sample(false));
+        let [years, skin] = [YEARS, SKIN].map(|binding| (binding, sample(false)));
         let output = (7, write(LINEAR));
         let rgb = (8, write(COLOR));
         Self {
             direct: kernel(
                 "direct",
                 &[
-                    negative, info, curves, dyes, between, rgb, sheet, spectra, lay, state,
+                    negative, info, curves, dyes, between, rgb, sheet, spectra, lay, state, years,
+                    skin,
                 ],
             ),
             expose: kernel("expose", &[negative, info, between, output, spectra]),
@@ -181,7 +236,10 @@ impl Kernels {
                     output,
                 ],
             ),
-            develop: kernel("develop", &[light, info, curves, output, sheet, lay, state]),
+            develop: kernel(
+                "develop",
+                &[light, info, curves, output, sheet, lay, state, years, skin],
+            ),
             look: kernel(
                 "look",
                 &[
@@ -195,6 +253,8 @@ impl Kernels {
                     sheet,
                     lay,
                     state,
+                    years,
+                    skin,
                 ],
             ),
         }
@@ -245,20 +305,18 @@ impl Later {
             .get_or_init(|| Kernels::new(compiler, Kind::Threads, Around::Flat))
     }
 
-    fn lit(&self, compiler: &Compiler, cloth: bool) -> &Kernels {
-        let kind = if cloth { Kind::Threads } else { Kind::Solid };
-        self.lit[usize::from(cloth)].get_or_init(|| Kernels::new(compiler, kind, Around::Lit))
+    fn lit(&self, compiler: &Compiler, kind: Kind) -> &Kernels {
+        self.lit[kind as usize].get_or_init(|| Kernels::new(compiler, kind, Around::Lit))
     }
 
-    fn shine(&self, compiler: &Compiler, limp: bool, made: layers::Made) -> Arc<OnceLock<Kernel>> {
+    fn shine(&self, compiler: &Compiler, kind: SceneKind) -> Arc<OnceLock<Kernel>> {
+        let (limp, old, made) = kind.clone();
         let mut kernels = self.shine.lock().unwrap_or_else(|error| error.into_inner());
-        let known = kernels
-            .iter()
-            .find(|(own, has, _)| *own == limp && *has == made);
-        let kernel = known.map(|(.., kernel)| kernel.clone());
+        let known = kernels.iter().find(|(own, _)| *own == kind);
+        let kernel = known.map(|(_, kernel)| kernel.clone());
         let kernel = kernel.unwrap_or_else(|| {
             let kernel = Arc::<OnceLock<Kernel>>::default();
-            kernels.push((limp, made.clone(), kernel.clone()));
+            kernels.push((kind, kernel.clone()));
             kernel
         });
         // Others can be compiled at the same time.
@@ -282,6 +340,11 @@ impl Later {
                 )
             }
             .to_vec();
+            parts.extend(if old {
+                crate::tune::parts!("uneven.wgsl")
+            } else {
+                crate::tune::parts!("even.wgsl")
+            });
             parts.extend(layers::shaders(&made));
             let source = crate::tune::module(&parts);
             let module = compiler.device.create_shader_module(source);
@@ -293,6 +356,9 @@ impl Later {
                 (8, write(LINEAR)),
                 (9, write(LINEAR)),
             ];
+            if old {
+                bindings.push((10, sample(false)));
+            }
             bindings.extend(
                 layers::bindings(&made).map(|(binding, size)| (binding, uniform(size, false))),
             );
@@ -317,6 +383,48 @@ impl Later {
                 (4, write(COLOR)),
             ];
             Kernel::compile(compiler, &module, "wear", &bindings)
+        })
+    }
+
+    fn age(&self, compiler: &Compiler, limp: bool) -> &Kernel {
+        self.age[usize::from(limp)].get_or_init(|| {
+            let source = if limp {
+                shader!(
+                    "random.wgsl",
+                    "rough.wgsl",
+                    "limp.wgsl",
+                    "wear.wgsl",
+                    "years.wgsl",
+                    "weather.wgsl"
+                )
+            } else {
+                shader!(
+                    "random.wgsl",
+                    "rough.wgsl",
+                    "stiff.wgsl",
+                    "wear.wgsl",
+                    "years.wgsl",
+                    "age.wgsl"
+                )
+            };
+            let module = compiler.device.create_shader_module(source);
+            let mut bindings = vec![
+                (0, uniform(size_of::<mount::Params>(), false)),
+                (1, sample(false)),
+                (5, uniform(size_of::<age::Params>(), false)),
+                (6, sample(false)),
+                (7, sample(false)),
+                (8, sample(false)),
+                (12, write(LINEAR)),
+                (13, write(LINEAR)),
+                (14, write(COLOR)),
+            ];
+            bindings.extend(if limp {
+                [(2, sample(false)), (4, write(COLOR))].to_vec()
+            } else {
+                [(9, sample(false)), (10, storage(true)), (11, storage(true))].to_vec()
+            });
+            Kernel::compile(compiler, &module, "grow_old", &bindings)
         })
     }
 
@@ -345,6 +453,8 @@ impl Printer {
             current: Kernels::new(&gpu.compiler, Kind::Solid, Around::Flat),
             later: Default::default(),
             worn: Default::default(),
+            history: Default::default(),
+            aged: Default::default(),
             shone: Default::default(),
             make: Kernel::new(gpu, &module, "make", &bindings),
             sheets: Default::default(),
@@ -360,14 +470,21 @@ impl Printer {
         std::thread::spawn(move || {
             // Most looks are on paper, so it comes first.
             later.wear(&compiler, false);
-            later.shine(&compiler, false, layers::usual());
-            later.lit(&compiler, false);
+            later.shine(&compiler, (false, false, layers::usual()));
+            later.lit(&compiler, Kind::Solid);
             later.weave(&compiler);
             later.wear(&compiler, true);
-            later.shine(&compiler, true, layers::usual());
-            later.lit(&compiler, true);
+            later.shine(&compiler, (true, false, layers::usual()));
+            later.lit(&compiler, Kind::Threads);
             // For close-ups of the sheet.
             later.threads(&compiler);
+            // No look is old, so this comes last.
+            later.age(&compiler, false);
+            later.shine(&compiler, (false, true, layers::usual()));
+            later.lit(&compiler, Kind::Aged);
+            later.age(&compiler, true);
+            later.shine(&compiler, (true, true, layers::usual()));
+            later.lit(&compiler, Kind::Faded);
             // Without the file, the next launch only has to compile them again.
             let _ = compiler.save();
         });
@@ -453,6 +570,71 @@ impl Printer {
         plates
     }
 
+    /// Lets a worn sheet get old. The plates are the sheet and its state, and what is left of its picture
+    /// and of its surface; see years.wgsl.
+    #[allow(clippy::too_many_arguments)]
+    fn age(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        extent: wgpu::Extent3d,
+        params: &mount::Params,
+        recipe: Recipe,
+        age: &Age,
+        [made, lay]: [&Light; 2],
+        [worn, state]: &[Light; 2],
+    ) -> [Light; 4] {
+        let small = extent.width.max(extent.height) <= SMALL;
+        let mut last = self.aged[usize::from(small)].borrow_mut();
+        let key = (recipe, *params, *age, extent);
+        if let Some(plates) = last.find(&key) {
+            return plates.clone();
+        }
+        let mut history = self.history.borrow_mut();
+        if history.find(&age.key).is_none() {
+            history.keep(age.key, Record::new(gpu, &age.key));
+        }
+        let record = history.value().expect("just made");
+        let [info, years] = [gpu.params(params), gpu.params(&age.params)];
+        let limp = params.limp();
+        // Paper does not lose any of its sheet, only of what is on it.
+        let left = if limp {
+            gpu.color(extent)
+        } else {
+            state.clone()
+        };
+        let [aged, picture, skin] = [gpu.linear(extent), gpu.linear(extent), gpu.color(extent)];
+        let mut entries = vec![
+            entry(0, info.as_entire_binding()),
+            entry(1, Resource::TextureView(made)),
+            entry(5, years.as_entire_binding()),
+            entry(6, Resource::TextureView(worn)),
+            entry(7, Resource::TextureView(state)),
+            entry(8, Resource::TextureView(&record.fields)),
+            entry(12, Resource::TextureView(&aged)),
+            entry(13, Resource::TextureView(&picture)),
+            entry(14, Resource::TextureView(&skin)),
+        ];
+        entries.extend(if limp {
+            vec![
+                entry(2, Resource::TextureView(lay)),
+                entry(4, Resource::TextureView(&left)),
+            ]
+        } else {
+            vec![
+                entry(9, Resource::TextureView(&record.pieces)),
+                entry(10, record.cracks.as_entire_binding()),
+                entry(11, record.cells.as_entire_binding()),
+            ]
+        });
+        let kernel = self.later.age(&gpu.compiler, limp);
+        kernel.run(gpu, encoder, extent, &entries);
+        gpu.mark(encoder, "age");
+        let plates = [aged, left, picture, skin];
+        last.keep(key, plates.clone());
+        plates
+    }
+
     /// Lights a worn sheet. The plates say what that does to the picture; see lamp.wgsl.
     #[allow(clippy::too_many_arguments)]
     fn shine(
@@ -465,16 +647,18 @@ impl Printer {
         lamp: &lamp::Params,
         layers: &Layers,
         [worn, state]: [Light; 2],
+        // With what is left of its surface.
+        age: Option<(Age, &Light)>,
     ) -> [Light; 2] {
         let small = extent.width.max(extent.height) <= SMALL;
         let mut last = self.shone[usize::from(small)].borrow_mut();
-        let key = (recipe, *params, *lamp, layers.clone(), extent);
+        let old = age.map(|(age, _)| age);
+        let key = (recipe, *params, old, *lamp, layers.clone(), extent);
         if let Some(plates) = last.find(&key) {
             return plates.clone();
         }
-        let shine = self
-            .later
-            .shine(&gpu.compiler, params.limp(), layers.made());
+        let kind = (params.limp(), age.is_some(), layers.made());
+        let shine = self.later.shine(&gpu.compiler, kind);
         let numbers: Vec<_> = layers
             .numbers()
             .map(|(binding, bytes)| {
@@ -495,6 +679,7 @@ impl Printer {
             entry(8, Resource::TextureView(scaled)),
             entry(9, Resource::TextureView(added)),
         ];
+        entries.extend(age.map(|(_, skin)| entry(10, Resource::TextureView(skin))));
         entries.extend(
             numbers
                 .iter()
@@ -548,9 +733,25 @@ impl Printer {
             });
         let recipe = print.sheet.at(params.origin, params.seed);
         let [made, lay] = self.sheet(gpu, encoder, extent, recipe);
+        let mut old = None;
         let (sheet, state) = if let Some(mounting) = mounting {
             let mount = &mounting.params;
-            let worn = self.wear(gpu, encoder, extent, mount, recipe, &[made, lay.clone()]);
+            let plates = [made.clone(), lay.clone()];
+            let mut worn = self.wear(gpu, encoder, extent, mount, recipe, &plates);
+            if let Some(age) = &mounting.age {
+                let [aged, left, picture, skin] = self.age(
+                    gpu,
+                    encoder,
+                    extent,
+                    mount,
+                    recipe,
+                    age,
+                    [&made, &lay],
+                    &worn,
+                );
+                worn = [aged, left];
+                old = Some((*age, picture, skin));
+            }
             let lamp = mounting.lamp.on(&params);
             let [scaled, added] = self.shine(
                 gpu,
@@ -561,6 +762,7 @@ impl Printer {
                 &lamp,
                 &mounting.layers,
                 worn,
+                old.as_ref().map(|(age, _, skin)| (*age, skin)),
             );
             (scaled, Some(added))
         } else {
@@ -568,7 +770,10 @@ impl Printer {
         };
         let compiler = &gpu.compiler;
         let kernels = match (mounting.is_some(), print.stained()) {
-            (true, cloth) => self.later.lit(compiler, cloth),
+            (true, true) if old.is_some() => self.later.lit(compiler, Kind::Faded),
+            (true, false) if old.is_some() => self.later.lit(compiler, Kind::Aged),
+            (true, true) => self.later.lit(compiler, Kind::Threads),
+            (true, false) => self.later.lit(compiler, Kind::Solid),
             (false, true) => self.later.threads(compiler),
             (false, false) => &self.current,
         };
@@ -583,6 +788,10 @@ impl Printer {
         }
         if let Some(state) = &state {
             on_sheet.push(entry(STATE, Resource::TextureView(state)));
+        }
+        if let Some((_, picture, skin)) = &old {
+            on_sheet.push(entry(YEARS, Resource::TextureView(picture)));
+            on_sheet.push(entry(SKIN, Resource::TextureView(skin)));
         }
         let negative = entry(0, Resource::TextureView(negative));
         let info = entry(3, info.as_entire_binding());
@@ -621,6 +830,50 @@ impl Printer {
         let mut entries = vec![negative, light, scattered, info, dyes, between, rgb];
         entries.extend(on_sheet);
         kernels.look.run(gpu, encoder, extent, &entries);
+    }
+}
+
+impl Record {
+    fn new(gpu: &Gpu, key: &age::Key) -> Self {
+        let _span = crate::trace::span("history of a sheet");
+        let history = History::new(key);
+        let map = |label, [width, height]: [u32; 2], format, numbers: &[u8]| {
+            let size = wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            let texture = gpu.texture(size, format, label, Usage::COPY_DST);
+            gpu.queue.write_texture(
+                texture.as_image_copy(),
+                numbers,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(numbers.len() as u32 / height),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            texture.create_view(&Default::default())
+        };
+        let list = |label, numbers: &[u8]| gpu.buffer(label, wgpu::BufferUsages::STORAGE, numbers);
+        use wgpu::TextureFormat::{R32Float, Rg32Float};
+        Self {
+            fields: map(
+                "history",
+                history.size,
+                Rg32Float,
+                bytemuck::cast_slice(&history.fields),
+            ),
+            pieces: map(
+                "pieces of a sheet",
+                history.pieces_size,
+                R32Float,
+                bytemuck::cast_slice(&history.pieces),
+            ),
+            cracks: list("cracks", bytemuck::cast_slice(&history.cracks)),
+            cells: list("cells of cracks", bytemuck::cast_slice(&history.cells)),
+        }
     }
 }
 

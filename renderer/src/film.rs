@@ -201,6 +201,8 @@ impl Subject {
                 own.film.print.paper_texture = edit.film.print.paper_texture;
                 own.film.print.paper_size = MOUNT_SIZE;
                 own.mount = edit.mount;
+                // What years do is all over the photo, and would hide the point here.
+                own.mount.aging = 0;
                 if self != Self::Crease {
                     // Without a border, it still shows where the print would end.
                     own.mount.border = own.mount.border.max(0.01);
