@@ -61,8 +61,7 @@ axes[0, 1].set_title("Tonal range controls")
 plot_tones(axes[1, 0], [("source", "Neutral"), ("contrast", "Contrast +80%"), ("brightness", "Brightness +80%"),
                        ("curve", "Raised RGB midpoint")])
 axes[1, 0].set_title("Contrast, brightness, and RGB curves")
-plot_tones(axes[1, 1], [("source", "Direct scan"), ("paper", "Paper"), ("paper-plus", "Paper +1 print EV"),
-                       ("print-film", "Print film")])
+plot_tones(axes[1, 1], [("source", "Direct scan"), ("paper", "Cinema paper")])
 axes[1, 1].set_title("Optical print response")
 fig.savefig(OUTPUT / "tone-and-print-response.png", dpi=150)
 plt.close(fig)
@@ -76,7 +75,7 @@ axes[0].grid(axis="y", alpha=0.25)
 edge_x = np.arange(-16, 17)
 for name, label in [
     ("source", "Neutral"), ("sharpen", "Sharpen +180%"), ("scan-aperture", "5 px scan aperture"),
-    ("paper", "Paper"), ("enlarger-blur", "Paper + enlarger blur"),
+    ("paper", "Cinema paper"),
 ]:
     edge = luma(images[name][301:350, 368:401].mean(axis=0))
     edge = (edge - edge[0]) / (edge[-1] - edge[0])
@@ -107,7 +106,6 @@ with (OUTPUT / "slider-measurements.csv").open("w", newline="") as handle:
 mid = sample_indices[1]
 assert np.allclose(ramp("source")[mid], 128)
 assert ramp("exposure-minus")[mid] < ramp("source")[mid] < ramp("exposure-plus")[mid]
-assert ramp("paper-plus")[mid] < ramp("paper")[mid]
 assert grain_values[0] < grain_values[1] < grain_values[2] < grain_values[3]
 assert grain_values[4] < grain_values[2]
 print(f"Measured {len(images)} renders. Charts and CSV saved to {OUTPUT}.")

@@ -51,9 +51,6 @@ const DEVELOPMENT: [[f64; 3]; 3] = [[32.0, 0.9, 0.4], [55.0, 0.3, 0.2], [80.0, 0
 /// Share of particles so small that they look brown, at the same humidities. Estimates, from
 /// Ware's names of the colours and photographs of step tablets by the National Gallery of Art.
 const FINE: [[f64; 3]; 3] = [[32.0, 0.25, 0.6], [55.0, 0.15, 0.28], [80.0, 0.05, 0.1]];
-/// Of film model 4, from the names alone.
-const EARLY_FINE: [[f64; 3]; 3] = [[32.0, 0.3, 0.9], [55.0, 0.18, 0.5], [80.0, 0.05, 0.1]];
-
 /// The platinum and palladium columns of a table at some humidity.
 fn at_humidity(table: &[[f64; 3]; 3], humidity: f64) -> [f64; 2] {
     let upper = if humidity < table[1][0] { 1 } else { 2 };
@@ -71,8 +68,6 @@ pub struct Sheet {
     pub humidity: f64,
     /// How much metal is in the coating, relative to a normal one.
     pub coat: f64,
-    /// Whether it is as in film model 4.
-    pub early: bool,
 }
 
 /// What a slab holds after a share of its iron has been reduced, relative to all it can hold.
@@ -139,8 +134,7 @@ impl Sheet {
 
     /// The share of metal in particles so fine that they look brown.
     fn fine(&self, density: f64, tone: f64) -> f64 {
-        let table = if self.early { &EARLY_FINE } else { &FINE };
-        let [pt, pd] = at_humidity(table, self.humidity);
+        let [pt, pd] = at_humidity(&FINE, self.humidity);
         let fine = pt + (pd - pt) * self.palladium;
         let fine = if tone > 0.0 {
             fine + 0.5 * tone
@@ -201,7 +195,6 @@ mod tests {
         palladium: 0.0,
         humidity: HUMIDITY,
         coat: 1.0,
-        early: false,
     };
     const PALLADIUM: Sheet = Sheet {
         palladium: 1.0,
@@ -290,7 +283,6 @@ mod tests {
                         palladium,
                         humidity,
                         coat,
-                        early: false,
                     };
                     let Response(nodes) = sheet.expose();
                     for pair in nodes.windows(2) {

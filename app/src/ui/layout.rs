@@ -12,7 +12,7 @@ use crate::photo::{PREVIEW_EDGE, fit};
 use crate::scene::{Color, Explained, Item, Paint, Rect, Scene, Thumbnails};
 use crate::state::{Mode, Panel, Sheet};
 use grainlegit_renderer::{
-    BorderStyle, CloseUp, FILM_MODEL, FILTERS, FOLDS, GROUNDS, PAPERS, Subject, negative_stocks,
+    BorderStyle, CloseUp, FILTERS, FOLDS, GROUNDS, PAPERS, Subject, negative_stocks,
 };
 
 const CHANNELS: [(&str, Color); 4] = [
@@ -647,22 +647,6 @@ impl Ui {
         }
 
         let mut chips = Vec::new();
-        // Model 2 has the current film and lens, except for its development, but its papers were
-        // only tone curves. Models 3 and 4 have older chemistry, and model 5 plainer sheets. Up to
-        // model 6, the faults of the lens are weaker, and up to model 8, cloth has no wrinkles or
-        // loose threads. Up to model 9, prints have no lamp beside them.
-        let made = match (edit.film_model, self.state.panel) {
-            (0..2, Panel::Lens | Panel::Film | Panel::Print) => Some("Made in 0.19"),
-            (2..6, Panel::Print) if edit.paper > 0 => Some("Older paper"),
-            (2..5, Panel::Film) if edit.get(Tool::Development) != 0.0 => Some("Older development"),
-            (2..7, Panel::Lens) => Some("Older lens"),
-            (6..FILM_MODEL, Panel::Print) if edit.has_older_cloth() => Some("Older cloth"),
-            (6..FILM_MODEL, Panel::Print) if edit.has_older_light() => Some("Older light"),
-            _ => None,
-        };
-        if let Some(made) = made {
-            chips.push(Chip::new(made, Action::UpdateModel).value("Update look"));
-        }
         let mono = edit.is_mono();
         match self.state.panel {
             Panel::Looks | Panel::Lens => {}
@@ -736,9 +720,7 @@ impl Ui {
                 .value(&entry.display(edit.get(entry)))
             };
             let mounted = edit.mounted;
-            if !edit.has_older_light() {
-                chips.push(slider(Tool::Dust));
-            }
+            chips.push(slider(Tool::Dust));
             chips.push(slider(Tool::Border));
             if edit.get(Tool::Border) > 0.0 {
                 if let Some(style) = film.border_style() {
@@ -1125,9 +1107,10 @@ fn chart(tool: Tool) -> Option<Subject> {
         | CameraExposure | Development | PaperContrast | PaperBrightness | PaperBlack
         | PaperPalladium | PaperHumidity => Subject::Greys,
         Grain | GrainSize | GrainColour | GrainStrength | GrainTone | GrainLoad
-        | CoarseFraction | RedCloudSize | GreenCloudSize | BlueCloudSize | PrintGrain
-        | Enlargement | Aperture => Subject::Grain,
-        Sharpen | EnlargerBlur | ScanBlur => Subject::Lines,
+        | CoarseFraction | RedCloudSize | GreenCloudSize | BlueCloudSize | Aperture => {
+            Subject::Grain
+        }
+        Sharpen | ScanBlur => Subject::Lines,
         LensAperture | LensVignette | LensWarmth => Subject::Wall,
         LensSoftness | LensSaturation => Subject::Mosaic,
         LensGlow | LensGhosts => Subject::Lamps,

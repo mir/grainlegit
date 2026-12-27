@@ -115,7 +115,7 @@ While you move a slider, a small picture shows what it changes: the paper or clo
 
 You need a 64-bit ARM phone with **Android 16 or later** and **Vulkan 1.3**. Download the APK from the [latest release](https://github.com/mir/grainlegit/releases/latest), open it on the phone and allow the installation.
 
-Updates keep your edits, and prints that you saved before keep their old light. To put one beside the lamp, tap **Older light** in its Print tab.
+Updates keep your edits and all their settings. An update that improves the film, the papers or the lens also changes how older edits look when you open them. Photos that you saved stay as they are.
 
 The app has been tested only on the Xiaomi 17 Ultra (Snapdragon 8 Elite Gen 5). TalkBack doesn't work yet.
 

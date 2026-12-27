@@ -14,10 +14,8 @@ struct Live {
     grain_colour: f32,
     grain_strength: f32,
     grain_tone: f32,
-    // Square root of the change in dye per cloud, or for a draft the contrast its larger pixels lose.
+    // For a draft, the contrast its larger pixels lose.
     dye_contrast: f32,
-    saturation: f32,
-    saturation_before: f32,
     // Flags: the exact render of these settings goes through the grain balance; the cached plate
     // is stored in 16-bit counts; the cache holds a grain-free plate.
     balanced: u32,
@@ -28,12 +26,10 @@ struct Live {
     fog: f32,
     // Rows of the grain tables per square root of density.
     row_scale: f32,
-    // Whether the scan is printed, and how much of its colour that keeps.
+    // Whether the controls of the print change the scan.
     prints: u32,
-    print_saturation: f32,
     unused_a: u32,
     unused_b: u32,
-    unused_c: u32,
 }
 
 @group(0) @binding(0) var exposed: texture_2d<f32>;
@@ -41,16 +37,16 @@ struct Live {
 @group(0) @binding(2) var formed: texture_2d<f32>;
 @group(0) @binding(3) var mean: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> info: Live;
-// Density by tone: the new settings, then the settings of the cached plate.
-@group(0) @binding(5) var<storage, read> densities: array<vec4<f32>, 512>;
+// The grain by density: the RMS for the new settings, their black offsets, then the RMS for the
+// cached plate.
+@group(0) @binding(5) var<storage, read> grain: array<vec4<f32>, 768>;
 @group(0) @binding(6) var rgb: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(7) var<storage, read> print_curves: array<vec4<f32>, 256>;
 
 // Matches print_tone in optics.wgsl.
 fn print_tone(scan: vec3<f32>) -> vec3<f32> {
     if info.prints == 0u { return scan; }
-    let luma = dot(scan, vec3(0.2126, 0.7152, 0.0722));
-    let node = 255.0 * clamp(mix(vec3(luma), scan, info.print_saturation), vec3(0.0), vec3(1.0));
+    let node = 255.0 * clamp(scan, vec3(0.0), vec3(1.0));
     let low = vec3<u32>(min(node, vec3(254.0)));
     let from_low = node - vec3<f32>(low);
     return mix(vec3(print_curves[low.r].r, print_curves[low.g].g, print_curves[low.b].b),
@@ -58,26 +54,6 @@ fn print_tone(scan: vec3<f32>) -> vec3<f32> {
 }
 
 const LOG_TWO_OF_TEN = 3.3219280949;
-
-// Matches sample_sites in negative.wgsl.
-fn density(pixel: vec3<f32>, saturation: f32, table: u32) -> vec3<f32> {
-    let counts = round(255.0 * pixel);
-    let luminance = floor((54.0 * counts.r + 183.0 * counts.g + 19.0 * counts.b + 128.0) / 256.0);
-    let tone = vec3<u32>(round(clamp(fma(counts - luminance, vec3(saturation), vec3(luminance)),
-        vec3(0.0), vec3(255.0))));
-    return vec3(densities[table + tone.r].r, densities[table + tone.g].g, densities[table + tone.b].b);
-}
-
-@compute @workgroup_size(8, 8)
-fn redevelop(@builtin(global_invocation_id) at: vec3<u32>) {
-    if any(at.xy >= textureDimensions(exposed)) { return; }
-    let point = vec2<i32>(at.xy);
-    let after = density(textureLoad(exposed, point, 0).rgb, info.saturation, 0u);
-    let before = density(textureLoad(exposed_before, point, 0).rgb, info.saturation_before, 256u);
-    let contrast = clamp(info.dye_contrast * sqrt(after / max(before, vec3(1e-4))),
-        vec3(0.0), vec3(3.0));
-    scan(point, before, after, contrast, vec3(0.0));
-}
 
 // The light through the re-developed negative, in 16-bit counts.
 fn transmitted(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f32>) -> vec3<f32> {
@@ -117,10 +93,6 @@ fn scan(point: vec2<i32>, before: vec3<f32>, after: vec3<f32>, contrast: vec3<f3
     textureStore(rgb, point, vec4(print_tone(srgb), 1.0));
 }
 
-// The current film model exposes the photo to density beforehand, and lists its grain by density:
-// the RMS for the new settings, their black offsets, then the RMS for the cached plate.
-@group(0) @binding(5) var<storage, read> grain: array<vec4<f32>, 768>;
-
 fn grain_at(density: vec3<f32>, table: u32) -> vec3<f32> {
     let row = table + vec3<u32>(min(sqrt(density) * info.row_scale + 0.5, vec3(255.0)));
     return vec3(grain[row.r].r, grain[row.g].g, grain[row.b].b);
@@ -151,19 +123,4 @@ fn redevelop_negative(@builtin(global_invocation_id) at: vec3<u32>) {
     let light = transmitted(point, before, after, contrast);
     let above = -log2(light / 65535.0) / LOG_TWO_OF_TEN - info.fog - grain_at(after, 256u);
     textureStore(net_density, point, vec4(above, 1.0));
-}
-
-@group(0) @binding(0) var full: texture_2d<f32>;
-@group(0) @binding(1) var half_size: texture_storage_2d<rgba8unorm, write>;
-
-@compute @workgroup_size(8, 8)
-fn halve(@builtin(global_invocation_id) at: vec3<u32>) {
-    if any(at.xy >= textureDimensions(half_size)) { return; }
-    let last = vec2<i32>(textureDimensions(full)) - 1;
-    let corner = 2 * vec2<i32>(at.xy);
-    var sum = vec4(0.0);
-    for (var i = 0; i < 4; i++) {
-        sum += textureLoad(full, min(corner + vec2(i & 1, i >> 1), last), 0);
-    }
-    textureStore(half_size, vec2<i32>(at.xy), 0.25 * sum);
 }

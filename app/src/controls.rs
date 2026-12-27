@@ -78,9 +78,9 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
     let mono = edit.is_mono();
     let film = edit.native().film;
     let simulated = film.darkroom();
-    // Those of the sheet itself come first. Older film models don't have them.
+    // Those of the sheet itself come first.
     let own = match panel {
-        Panel::Print if simulated && film.milled() => making(edit.paper),
+        Panel::Print if simulated => making(edit.paper),
         _ => &[],
     };
     // Cloth has no emulsion, and the ripples and the tooth of baryta, or the felt

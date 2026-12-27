@@ -39,7 +39,6 @@ pub enum Action {
     Crop,
     AutoGrain,
     StockMix,
-    UpdateModel,
     Show(Sheet),
     CloseSheet,
     Look(usize),

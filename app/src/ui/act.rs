@@ -60,9 +60,6 @@ impl Ui {
                 edit.stock_grain_mix ^= true;
                 state.commit(edit);
             }
-            Action::UpdateModel => {
-                state.commit(state.edit.updated());
-            }
             Action::Show(sheet) => {
                 state.sheet = Some(sheet);
                 self.sheet.jump(600.0 * self.density);

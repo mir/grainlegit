@@ -1,4 +1,4 @@
-//! The steps of the current film model between the photo and the grain.
+//! The steps between the photo and the grain.
 
 use crate::edit::Adjust;
 use crate::emulsion;
@@ -55,7 +55,7 @@ impl DevelopPipeline {
             grade: Kernel::new(
                 gpu,
                 adjust,
-                "grade_linear",
+                "grade",
                 &[
                     (0, sample(false)),
                     (1, write(LINEAR)),

@@ -1,5 +1,5 @@
-// A print beside a lamp, for print.wgsl. It comes after mounted.wgsl, instead of table.wgsl, and
-// also stands in for surface.wgsl: here, `sheet` is what lamp.wgsl made of the sheet.
+// A print beside a lamp, for print.wgsl. It comes after mounted.wgsl, and stands in for
+// surface.wgsl: here, `sheet` is what lamp.wgsl made of the sheet.
 
 // Light to add, and how much of the sheet is there.
 @group(0) @binding(12) var state: texture_2d<f32>;

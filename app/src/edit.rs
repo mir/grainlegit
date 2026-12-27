@@ -3,8 +3,8 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    Adjust, Edit as Native, FILM_MODEL, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, PAPERS,
-    Settings, auto_grain_size, negative_stocks,
+    Adjust, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, PAPERS, Settings,
+    auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -89,13 +89,6 @@ tools! {
     GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true;
     BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true;
     Development "Development" -2.0 2.0 0.0 80 "" false;
-    PrintExposure "Print exposure" -4.0 4.0 0.0 80 " EV" false;
-    Enlargement "Enlargement" 1.0 30.0 6.0 58 "×" false;
-    EnlargerBlur "Enlarger blur" 0.0 150.0 0.0 150 " µm" false;
-    PrintGrain "Print grain" 0.0 4.0 1.0 80 "×" false;
-    Cyan "Red light" -4.0 4.0 0.0 80 " EV" false;
-    Magenta "Green light" -4.0 4.0 0.0 80 " EV" false;
-    Yellow "Blue light" -4.0 4.0 0.0 80 " EV" false;
     ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false;
     Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false;
     PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false;
@@ -286,7 +279,6 @@ pub struct Edit {
     /// Zero is the generic negative.
     pub stock: usize,
     pub format: usize,
-    pub medium: u32,
     /// Its place in [FILTERS]. Only black-and-white films use it.
     pub filter: usize,
     /// Its place in [PAPERS] plus one. Zero is the bare scan.
@@ -299,7 +291,6 @@ pub struct Edit {
     pub geometry: Geometry,
     pub mounted: Mounted,
     pub stock_grain_mix: bool,
-    pub film_model: u32,
 }
 
 pub const NEUTRAL_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -478,7 +469,6 @@ impl Edit {
             values: BTreeMap::new(),
             stock: 0,
             format: 2,
-            medium: 0,
             filter: 0,
             paper: 0,
             look: None,
@@ -487,30 +477,6 @@ impl Edit {
             geometry: Geometry::default(),
             mounted: Mounted::default(),
             stock_grain_mix: true,
-            film_model: FILM_MODEL,
-        }
-    }
-
-    /// Whether the lens is open, and has the weaker faults from before film model 7.
-    pub fn has_older_lens(&self) -> bool {
-        self.film_model < 7 && self.get(Tool::LensAperture) < Tool::LensAperture.spec().max
-    }
-
-    /// Whether it is on cloth from before film model 9, which changed all of it.
-    pub fn has_older_cloth(&self) -> bool {
-        self.film_model < 9 && matches!(paper_id(self.paper), "linen" | "cotton" | "wool")
-    }
-
-    /// Whether it is a print from before film model 10, which put a lamp beside all of them.
-    pub fn has_older_light(&self) -> bool {
-        self.film_model < 10 && self.paper > 0
-    }
-
-    /// The same settings in the current film model.
-    pub fn updated(&self) -> Self {
-        Self {
-            film_model: FILM_MODEL,
-            ..self.clone()
         }
     }
 
@@ -607,10 +573,6 @@ impl Edit {
             }
             self.stock = stock;
             self.values.remove(&Tool::StockStrength);
-            // The film model of 0.19 has no black-and-white films.
-            if self.is_mono() && self.film_model < 2 {
-                self.film_model = FILM_MODEL;
-            }
         }
         self
     }
@@ -637,7 +599,6 @@ impl Edit {
     pub fn native(&self) -> Native {
         let get = |tool| self.get(tool);
         let wide = |tool| f64::from(self.get(tool));
-        let printed = |tool: Tool, direct: f64| if self.medium == 0 { direct } else { wide(tool) };
         let film = Settings {
             grain: wide(Tool::Grain),
             grain_size: wide(Tool::GrainSize),
@@ -655,15 +616,6 @@ impl Edit {
             negative_width: FORMATS[self.format].1.into(),
             exposure: wide(Tool::CameraExposure),
             development: wide(Tool::Development),
-            enlargement: printed(Tool::Enlargement, 6.0),
-            enlarger_blur: printed(Tool::EnlargerBlur, 0.0),
-            print_exposure: printed(Tool::PrintExposure, 0.0),
-            print_lights: [
-                printed(Tool::Cyan, 0.0),
-                printed(Tool::Magenta, 0.0),
-                printed(Tool::Yellow, 0.0),
-            ],
-            print_grain: printed(Tool::PrintGrain, 1.0),
             scan_blur: wide(Tool::ScanBlur),
             scan_aperture: wide(Tool::Aperture),
             // Silver has no colour.
@@ -675,9 +627,7 @@ impl Edit {
             grain_strength: wide(Tool::GrainStrength),
             grain_tone: wide(Tool::GrainTone),
             stock_strength: wide(Tool::StockStrength),
-            print_medium: self.medium,
             negative_stock: self.stock as u32,
-            film_model: self.film_model,
             paper: self.paper as u32,
             paper_strength: wide(Tool::PaperStrength),
             paper_contrast: wide(Tool::PaperContrast),
@@ -765,7 +715,7 @@ impl Edit {
             thickness: wide(Tool::FoldThickness),
             wear: wide(Tool::FoldWear),
             ground: mounted.ground,
-            lit: self.film_model >= 10,
+            lit: true,
             dust: wide(Tool::Dust),
         };
         Native {
@@ -786,7 +736,6 @@ impl Edit {
             "values": values,
             "stock": stock_id(self.stock),
             "format": self.format,
-            "medium": self.medium,
             "filter": FILTERS[self.filter].id,
             "paper": paper_id(self.paper),
             "look": self.look.map(|look| LOOKS[look].name),
@@ -802,7 +751,6 @@ impl Edit {
             },
             "useCoarseProfile": self.stock_grain_mix,
             "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
-            "filmModel": self.film_model,
         })
     }
 
@@ -823,7 +771,6 @@ impl Edit {
                 .collect(),
             stock: (0..=negative_stocks().len()).find(|&stock| stock_id(stock) == id)?,
             format: (saved["format"].as_u64()? as usize).min(FORMATS.len() - 1),
-            medium: saved["medium"].as_u64()?.min(2) as u32,
             // Edits from before there were prints have none.
             filter: FILTERS
                 .iter()
@@ -853,8 +800,6 @@ impl Edit {
                 }
             },
             stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
-            // Edits from 0.19 and earlier keep the look they were saved with.
-            film_model: saved["filmModel"].as_u64().unwrap_or(1) as u32,
         };
         // A strength left at its default is not saved. If the default has changed since, which
         // was 1 for every stock, the edit keeps the look it had.
@@ -876,18 +821,6 @@ impl Edit {
         if saved["mounted"]["torn"].is_null() && edit.get(Tool::Border) > 0.0 {
             edit.set(Tool::Tears, 0.0);
         }
-        // Only an open lens tells model 6 from 7, so the others get the current lens.
-        if edit.film_model == 6 && !edit.has_older_lens() {
-            edit.film_model = 7;
-        }
-        // Likewise, only cloth tells models 7 and 8 from 9.
-        if matches!(edit.film_model, 7 | 8) && !edit.has_older_cloth() {
-            edit.film_model = 9;
-        }
-        // And only prints tell model 9 from 10.
-        if edit.film_model == 9 && !edit.has_older_light() {
-            edit.film_model = 10;
-        }
         Some(edit)
     }
 }
@@ -902,7 +835,7 @@ mod tests {
         // As Kotlin's Edit.savedSettings writes it, numbers without a fraction as integers.
         let saved = json!({
             "values": {"Exposure": 0.30000001192092896, "LensAperture": 2, "Grain": 1.5},
-            "stock": "portra-400", "format": 3, "medium": 0, "balance": [1.25, 1, 0.75],
+            "stock": "portra-400", "format": 3, "balance": [1.25, 1, 0.75],
             "curves": [[0, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.625, 0.75, 1], [0, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.5, 0.75, 1]],
             "geometry": {"turns": 1, "flipH": true, "flipV": false, "straighten": 2.5, "horizontal": 0, "vertical": 0,
                 "ratio": 3, "constrain": true, "width": 1, "height": 0.5, "x": 0.5, "y": 0.5},
@@ -927,77 +860,18 @@ mod tests {
     }
 
     #[test]
-    fn edits_without_a_film_model_keep_the_old_one() {
-        let mut saved = Edit::default().save();
-        saved.as_object_mut().unwrap().remove("filmModel");
-        assert_eq!(Edit::restore(&saved).unwrap().film_model, 1);
-    }
-
-    #[test]
-    fn edits_keep_their_lens_if_it_is_open() {
-        for (aperture, model) in [(5.6, FILM_MODEL), (2.0, 6)] {
-            let mut saved = Edit::default().with(Tool::LensAperture, aperture).save();
-            saved["filmModel"] = json!(6);
-            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
-        }
-    }
-
-    #[test]
-    fn edits_keep_the_cloth_they_were_printed_on() {
-        for (id, own) in [
-            ("cotton", true),
-            ("linen", true),
-            ("wool", true),
-            ("fibre", false),
-        ] {
-            for model in [7, 8] {
-                let mut edit = Edit::default();
-                edit.paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
-                let mut saved = edit.save();
-                saved["filmModel"] = json!(model);
-                let opened = Edit::restore(&saved).unwrap();
-                let expected = if own { model } else { 9 };
-                assert_eq!(opened.film_model, expected, "{id}");
-                assert_eq!(opened.has_older_cloth(), own, "{id}");
-                assert!(!opened.updated().has_older_cloth());
-            }
-        }
-    }
-
-    #[test]
-    fn prints_keep_the_light_they_were_saved_with() {
-        for (paper, model) in [(0, FILM_MODEL), (1, 9)] {
-            let mut edit = Edit::plain();
-            edit.paper = paper;
-            assert!(edit.native().mount.lit);
+    fn edits_of_older_versions_open_with_the_current_look() {
+        let edit = Edit::plain().with_look(1).with(Tool::LensAperture, 2.0);
+        for model in 1..=10 {
             let mut saved = edit.save();
-            saved["filmModel"] = json!(9);
+            // Versions up to 0.40 saved these.
+            saved["filmModel"] = json!(model);
+            saved["medium"] = json!(1);
+            saved["values"]["Enlargement"] = json!(12.0);
             let opened = Edit::restore(&saved).unwrap();
-            assert_eq!(opened.film_model, model);
-            assert_eq!(opened.has_older_light(), paper > 0);
-            assert_eq!(opened.native().mount.lit, paper == 0);
-            assert!(opened.updated().native().mount.lit);
+            assert_eq!(opened, edit, "{model}");
+            assert!(opened.native().mount.lit);
         }
-    }
-
-    #[test]
-    fn edits_keep_the_paper_they_were_printed_on() {
-        let printed = Edit::plain().with_look(1);
-        let mut saved = printed.save();
-        saved["filmModel"] = json!(2);
-        let old = Edit::restore(&saved).unwrap();
-        assert!(old.native().film.prints() && !old.native().film.darkroom());
-        assert!(printed.native().film.darkroom());
-        saved["filmModel"] = json!(3);
-        saved["paper"] = json!("platinum");
-        let plain = Edit::restore(&saved).unwrap();
-        assert_eq!(plain.native().film.iron(), false, "no chemistry yet");
-        assert!(plain.updated().native().film.iron());
-        let mono = old.with_stock(9);
-        assert_eq!(
-            mono.film_model, 2,
-            "another film is no reason for another paper"
-        );
     }
 
     #[test]
@@ -1152,6 +1026,5 @@ mod tests {
         assert_eq!(Tool::LensAperture.display(1.4), "f/1.4");
         assert_eq!(Tool::GrainSize.display(1.0), "1.00×");
         assert_eq!(Tool::GrainTone.display(0.25), "Highlights 25%");
-        assert_eq!(Tool::EnlargerBlur.display(2.25), "2.3 µm");
     }
 }

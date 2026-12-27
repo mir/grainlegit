@@ -5,15 +5,13 @@
 //! that passes the dye, scatters in the white base, and passes the dye again on its way out.
 //!
 //! The curve, dyes and sensitivities are read off the charts for Kodak Portra Endura (publication
-//! E-4021). The grade, black, roughness, scatter and texture of each paper are estimates.
+//! E-4021), and [crate::enlarger] has a curve for each layer. Silver papers follow the grades of Ilford
+//! Multigrade FB Classic. The grade, black, roughness and scatter of each paper are estimates.
 //!
-//! Since film model 5, silver papers follow the grades of Ilford Multigrade FB Classic instead, and
-//! colour papers can keep their silver.
+//! [crate::mill] makes the sheets, and [crate::enlarger] has the spectra of the film.
 //!
-//! Since film model 6, [crate::mill] makes the sheets, and [crate::enlarger] has the spectra of the
-//! film and a curve for each layer of colour paper.
-//!
-//! Platinum has no layers and no such curve. Since film model 4, [crate::iron] has its chemistry, and the three layers of the tables hold the substances of the image instead.
+//! Platinum has no layers and no such curve. [crate::iron] has its chemistry, and the three layers of
+//! the tables hold the substances of the image instead.
 
 use crate::emulsion;
 use crate::enlarger;
@@ -54,9 +52,6 @@ const EXPOSURE_SPREAD: f64 = 14.0;
 const LEAST_BLUR: f64 = 0.3;
 /// How much of the way to the middle of its thread ink evens out. An estimate.
 const SOAK: f64 = 0.6;
-/// RMS slope of the shader's noise, per cell and unit of height.
-const NOISE_SLOPE: f64 = 0.864;
-
 /// Wavelengths of the spectra: 400 to 700 nm.
 const BANDS: usize = 31;
 type Spectrum = [f64; BANDS];
@@ -101,25 +96,6 @@ pub const SENSITIVITY: [[f64; 34]; 3] = [
         -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0, -9.0,
         -9.0, -9.0, -9.0,
     ],
-];
-
-/// Characteristic curve of the paper: log exposure, and density above the base.
-const CURVE: [(f64, f64); 15] = [
-    (-3.0, 0.0),
-    (-2.4, 0.003),
-    (-2.2, 0.02),
-    (-2.0, 0.1),
-    (-1.8, 0.3),
-    (-1.6, 0.7),
-    (-1.5, 0.97),
-    (-1.4, 1.3),
-    (-1.3, 1.63),
-    (-1.2, 1.92),
-    (-1.1, 2.1),
-    (-1.0, 2.23),
-    (-0.8, 2.4),
-    (-0.5, 2.5),
-    (-0.2, 2.56),
 ];
 
 /// Characteristic curves of Ilford Multigrade FB Classic, glossy, in Multigrade developer 1+9 for
@@ -349,27 +325,14 @@ struct Surface {
     roughness: f64,
     /// RMS slope of the texture along each axis.
     slope: f64,
-    /// Whether the room is brighter around the lamp.
-    glow: bool,
     /// As in [Paper].
     shine: f64,
 }
 
 impl Surface {
-    /// The surface of a sheet from [mill] as it is made, and with the settings of the print.
-    fn milled(paper: &Paper, settings: &Settings, made: f64, slope: f64) -> Self {
-        let mut paper = *paper;
-        paper.slope = made.sqrt();
-        let even = Self::new(&paper, settings);
-        Self {
-            slope: slope.sqrt() * settings.paper_texture.max(0.0),
-            glow: true,
-            shine: paper.shine,
-            ..even
-        }
-    }
-
-    fn new(paper: &Paper, settings: &Settings) -> Self {
+    /// The surface of a sheet with these mean squares of its slope: as it was made at the mill for an
+    /// ordinary print, and for this one.
+    fn new(paper: &Paper, settings: &Settings, made: f64, slope: f64) -> Self {
         let gloss = settings.paper_gloss.clamp(-1.0, 1.0);
         let target = if gloss > 0.0 { 0.04 } else { 0.32 };
         let rms = paper.roughness + (target - paper.roughness).max(-1.0) * gloss.abs();
@@ -378,31 +341,21 @@ impl Surface {
         } else {
             rms.min(paper.roughness)
         };
-        // The roughness of a paper counts its texture.
-        let own = 2.0 * paper.slope.powi(2);
         Self {
-            roughness: (rms * rms - own).max(0.0016),
-            slope: paper.slope * settings.paper_texture.max(0.0),
-            glow: false,
-            shine: 1.0,
+            // The roughness of a paper counts its texture.
+            roughness: (rms * rms - 2.0 * made).max(0.0016),
+            slope: slope.sqrt() * settings.paper_texture.max(0.0),
+            shine: paper.shine,
         }
-    }
-
-    fn sheen(&self, roughness: f64) -> f64 {
-        sheen(roughness)
     }
 
     /// Light from the surface of an average spot, which no black of the print can go below.
     fn veil(&self) -> f64 {
         let roughness = self.roughness + 2.0 * self.slope * self.slope;
-        let room = if self.glow {
-            // The mean over all slopes, as the shader has it.
-            let width = GLOW + roughness;
-            GLOW / width * (GLINT * GLINT * (1.0 / GLOW - 1.0 / width)).exp()
-        } else {
-            1.0
-        };
-        MIRRORED * ROOM * room + self.shine * self.sheen(roughness)
+        // The mean over all slopes, as the shader has it.
+        let width = GLOW + roughness;
+        let room = GLOW / width * (GLINT * GLINT * (1.0 / GLOW - 1.0 / width)).exp();
+        MIRRORED * ROOM * room + self.shine * sheen(roughness)
     }
 }
 
@@ -425,22 +378,16 @@ pub struct Params {
     single: u32,
     /// Light from the room that the surface mirrors.
     pub room: f32,
-    /// Noise cells per pixel and slope, of two octaves.
-    texture: [[f32; 2]; 2],
     pub roughness: f32,
     pub sheen: f32,
     glint: f32,
-    /// How much the slope of the surface shades the picture under it.
-    shading: f32,
+    silver: f32,
     pub origin: [u32; 2],
     pub seed: [u32; 2],
-    silver: f32,
     film: f32,
     film_start: f32,
     film_scale: f32,
     pub relief: f32,
-    glow: f32,
-    unused: [f32; 2],
     /// How far ink runs along a thread, and to its middle for each thread of the warp and the weft
     /// that it is away from there, in pixels. Then the density of the colour of the threads.
     wick: [f32; 4],
@@ -450,9 +397,8 @@ pub struct Params {
     /// Millimetres in a pixel, and in the picture.
     pitch: f32,
     pub size: [f32; 2],
-    unused_too: [f32; 2],
-    pub ground: [f32; 4],
-    pub core: [f32; 4],
+    glow: f32,
+    unused: f32,
 }
 
 pub struct Print {
@@ -461,10 +407,7 @@ pub struct Print {
     pub curves: Vec<[f32; 4]>,
     /// Whether `curves` are the inks of [iron_dyes] instead of the layers of [dyes].
     pub iron: bool,
-    /// Whether they are the inks of film model 4.
-    pub early: bool,
-    /// The sheet, since film model 6.
-    pub sheet: Option<mill::Recipe>,
+    pub sheet: mill::Recipe,
     /// Hundredths of the unevenness of a coating by hand that the print shows.
     pub uneven: u32,
     /// Blur of the light on the paper, and of the light in it, in pixels. Zero if neither shows.
@@ -493,7 +436,7 @@ fn wick(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 4] {
     let Make::Cloth(cloth) = paper.make else {
         return [0.0; 4];
     };
-    let cloth = cloth.chosen(settings);
+    let cloth = cloth.made(&settings.making);
     let pitch = pitch(edge, settings) / 1000.0;
     cloth.detail.map_or([0.0; 4], |detail| {
         let [warp, weft] = [cloth.warp, cloth.weft].map(|own| SOAK * own.spacing / pitch);
@@ -512,24 +455,19 @@ fn spreads(edge: u32, settings: &Settings, paper: &Paper) -> [f64; 2] {
     }
 }
 
-fn paper(settings: &Settings) -> Option<Paper> {
+fn paper(settings: &Settings) -> Option<&'static Paper> {
     if !settings.darkroom() {
         return None;
     }
-    let &paper = PAPERS.get(settings.paper as usize - 1)?;
-    Some(if settings.measured() {
-        paper.measured()
-    } else {
-        paper
-    })
+    PAPERS.get(settings.paper as usize - 1)
 }
 
 /// How far a print spreads light, in pixels.
 pub fn padding(edge: u32, settings: &Settings) -> u32 {
     paper(settings).map_or(0, |paper| {
-        let spreads = spreads(edge, settings, &paper);
+        let spreads = spreads(edge, settings, paper);
         let blurs = spreads.map(|spread| (4.0 * spread).ceil() as u32);
-        let [wick, warp, weft, _] = wick(edge, settings, &paper);
+        let [wick, warp, weft, _] = wick(edge, settings, paper);
         // The shader looks as far as this along a thread, and half a thread across.
         let soaked = if spreads == [0.0; 2] {
             0.0
@@ -540,24 +478,22 @@ pub fn padding(edge: u32, settings: &Settings) -> u32 {
     })
 }
 
-/// How to print a frame whose longer side has `edge` pixels. None without a paper, or for edits
-/// that were made before papers were simulated.
+/// How to print a frame whose longer side has `edge` pixels. None without a paper.
 pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
-    let paper = &paper(settings)?;
+    let paper = paper(settings)?;
     let _span = crate::trace::span("print tables");
     let mill = |settings: &Settings| {
         let pitch = pitch(edge, settings) / 1000.0;
         mill::sheet(paper.make, pitch, paper.scatter, paper.iron, settings)
     };
-    let sheet = settings.milled().then(|| mill(settings));
-    let [surface, own] = if let Some(sheet) = &sheet {
-        let plain = Settings::default();
-        let made = mill(&plain).slope;
-        [(settings, sheet.slope), (&plain, made)]
-            .map(|(settings, slope)| Surface::milled(paper, settings, made, slope))
-    } else {
-        [settings, &Settings::default()].map(|settings| Surface::new(paper, settings))
+    let sheet = mill(settings);
+    let plain = Settings::default();
+    let made = match paper.make {
+        Make::Cloth(cloth) => cloth.counted,
+        _ => mill(&plain).slope,
     };
+    let surface = Surface::new(paper, settings, made, sheet.slope);
+    let own = Surface::new(paper, &plain, made, made);
     let white = luminance(paper.white());
     let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
     let fade = settings.paper_black.clamp(-1.0, 1.0);
@@ -568,14 +504,11 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
     let grey_light = printing_density(GREY);
     let grey = (white / (paper.grey - own.veil())).log10();
     let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
-    let graded = (settings.measured() && matches!(paper.image, Image::Silver { .. }))
-        .then(|| graded(contrast));
     let single = paper.image != Image::Dyes;
-    let spectral = settings.milled() && !single;
+    let graded = single.then(|| graded(contrast));
     let curves: [&[(f64, f64)]; 3] = match &graded {
         Some(points) => [points; 3],
-        None if spectral => enlarger::CURVES.each_ref().map(|curve| &curve[..]),
-        None => [&CURVE; 3],
+        None => enlarger::CURVES.each_ref().map(|curve| &curve[..]),
     };
     // The layer that the eye sees most.
     let points = curves[1];
@@ -612,10 +545,10 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         0.0
     };
     let silver = RETAINED * kept;
-    let beyond = if spectral {
-        enlarger::beyond([grade * grey_light; 3])
-    } else {
+    let beyond = if single {
         [0.0; 3]
+    } else {
+        enlarger::beyond([grade * grey_light; 3])
     };
     let clear: [f64; 3] = std::array::from_fn(|layer| {
         let filter = [-0.09, 0.0, 0.11][layer] * tone;
@@ -651,18 +584,9 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
         *CROSSTALK
     };
     let pitch = pitch(edge, settings);
-    let unresolved = |shown: f64| 2.0 * (surface.slope * surface.slope - shown).max(0.0);
-    let texture = std::array::from_fn(|octave| {
-        let cells = paper.cells * [1.0, 2.17][octave] * pitch / 1000.0;
-        let slope = surface.slope * [0.8, 0.6][octave];
-        // What falls between the pixels adds to the roughness instead.
-        let resolved = (-1.2 * cells * cells).exp();
-        (cells, slope * resolved)
-    });
-    let resolved: f64 = texture.iter().map(|(_, slope)| slope * slope).sum();
-    let unresolved = unresolved(sheet.as_ref().map_or(resolved, |sheet| {
-        sheet.shown * settings.paper_texture.max(0.0).powi(2)
-    }));
+    // What falls between the pixels adds to the roughness instead.
+    let shown = sheet.shown * settings.paper_texture.max(0.0).powi(2);
+    let unresolved = 2.0 * (surface.slope * surface.slope - shown).max(0.0);
     let tint: [f64; 3] = [
         1.0 - 0.07 * (-tone).max(0.0),
         1.0 - 0.02 * tone.abs(),
@@ -690,36 +614,28 @@ pub fn print(edge: u32, settings: &Settings) -> Option<Print> {
                 / pitch.max(10.0)) as f32,
             single: u32::from(single),
             room: (MIRRORED * ROOM * shine) as f32,
-            texture: texture.map(|(cells, slope)| [cells as f32, (slope / NOISE_SLOPE) as f32]),
             roughness: (surface.roughness + unresolved) as f32,
             sheen: (sheen_scale() * shine * surface.shine) as f32,
             glint: GLINT as f32,
-            shading: if paper.coated { 0.15 } else { 0.35 },
             origin: [0; 2],
             seed: [0; 2],
             silver: silver as f32,
-            film: if spectral { grade as f32 } else { 0.0 },
+            film: if single { 0.0 } else { grade as f32 },
             film_start: enlarger::REACH[0] as f32,
             film_scale: (1.0 / (enlarger::REACH[1] - enlarger::REACH[0])) as f32,
             relief: settings.paper_texture.max(0.0) as f32,
             glow: GLOW as f32,
-            unused: [0.0; 2],
+            unused: 0.0,
             wick: wick(edge, settings, paper).map(|value| value as f32),
             inset: [0; 2],
             exposed: 0,
             pitch: (pitch / 1000.0) as f32,
             size: [0.0; 2],
-            unused_too: [0.0; 2],
-            ground: [0.0; 4],
-            core: [0.0; 4],
         },
-        uneven: sheet
-            .as_ref()
-            .map_or(0, |sheet| (100.0 * sheet.uneven).round() as u32),
-        sheet: sheet.map(|sheet| sheet.recipe),
+        uneven: (100.0 * sheet.uneven).round() as u32,
+        sheet: sheet.recipe,
         curves,
         iron,
-        early: !settings.measured(),
         spreads: spreads(edge, settings, paper),
     })
 }
@@ -822,7 +738,7 @@ struct Fibres {
 
 impl Fibres {
     /// `uneven` is as in [Print].
-    fn new(paper: &Paper, early: bool, uneven: u32) -> Self {
+    fn new(paper: &Paper, uneven: u32) -> Self {
         fn red(at: f64, less: f64) -> f64 {
             1.0 - less / (1.0 + (-(at - 600.0) / 20.0).exp())
         }
@@ -830,16 +746,8 @@ impl Fibres {
         // Small particles scatter and absorb more blue light. Metal absorbs a little less red. Both
         // were fitted to photographs of step tablets by the National Gallery of Art, so they are
         // estimates.
-        let brown = if early {
-            spectrum(|at| (550.0 / at).powf(1.3))
-        } else {
-            spectrum(|at| (550.0 / at).powf(1.3) * red(at, 0.1))
-        };
-        let main = if early {
-            spectrum(|at| (550.0 / at).powf(0.1))
-        } else {
-            spectrum(|at| (550.0 / at).powf(0.1) * red(at, 0.1))
-        };
+        let brown = spectrum(|at| (550.0 / at).powf(1.3) * red(at, 0.1));
+        let main = spectrum(|at| (550.0 / at).powf(0.1) * red(at, 0.1));
         Self {
             base: base(paper.white(), |light| light, |light| light),
             inks: [main, brown],
@@ -880,8 +788,7 @@ impl IronPrint {
     /// `grey` is the density of a middle grey, and `veil` the light from the surface of the paper
     /// as it is made, relative to its white.
     fn new(paper: &Paper, settings: &Settings, grey: f64, veil: f64) -> Self {
-        let early = !settings.measured();
-        let fibres = Fibres::new(paper, early, 0);
+        let fibres = Fibres::new(paper, 0);
         let brightness = settings.paper_brightness.clamp(-1.0, 1.0);
         let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
         let fade = settings.paper_black.clamp(-1.0, 1.0);
@@ -890,7 +797,6 @@ impl IronPrint {
             palladium: settings.paper_palladium.clamp(0.0, 1.0),
             humidity: HUMIDITY,
             coat: 1.0,
-            early,
         };
         let sheet = Sheet {
             humidity: settings.paper_humidity.clamp(32.0, 80.0),
@@ -956,8 +862,8 @@ impl IronPrint {
 
 /// The colour of a print made with iron, like [dyes]. The table has the substances of [Sheet::inks]
 /// in place of the first two layers, and does not depend on the third.
-pub fn iron_dyes(paper: &Paper, early: bool, uneven: u32) -> Vec<[f32; 4]> {
-    let fibres = Fibres::new(paper, early, uneven);
+pub fn iron_dyes(paper: &Paper, uneven: u32) -> Vec<[f32; 4]> {
+    let fibres = Fibres::new(paper, uneven);
     let amount = |node: usize| node as f64 / (DYE_NODES - 1) as f64 * IRON_SPAN;
     let root = |inks: [usize; 2]| {
         let [r, g, b] = fibres
@@ -1066,7 +972,6 @@ impl Paper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::FILM_MODEL;
 
     const CINEMA: usize = 2;
     const PLATINUM: usize = 4;
@@ -1079,9 +984,15 @@ mod tests {
         let node =
             (grade * printing_density(light) - CURVE_SPAN[0]) * f64::from(print.params.curve_scale);
         let [main, brown, ..] = print.curves[node.round() as usize];
-        let fibres = Fibres::new(paper, print.early, 0);
+        let fibres = Fibres::new(paper, 0);
         let inks = [main, brown].map(f64::from);
         (fibres.density(inks), fibres.colour(inks))
+    }
+
+    fn surface(settings: &Settings) -> Surface {
+        let paper = paper(settings).unwrap();
+        let sheet = mill::sheet(paper.make, 0.06, paper.scatter, paper.iron, settings);
+        Surface::new(paper, settings, sheet.slope, sheet.slope)
     }
 
     #[test]
@@ -1095,7 +1006,7 @@ mod tests {
                 };
                 let [black, grey, white] = [0.0, GREY, 1.0].map(|at| printed(&settings, at).0);
                 let sheet = &PAPERS[PLATINUM];
-                let veil = Surface::new(sheet, &settings).veil();
+                let veil = surface(&settings).veil();
                 let expected = (luminance(sheet.white()) / (sheet.grey - veil)).log10();
                 eprintln!("{palladium} {humidity}: {black:.2} {grey:.2} {white:.2}");
                 assert!((grey - expected).abs() < 0.02, "{grey} {expected}");
@@ -1122,7 +1033,6 @@ mod tests {
     fn settings(paper: usize) -> Settings {
         Settings {
             paper: paper as u32 + 1,
-            film_model: FILM_MODEL,
             ..Settings::default()
         }
     }
@@ -1237,13 +1147,6 @@ mod tests {
         assert!((density(1.0, GREY) - density(0.0, GREY)).abs() < 0.02);
         assert!(density(1.0, 0.01) > 1.15 * density(0.0, 0.01));
         assert!((density(1.0, 0.9) - density(0.0, 0.9)).abs() < 0.05);
-        // Film model 4 does not know the control.
-        let early = Settings {
-            paper_silver: 1.0,
-            film_model: 4,
-            ..settings(CINEMA)
-        };
-        assert_eq!(print(4000, &early).unwrap().params.silver, 0.0);
     }
 
     #[test]
@@ -1253,14 +1156,9 @@ mod tests {
                 paper_gloss: gloss,
                 ..settings(CINEMA)
             };
-            Surface::new(&PAPERS[CINEMA], &settings).veil()
+            surface(&settings).veil()
         };
         assert!(veil(1.0) < veil(0.0) && veil(0.0) < veil(-1.0));
-        assert!((veil(1.0) - MIRRORED * ROOM).abs() < 1e-3);
-        for paper in &PAPERS {
-            let own = 2.0 * paper.slope.powi(2);
-            assert!(own < paper.roughness.powi(2), "{}", paper.id);
-        }
     }
 
     #[test]
@@ -1284,11 +1182,10 @@ mod tests {
     /// The pipeline keeps prints while the exposure of the film changes.
     #[test]
     fn prints_do_not_depend_on_the_exposure_of_the_film() {
-        for film_model in 3..=crate::settings::FILM_MODEL {
+        {
             for paper in 1..=PAPERS.len() as u32 {
                 let [usual, bright] = [0.0, 1.5].map(|exposure| {
                     let settings = Settings {
-                        film_model,
                         paper,
                         paper_strength: 1.0,
                         exposure,
@@ -1304,7 +1201,7 @@ mod tests {
                         print.spreads,
                     )
                 });
-                assert!(usual == bright, "paper {paper} of film model {film_model}");
+                assert!(usual == bright, "paper {paper}");
             }
         }
     }

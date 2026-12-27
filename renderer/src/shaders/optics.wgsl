@@ -2,8 +2,9 @@ struct Optics {
     // dimensions determined by the input texture
     axis: u32,
     quantized: u32,
-    print_scan: u32,
     radius: u32,
+    // Whether the controls of the print change the scan.
+    prints: u32,
     density_range: f32,
     knee: f32,
     exposure_span: f32,
@@ -12,13 +13,8 @@ struct Optics {
     grain_tone: f32,
     // Density of the negative's random fog, which the scan subtracts.
     fog: f32,
-    // Rows of black_offsets per square root of density, or 0 to leave black alone.
+    // Rows of black_offsets per square root of density.
     row_scale: f32,
-    // Whether the scan is printed, and how much of its colour that keeps.
-    prints: u32,
-    print_saturation: f32,
-    unused_a: u32,
-    unused_b: u32,
 }
 
 @group(0) @binding(0) var input: texture_2d<f32>;
@@ -34,8 +30,7 @@ struct Optics {
 // Turns the code values of the scan into those of the print. Matches print_tone in live.wgsl.
 fn print_tone(scan: vec3<f32>) -> vec3<f32> {
     if info.prints == 0u { return scan; }
-    let luma = dot(scan, vec3(0.2126, 0.7152, 0.0722));
-    let node = 255.0 * clamp(mix(vec3(luma), scan, info.print_saturation), vec3(0.0), vec3(1.0));
+    let node = 255.0 * clamp(scan, vec3(0.0), vec3(1.0));
     let low = vec3<u32>(min(node, vec3(254.0)));
     let from_low = node - vec3<f32>(low);
     return mix(vec3(print_curves[low.r].r, print_curves[low.g].g, print_curves[low.b].b),
@@ -43,7 +38,6 @@ fn print_tone(scan: vec3<f32>) -> vec3<f32> {
 }
 
 fn black_offset(point: vec2<i32>) -> vec3<f32> {
-    if info.row_scale == 0.0 { return vec3(0.0); }
     let row = vec3<u32>(min(sqrt(textureLoad(density, point, 0).rgb) * info.row_scale + 0.5, vec3(255.0)));
     return vec3(black_offsets[row.r].r, black_offsets[row.g].g, black_offsets[row.b].b);
 }
@@ -86,13 +80,11 @@ fn read_scan(@builtin(global_invocation_id) at: vec3<u32>) {
     let point = vec2<i32>(at.xy);
     var linear = textureLoad(input, point, 0).rgb;
     if info.quantized != 0u { linear = max(linear, vec3(1.0)) / 65535.0; }
-    if info.print_scan == 0u {
-        let base = info.fog + black_offset(point);
-        let fraction = clamp(-log2(linear) / (3.3219280949 * info.density_range) - base / info.density_range,
-            vec3(0.0), vec3(1.0));
-        let curve = exp(fraction * info.exposure_span);
-        linear = info.knee * 0.5 * (curve - 1.0 / curve);
-    }
+    let base = info.fog + black_offset(point);
+    let fraction = clamp(-log2(linear) / (3.3219280949 * info.density_range) - base / info.density_range,
+        vec3(0.0), vec3(1.0));
+    let curve = exp(fraction * info.exposure_span);
+    linear = info.knee * 0.5 * (curve - 1.0 / curve);
     let srgb = select(fma(vec3(1.055), pow(linear, vec3(1.0 / 2.4)), vec3(-0.055)),
         linear * 12.92, linear <= vec3(0.0031308));
     textureStore(rgb, point, vec4(print_tone(srgb), 1.0));

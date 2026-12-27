@@ -1,4 +1,4 @@
-//! Exposes a negative or a print: forms its dye clouds, and scans the light that they let through.
+//! Exposes a negative: forms its dye clouds, and scans the light that they let through.
 
 use crate::emulsion::Emulsion;
 use crate::gpu::{Gpu, INTERRUPTED, Kernel, LIGHT, Light, entry, sample, storage, uniform, write};
@@ -29,10 +29,8 @@ struct Band {
     tones: u32,
     stochastic: u32,
     quantize: u32,
-    saturation: f32,
-    base_light: f32,
     row_scale: f32,
-    unused: u32,
+    unused: [u32; 3],
 }
 
 pub struct Plate {
@@ -59,53 +57,36 @@ impl Plate {
 pub struct PlateKey {
     edge: u32,
     settings: Settings,
-    print: bool,
     mean: bool,
 }
 
 impl PlateKey {
     fn emulsion(&self) -> Emulsion {
-        Emulsion::new(self.edge, &self.settings, self.print, self.mean)
+        Emulsion::new(self.edge, &self.settings, self.mean)
     }
 
-    pub fn new(edge: u32, film: &Settings, print: bool, mean: bool) -> Self {
-        let settings = if print {
-            Settings {
-                negative_width: film.negative_width,
-                enlargement: film.enlargement,
-                print_medium: film.print_medium,
-                print_exposure: film.print_exposure,
-                print_lights: film.print_lights,
-                print_grain: film.print_grain,
-                ..Settings::default()
-            }
-        } else {
-            let negative_stock = film.effective_negative_stock();
-            Settings {
-                grain: film.grain,
-                grain_size: film.grain_size,
-                grain_load: film.grain_load,
-                coarse_fraction: film.coarse_fraction,
-                layer_size: film.layer_size,
-                negative_width: film.negative_width,
-                // The current model's tables are indexed by density.
-                exposure: if film.legacy() { film.exposure } else { 0.0 },
-                development: film.development,
-                negative_stock,
-                stock_strength: if negative_stock == 0 {
-                    1.0
-                } else {
-                    film.stock_strength
-                },
-                film_model: film.film_model,
-                print_medium: u32::from(film.print_medium != 0),
-                ..Settings::default()
-            }
+    /// Exposure isn't part of it, because the tables are indexed by density.
+    pub fn new(edge: u32, film: &Settings, mean: bool) -> Self {
+        let negative_stock = film.effective_negative_stock();
+        let settings = Settings {
+            grain: film.grain,
+            grain_size: film.grain_size,
+            grain_load: film.grain_load,
+            coarse_fraction: film.coarse_fraction,
+            layer_size: film.layer_size,
+            negative_width: film.negative_width,
+            development: film.development,
+            negative_stock,
+            stock_strength: if negative_stock == 0 {
+                1.0
+            } else {
+                film.stock_strength
+            },
+            ..Settings::default()
         };
         Self {
             edge,
             settings,
-            print,
             mean,
         }
     }
@@ -233,10 +214,8 @@ impl PlatePipeline {
                 tones: emulsion.tones,
                 stochastic: u32::from(emulsion.stochastic),
                 quantize: u32::from(quantize),
-                saturation: emulsion.saturation,
-                base_light: emulsion.base_light,
                 row_scale: emulsion.row_scale,
-                unused: 0,
+                unused: [0; 3],
             };
             chunk[..size_of::<Band>()].copy_from_slice(bytemuck::bytes_of(&band));
         }

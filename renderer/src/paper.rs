@@ -1,8 +1,6 @@
-//! What a finished picture is printed on: how paper turns the scan's tones into its own.
+//! The papers that a picture can be printed on, which `darkroom` simulates.
 //!
-//! `darkroom` simulates the papers. The tone curves here are how film model 2 and earlier printed,
-//! and how the controls of the print still change a scan without paper: a curve for each channel
-//! from the black of the paper to its white.
+//! A scan without paper has the controls of a print too. There they are tone curves, which are here.
 
 use crate::cloth::{Cloth, Detail, Knots, Nap, PLAIN, TWILL, Threads};
 use crate::lamp::{self, Material};
@@ -26,17 +24,10 @@ pub enum Image {
 pub struct Paper {
     pub id: &'static str,
     pub name: &'static str,
-    /// The deepest black and the bare paper, as sRGB code values.
-    black_code: [f64; 3],
+    /// The bare paper, as sRGB code values.
     pub(crate) white: [f64; 3],
-    /// Steepness of the S-curve between them. Zero is a straight line.
-    contrast: f64,
-    /// Zero for black-and-white papers.
-    saturation: f64,
-
-    // From here on for `darkroom`.
     pub(crate) image: Image,
-    /// Whether the image is made with iron, whose chemistry is simulated since film model 4.
+    /// Whether the image is made with iron, whose chemistry is simulated.
     pub(crate) iron: bool,
     /// Whether gelatin holds the image above the paper, or it lies in the fibres.
     pub(crate) coated: bool,
@@ -50,16 +41,12 @@ pub struct Paper {
     pub(crate) purity: f64,
     /// RMS slope of the surface with its texture.
     pub(crate) roughness: f64,
-    /// Bumps of the texture per millimetre, and their RMS slope.
-    pub(crate) cells: f64,
-    pub(crate) slope: f64,
     /// How far light spreads in the base, in micrometres.
     pub(crate) scatter: f64,
     /// RMS density of a black of density 1 through a 48 µm hole.
     pub(crate) granularity: f64,
-    /// Since film model 6, in place of `cells` and `slope`.
     pub(crate) make: Make,
-    /// How it looks beside a lamp, since film model 10.
+    /// How it looks beside a lamp.
     pub(crate) material: Material,
     /// How much of the lamp it mirrors, next to an even surface. Loose fibres shade each other.
     pub(crate) shine: f64,
@@ -69,116 +56,6 @@ const fn pattern(spacing: f64, height: f64) -> Pattern {
     Pattern { spacing, height }
 }
 
-/// Linen until film model 8.
-static COARSE_LINEN: Cloth = Cloth {
-    before: None,
-    weave: PLAIN,
-    edge: 0.55,
-    warp: Threads {
-        spacing: 0.55,
-        width: 0.31,
-        height: 58.0,
-        vary: 0.15,
-        tone: 0.08,
-        slubs: 1.7,
-        slub: 0.45,
-    },
-    weft: Threads {
-        spacing: 0.72,
-        width: 0.31,
-        height: 70.0,
-        vary: 0.15,
-        tone: 0.08,
-        slubs: 1.7,
-        slub: 0.45,
-    },
-    slub_length: 0.12,
-    wander: 0.18,
-    strain: 0.045,
-    roam: 0.045,
-    tight: 0.09,
-    pucker: 0.012,
-    wrinkles: 0.0,
-    coat: 0.12,
-    gap: 0.12,
-    open: None,
-    bands: [0.008, 0.012],
-    knots: None,
-    nap: None,
-    detail: Some(Detail {
-        wick: 0.12,
-        fibre: 0.022,
-        fibre_light: 0.05,
-        fibre_stain: 0.045,
-        stain: 0.026,
-        flecks: 2.0,
-        deep: 3.6,
-        cast: 0.15,
-    }),
-};
-
-/// Wool until film model 8: a brushed fleece.
-static FLEECE: Cloth = Cloth {
-    before: None,
-    weave: TWILL,
-    edge: 0.55,
-    warp: Threads {
-        spacing: 0.44,
-        width: 0.42,
-        height: 80.0,
-        vary: 0.1,
-        tone: 0.08,
-        slubs: 0.0,
-        slub: 0.0,
-    },
-    weft: Threads {
-        spacing: 0.6,
-        width: 0.42,
-        height: 80.0,
-        vary: 0.1,
-        tone: 0.08,
-        slubs: 0.0,
-        slub: 0.0,
-    },
-    slub_length: 0.12,
-    wander: 0.18,
-    strain: 0.0375,
-    roam: 0.075,
-    tight: 0.1,
-    pucker: 0.012,
-    wrinkles: 0.0,
-    coat: 0.1,
-    gap: 0.2,
-    open: None,
-    bands: [0.008, 0.01],
-    knots: Some(Knots {
-        density: 0.04,
-        width: 0.4,
-        height: 170.0,
-        coat: 0.05,
-    }),
-    nap: Some(Nap {
-        height: 3.0,
-        cover: 0.88,
-        length: 0.9,
-        curl: 1.0,
-        ringlets: 0.0,
-        tangle: 1.2,
-        dense: 1.0,
-        clouds: 0.0,
-    }),
-    detail: Some(Detail {
-        wick: 0.15,
-        fibre: 0.0,
-        fibre_light: 0.0,
-        fibre_stain: 0.04,
-        stain: 0.02,
-        flecks: 0.0,
-        deep: 0.0,
-        cast: 0.0,
-    }),
-};
-
 /// The papers to choose from. Settings hold the place in this list plus one, and saved edits
 /// the id.
 /// The tones, tints and surfaces were chosen by eye and are not measurements of real papers.
@@ -187,10 +64,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "gloss",
         material: lamp::GLOSS,
         name: "Gloss",
-        black_code: [12.0, 12.0, 14.0],
         white: [250.0, 250.0, 249.0],
-        contrast: 3.6,
-        saturation: 1.06,
         image: Image::Dyes,
         iron: false,
         coated: true,
@@ -199,8 +73,6 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.245,
         purity: 0.98,
         roughness: 0.05,
-        cells: 0.3,
-        slope: 0.006,
         scatter: 14.0,
         granularity: 0.008,
         make: Make::Plastic(pattern(1.2, 0.5)),
@@ -210,10 +82,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "matte",
         material: lamp::MATTE,
         name: "Matte",
-        black_code: [48.0, 46.0, 47.0],
         white: [228.0, 225.0, 219.0],
-        contrast: 1.2,
-        saturation: 0.84,
         image: Image::Dyes,
         iron: false,
         coated: true,
@@ -222,8 +91,6 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.25,
         purity: 0.86,
         roughness: 0.24,
-        cells: 6.0,
-        slope: 0.06,
         scatter: 25.0,
         granularity: 0.01,
         make: Make::Plastic(pattern(0.13, 2.5)),
@@ -233,10 +100,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "cinema",
         material: lamp::CINEMA,
         name: "Cinema",
-        black_code: [17.0, 24.0, 28.0],
         white: [246.0, 237.0, 220.0],
-        contrast: 3.2,
-        saturation: 0.92,
         image: Image::Dyes,
         iron: false,
         coated: true,
@@ -245,8 +109,6 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.225,
         purity: 0.88,
         roughness: 0.185,
-        cells: 2.5,
-        slope: 0.025,
         scatter: 14.0,
         granularity: 0.008,
         make: Make::Plastic(pattern(0.28, 3.4)),
@@ -256,20 +118,18 @@ pub static PAPERS: [Paper; 8] = [
         id: "fibre",
         material: lamp::FIBRE,
         name: "Fibre",
-        black_code: [22.0, 22.0, 23.0],
         white: [242.0, 241.0, 237.0],
-        contrast: 2.6,
-        saturation: 0.0,
         image: Image::Silver { warmth: 0.05 },
         iron: false,
         coated: true,
-        black: 2.44,
-        grade: 0.65,
+        // Ilford's data sheet for Multigrade FB Classic has this black. The grade is that of a normal
+        // negative, which has just the range of light that paper of grade 2 is made for: 0.94, over
+        // 1.41 from the black of the scene to its white. The rest of the contrast is the paper's.
+        black: 2.1,
+        grade: 0.67,
         grey: 0.24,
         purity: 1.0,
         roughness: 0.185,
-        cells: 0.9,
-        slope: 0.025,
         scatter: 18.0,
         granularity: 0.015,
         make: Make::Baryta {
@@ -282,10 +142,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "platinum",
         material: lamp::PLATINUM,
         name: "Platinum",
-        black_code: [55.0, 48.0, 43.0],
         white: [231.0, 223.0, 208.0],
-        contrast: 1.6,
-        saturation: 0.0,
         image: Image::Silver { warmth: 0.3 },
         iron: true,
         coated: false,
@@ -294,8 +151,6 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.235,
         purity: 1.0,
         roughness: 0.24,
-        cells: 1.3,
-        slope: 0.035,
         scatter: 60.0,
         granularity: 0.03,
         make: Make::Rag {
@@ -308,10 +163,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "cotton",
         material: lamp::COTTON,
         name: "Cotton",
-        black_code: [44.0, 43.0, 43.0],
         white: [241.0, 240.0, 236.0],
-        contrast: 1.6,
-        saturation: 0.9,
         image: Image::Dyes,
         iron: false,
         coated: false,
@@ -320,12 +172,9 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.245,
         purity: 0.9,
         roughness: 0.32,
-        cells: 2.5,
-        slope: 0.06,
         scatter: 60.0,
         granularity: 0.0,
         make: Make::Cloth(Cloth {
-            before: None,
             weave: PLAIN,
             edge: 0.28,
             warp: Threads {
@@ -353,6 +202,7 @@ pub static PAPERS: [Paper; 8] = [
             tight: 0.07,
             pucker: 0.0105,
             wrinkles: 1.1,
+            counted: 0.004061974443231176,
             coat: 0.1,
             gap: 0.05,
             open: None,
@@ -381,10 +231,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "linen",
         material: lamp::LINEN,
         name: "Linen",
-        black_code: [48.0, 45.0, 42.0],
         white: [231.0, 225.0, 211.0],
-        contrast: 1.5,
-        saturation: 0.86,
         image: Image::Dyes,
         iron: false,
         coated: false,
@@ -393,12 +240,9 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.24,
         purity: 0.88,
         roughness: 0.36,
-        cells: 1.6,
-        slope: 0.07,
         scatter: 60.0,
         granularity: 0.0,
         make: Make::Cloth(Cloth {
-            before: Some(&COARSE_LINEN),
             weave: PLAIN,
             edge: 0.34,
             warp: Threads {
@@ -426,6 +270,7 @@ pub static PAPERS: [Paper; 8] = [
             tight: 0.08,
             pucker: 0.012,
             wrinkles: 1.1,
+            counted: 0.00383441562630277,
             coat: 0.12,
             gap: 0.12,
             open: Some(0.42),
@@ -449,10 +294,7 @@ pub static PAPERS: [Paper; 8] = [
         id: "wool",
         material: lamp::WOOL,
         name: "Wool",
-        black_code: [50.0, 47.0, 44.0],
         white: [232.0, 225.0, 211.0],
-        contrast: 1.4,
-        saturation: 0.86,
         image: Image::Dyes,
         iron: false,
         coated: false,
@@ -461,12 +303,9 @@ pub static PAPERS: [Paper; 8] = [
         grey: 0.24,
         purity: 0.88,
         roughness: 0.36,
-        cells: 1.2,
-        slope: 0.05,
         scatter: 110.0,
         granularity: 0.0,
         make: Make::Cloth(Cloth {
-            before: Some(&FLEECE),
             weave: TWILL,
             edge: 0.55,
             warp: Threads {
@@ -494,6 +333,7 @@ pub static PAPERS: [Paper; 8] = [
             tight: 0.1,
             pucker: 0.012,
             wrinkles: 1.4,
+            counted: 0.004810802187358732,
             coat: 0.1,
             gap: 0.2,
             open: None,
@@ -529,101 +369,46 @@ pub static PAPERS: [Paper; 8] = [
     },
 ];
 
-impl Paper {
-    /// The paper as film model 5 prints on it.
-    pub(crate) fn measured(self) -> Self {
-        match (self.image, self.iron) {
-            // Ilford's data sheet for Multigrade FB Classic has this black. The grade is that of a
-            // normal negative, which has just the range of light that paper of grade 2 is made
-            // for: 0.94, over 1.41 from the black of the scene to its white. The rest of the
-            // contrast is that of the paper.
-            (Image::Silver { .. }, false) => Self {
-                black: 2.1,
-                grade: 0.67,
-                ..self
-            },
-            _ => self,
-        }
-    }
-}
-
 /// Where the S-curve is steepest: a little below middle grey, which is 0.46.
 const PIVOT: f64 = 0.44;
 
-/// How the scan becomes a print.
-pub struct Print {
-    /// Applied before the curves, to the distance of the code values from their luma.
-    pub saturation: f32,
-    pub curves: Vec<[f32; 4]>,
-}
-
-/// Returns None if the scan stays as it is.
-pub fn print(settings: &Settings) -> Option<Print> {
-    if !settings.prints() {
+/// How the controls of a print change a scan without paper: a curve for each channel. None if it
+/// stays as it is.
+pub fn curves(settings: &Settings) -> Option<Vec<[f32; 4]>> {
+    if settings.darkroom() || !settings.prints() {
         return None;
     }
-    let paper = settings
-        .paper
-        .checked_sub(1)
-        .and_then(|index| PAPERS.get(index as usize));
-    let strength = if paper.is_some() {
-        settings.paper_strength.max(0.0)
-    } else {
-        0.0
-    };
-    let toward = |neutral: f64, target: f64| neutral + (target - neutral) * strength;
-    let part =
-        |value: fn(&Paper) -> f64, neutral: f64| toward(neutral, paper.map_or(neutral, value));
-    let contrast = part(|paper| paper.contrast, 0.0);
-    let saturation = part(|paper| paper.saturation, 1.0).max(0.0);
     let tone = settings.paper_tone.clamp(-1.0, 1.0);
-    let ends: [[f64; 2]; 3] = std::array::from_fn(|channel| {
-        let black = paper.map_or(0.0, |paper| toward(0.0, paper.black_code[channel] / 255.0));
-        let white = paper.map_or(1.0, |paper| toward(1.0, paper.white[channel] / 255.0));
-        let fade = settings.paper_black.clamp(-1.0, 1.0);
-        let black = if fade < 0.0 {
-            black * (1.0 + fade)
-        } else {
-            black + 0.14 * fade
-        };
+    let black = 0.14 * settings.paper_black.clamp(0.0, 1.0);
+    let whites: [f64; 3] = std::array::from_fn(|channel| {
         // A warm paper reflects less blue, and a cold one less red.
-        let tint = match channel {
+        1.0 - match channel {
             0 => 0.07 * (-tone).max(0.0),
             1 => 0.02 * tone.abs(),
             _ => 0.10 * tone.max(0.0),
-        };
-        [black, white * (1.0 - tint)]
+        }
     });
-    let curves = (0..NODES)
-        .map(|node| {
-            let code = node as f64 / (NODES - 1) as f64;
-            let level = adjust(sigmoid(code, contrast), settings);
-            let mut result = [0.0; 4];
-            for (channel, [black, white]) in ends.into_iter().enumerate() {
-                let lean = [-0.22, 0.0, 0.22][channel] * tone;
-                let value = black + (white - black) * level.powf(lean.exp2());
-                result[channel] = value.clamp(0.0, 1.0) as f32;
-            }
-            result
-        })
-        .collect();
-    Some(Print {
-        saturation: saturation as f32,
-        curves,
-    })
+    let curves = (0..NODES).map(|node| {
+        let level = adjust(node as f64 / (NODES - 1) as f64, settings);
+        let mut result = [0.0; 4];
+        for (channel, white) in whites.into_iter().enumerate() {
+            let lean = [-0.22, 0.0, 0.22][channel] * tone;
+            let value = black + (white - black) * level.powf(lean.exp2());
+            result[channel] = value.clamp(0.0, 1.0) as f32;
+        }
+        result
+    });
+    Some(curves.collect())
 }
 
 /// An S-curve from 0 to 1 that is steepest at the pivot.
 fn sigmoid(at: f64, contrast: f64) -> f64 {
-    if contrast < 1e-3 {
-        return at;
-    }
     let curve = |at: f64| (contrast * (at - PIVOT)).tanh();
     let [low, high] = [curve(0.0), curve(1.0)];
     (curve(at) - low) / (high - low)
 }
 
-/// The Contrast and Brightness controls, which keep the black and the white of the paper.
+/// The Contrast and Brightness controls, which keep the black and the white.
 fn adjust(level: f64, settings: &Settings) -> f64 {
     let contrast = settings.paper_contrast.clamp(-1.0, 1.0);
     let level = if contrast > 0.0 {
@@ -641,62 +426,39 @@ mod tests {
 
     #[test]
     fn every_print_keeps_the_order_of_tones() {
-        for paper in 0..=PAPERS.len() as u32 {
-            for strength in [0.5, 1.0, 1.5] {
-                for turn in 0..81 {
-                    let [a, b, c, d] = [1, 3, 9, 27].map(|place| f64::from(turn / place % 3 - 1));
-                    let settings = Settings {
-                        paper,
-                        paper_strength: strength,
-                        paper_contrast: a,
-                        paper_brightness: b,
-                        paper_black: c,
-                        paper_tone: d,
-                        ..Settings::default()
-                    };
-                    let Some(print) = print(&settings) else {
-                        continue;
-                    };
-                    for pair in print.curves.windows(2) {
-                        assert!((0..3).all(|c| pair[1][c] >= pair[0][c]), "{settings:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_print_runs_from_the_black_to_the_white_of_its_paper() {
-        for (index, paper) in PAPERS.iter().enumerate() {
+        for turn in 0..81 {
+            let [a, b, c, d] = [1, 3, 9, 27].map(|place| f64::from(turn / place % 3 - 1));
             let settings = Settings {
-                paper: index as u32 + 1,
+                paper_contrast: a,
+                paper_brightness: b,
+                paper_black: c,
+                paper_tone: d,
                 ..Settings::default()
             };
-            let curves = print(&settings).unwrap().curves;
-            for channel in 0..3 {
-                let ends = [curves[0], curves[NODES - 1]].map(|c| 255.0 * f64::from(c[channel]));
-                assert!(
-                    (ends[0] - paper.black_code[channel]).abs() < 0.01,
-                    "{}",
-                    paper.id
-                );
-                assert!(
-                    (ends[1] - paper.white[channel]).abs() < 0.01,
-                    "{}",
-                    paper.id
-                );
+            let Some(curves) = curves(&settings) else {
+                continue;
+            };
+            for pair in curves.windows(2) {
+                assert!((0..3).all(|c| pair[1][c] >= pair[0][c]), "{settings:?}");
             }
         }
     }
 
     #[test]
-    fn without_paper_or_changes_there_is_no_print() {
-        assert!(print(&Settings::default()).is_none());
+    fn only_a_changed_scan_has_curves() {
+        let toned = Settings {
+            paper_tone: 0.5,
+            ..Settings::default()
+        };
+        assert!(curves(&toned).is_some());
+        assert!(curves(&Settings::default()).is_none());
+        // The darkroom prints this one.
+        assert!(curves(&Settings { paper: 1, ..toned }).is_none());
         let unused = Settings {
             paper: 1,
             paper_strength: 0.0,
             ..Settings::default()
         };
-        assert!(print(&unused).is_none());
+        assert!(curves(&unused).is_none());
     }
 }

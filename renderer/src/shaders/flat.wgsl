@@ -1,4 +1,4 @@
-// A print that is all picture, for print.wgsl. Prints with a border or folds have mounted.wgsl.
+// A print that is all picture, for print.wgsl. Those beside a lamp have mounted.wgsl.
 
 fn held(point: vec2<i32>) -> vec3<f32> {
     return withheld(textureLoad(negative, point, 0).rgb);

@@ -1,4 +1,4 @@
-//! How the paper of a print was made, as numbers for `mill.wgsl`. Since film model 6.
+//! How the paper of a print was made, as numbers for `mill.wgsl`.
 //!
 //! Fibres settle on a wire, felt leaves its pattern in the wet sheet, and a press flattens what
 //! stands out. A photographic paper is then coated: baryta or plastic fills the gaps between the
@@ -191,7 +191,7 @@ fn left(press: f64) -> f64 {
 pub fn sheet(make: Make, pitch: f64, scatter: f64, coat: bool, settings: &Settings) -> Sheet {
     let scatter = scatter / 1000.0;
     if let Make::Cloth(cloth) = make {
-        return cloth.chosen(settings).sheet(pitch, scatter);
+        return cloth.made(&settings.making).sheet(pitch, scatter);
     }
     let coated = !matches!(make, Make::Rag { .. });
     let mut params = Params::zeroed();

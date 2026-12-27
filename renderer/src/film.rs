@@ -681,7 +681,7 @@ impl Film {
     ) -> Option<LensLight> {
         edit.needs_light().then(|| {
             self.pipeline
-                .prepare_lens_light(encoder, frame, &edit.adjust, edit.film.film_model)
+                .prepare_lens_light(encoder, frame, &edit.adjust)
         })
     }
 

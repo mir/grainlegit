@@ -44,9 +44,6 @@ pub fn interrupt(stop: bool) {
 /// one it can be written again, even while earlier work still reads it.
 pub type Light = Rc<wgpu::TextureView>;
 
-/// An 8-bit colour texture written by one stage and read by the next.
-pub type Target = (wgpu::Texture, wgpu::TextureView);
-
 /// Work that the GPU has, and the number that a recording knows it by.
 pub struct Submission {
     index: wgpu::SubmissionIndex,
@@ -490,13 +487,6 @@ impl Gpu {
             .map_err(|error| format!("GPU completion failed {error:?}"))?;
         self.passes.done(submission.number);
         Ok(())
-    }
-
-    pub fn color_target(&self, extent: wgpu::Extent3d) -> Target {
-        let usage = Usage::STORAGE_BINDING | Usage::COPY_SRC;
-        let texture = self.texture(extent, COLOR, "graded source", usage);
-        let view = texture.create_view(&Default::default());
-        (texture, view)
     }
 
     /// Runs the captured pass alone, whole and with a half and a quarter of its rows. A recording

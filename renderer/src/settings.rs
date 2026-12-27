@@ -25,7 +25,7 @@ pub struct Making {
     pub straw: f64,
     /// How far cloth is out of shape.
     pub stretch: f64,
-    /// Height of its soft wrinkles, since film model 9.
+    /// Height of its soft wrinkles.
     pub wrinkles: f64,
     /// How far ink runs along the threads.
     pub bleed: f64,
@@ -97,11 +97,6 @@ pub struct Settings {
     pub negative_width: f64,
     pub exposure: f64,
     pub development: f64,
-    pub enlargement: f64,
-    pub enlarger_blur: f64,
-    pub print_exposure: f64,
-    pub print_lights: [f64; 3],
-    pub print_grain: f64,
     pub scan_blur: f64,
     pub scan_aperture: f64,
     pub grain_colour: f64,
@@ -112,17 +107,7 @@ pub struct Settings {
     /// Blend from the generic negative (0) to the selected stock (1); up to 4 exaggerates the
     /// stock's tone and colour.
     pub stock_strength: f64,
-    pub print_medium: u32,
     pub negative_stock: u32,
-    /// 1 is the film and lens model of app version 0.19, which edits and exports without this
-    /// field keep. 2 is the current film and lens with papers that are tone curves. 3 simulates
-    /// the papers. 4 also simulates the chemistry of platinum. 5 corrects it, and has
-    /// measured push development, silver that stays in colour paper, and grades of silver paper. 6
-    /// makes the sheets as a paper mill does, and prints with the spectra of the film. 7 has stronger
-    /// faults of the lens. 8 curls wool much more at the end of the slider, and tears cloth
-    /// and wool like sheets that were pulled apart. 9 wrinkles them, draws the loose threads of
-    /// cloth, and has finer linen and wool that is felted.
-    pub film_model: u32,
     /// The paper of the finished picture, as its place in [crate::PAPERS] plus one. 0 is a scan.
     pub paper: u32,
     /// Blend from the scan (0) to the paper (1), and beyond.
@@ -211,8 +196,6 @@ pub static FILTERS: [Filter; 5] = [
     ),
 ];
 
-pub const FILM_MODEL: u32 = 10;
-
 #[derive(Deserialize, Serialize)]
 pub struct Stock {
     pub id: String,
@@ -255,20 +238,13 @@ impl Default for Settings {
             negative_width: 36.0,
             exposure: 0.0,
             development: 0.0,
-            enlargement: 6.0,
-            enlarger_blur: 0.0,
-            print_exposure: 0.0,
-            print_lights: [0.0; 3],
-            print_grain: 1.0,
             scan_blur: 0.0,
             scan_aperture: 1.0,
             grain_colour: 1.0,
             grain_strength: 1.0,
             grain_tone: 0.0,
             stock_strength: 1.0,
-            print_medium: 0,
             negative_stock: 0,
-            film_model: 1,
             paper: 0,
             paper_strength: 1.0,
             paper_contrast: 0.0,
@@ -300,11 +276,6 @@ impl Settings {
         }
     }
 
-    /// Whether this is the film model of app version 0.19.
-    pub fn legacy(&self) -> bool {
-        self.film_model < 2
-    }
-
     /// The share of red, green and blue light in the exposure of a black-and-white film, through
     /// its filter. A filter changes colours and leaves greys alone, as if the exposure made up for
     /// it. None for a colour film.
@@ -317,43 +288,10 @@ impl Settings {
         Some(light.map(|share| share / sum))
     }
 
-    /// Whether development, silver and iron follow the measurements that film model 5 brought.
-    pub fn measured(&self) -> bool {
-        self.film_model >= 5
-    }
-
-    /// Whether sheets are made as a paper mill does, and the enlarger has the spectra of real dyes.
-    pub fn milled(&self) -> bool {
-        self.film_model >= 6
-    }
-
-    /// Whether the faults of the lens are strong enough to see at a glance.
-    pub fn strong_lens(&self) -> bool {
-        self.film_model >= 7
-    }
-
-    /// Whether wool with more curl than usual has ringlets.
-    pub fn ringlets(&self) -> bool {
-        self.film_model >= 8
-    }
-
-    /// Whether cloth and wool tear like sheets that were pulled apart.
-    pub fn stretches(&self) -> bool {
-        self.film_model >= 8
-    }
-
-    /// Whether cloth is limp and wrinkles, its loose threads are drawn one by one, linen is finer,
-    /// and wool is felted.
-    pub fn limp(&self) -> bool {
-        self.film_model >= 9
-    }
-
     /// Whether the print is on a bare sheet of rag paper, which only a press has smoothed.
     pub fn on_rag(&self) -> bool {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
-        self.milled()
-            && self.darkroom()
-            && paper.is_some_and(|paper| matches!(paper.make, Make::Rag { .. }))
+        self.darkroom() && paper.is_some_and(|paper| matches!(paper.make, Make::Rag { .. }))
     }
 
     /// Whether the scan is printed on paper, or changed by the controls of the print.
@@ -367,16 +305,12 @@ impl Settings {
 
     /// Whether the print is simulated, instead of a tone curve on the scan.
     pub fn darkroom(&self) -> bool {
-        self.film_model >= 3
-            && self.print_medium == 0
-            && self.paper != 0
-            && self.paper_strength > 0.0
+        self.paper != 0 && self.paper_strength > 0.0
     }
 
     /// Whether the print is made with iron, and its chemistry is simulated.
     pub fn iron(&self) -> bool {
-        self.film_model >= 4
-            && self.darkroom()
+        self.darkroom()
             && PAPERS
                 .get(self.paper as usize - 1)
                 .is_some_and(|paper| paper.iron)
@@ -385,9 +319,7 @@ impl Settings {
     /// Whether the print is on a colour paper that can keep its silver.
     pub fn keeps_silver(&self) -> bool {
         let paper = PAPERS.get((self.paper as usize).wrapping_sub(1));
-        self.measured()
-            && self.darkroom()
-            && paper.is_some_and(|paper| paper.image == Image::Dyes && paper.coated)
+        self.darkroom() && paper.is_some_and(|paper| paper.image == Image::Dyes && paper.coated)
     }
 
     /// These settings with the default print, for what does not depend on it.
@@ -419,7 +351,6 @@ impl Settings {
             && self.effective_negative_stock() == 0
             && self.exposure == 0.0
             && self.development == 0.0
-            && self.print_medium == 0
             && self.scan_blur == 0.0
             && self.scan_aperture == 1.0
             && !self.prints()

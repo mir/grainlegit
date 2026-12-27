@@ -19,11 +19,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use wgpu::{BindingResource as Resource, TextureUsages as Usage};
 
-/// Bindings that sheet.wgsl has, but early-sheet.wgsl does not.
+/// The sheet, the light of the enlarger, and for cloth how its threads lie.
 const SHEET: u32 = 9;
 const SPECTRA: u32 = 10;
 const LAY: u32 = 11;
-/// From wear.wgsl, for sheets with a border or folds.
+/// From lamp.wgsl.
 const STATE: u32 = 12;
 
 #[repr(C)]
@@ -37,8 +37,6 @@ struct Spread {
 /// Which sheets a print is for.
 #[derive(Clone, Copy)]
 enum Kind {
-    /// Of film models before 6.
-    Early,
     Solid,
     Threads,
 }
@@ -48,9 +46,7 @@ enum Kind {
 enum Around {
     /// Nothing: the print is all picture.
     Flat,
-    /// A sheet that is larger than its picture.
-    Mounted,
-    /// The same beside a lamp.
+    /// The sheet that it is on lies beside a lamp, perhaps with a border.
     Lit,
 }
 
@@ -63,9 +59,9 @@ struct Kernels {
     look: Kernel,
 }
 
-/// What the colours of a paper depend on: its number, whether it has chemistry, whether that is of
-/// film model 4, and how much of its uneven coating the print shows.
-type DyeKey = (u32, bool, bool, u32);
+/// What the colours of a paper depend on: its number, whether it has chemistry, and how much of its
+/// uneven coating the print shows.
+type DyeKey = (u32, bool, u32);
 
 /// Longest side of a sheet that is not for the photo itself.
 const SMALL: u32 = 512;
@@ -76,19 +72,12 @@ const SMALL: u32 = 512;
 struct Later {
     /// For cloth.
     threads: OnceLock<Kernels>,
-    /// For film models before 6.
-    early: OnceLock<Kernels>,
-    /// The same as `current` of the printer and `threads`, for sheets that are larger than their
-    /// picture.
-    mounted: [OnceLock<Kernels>; 2],
-    /// The same for sheets beside a lamp.
+    /// For sheets beside a lamp: paper and cloth.
     lit: [OnceLock<Kernels>; 2],
-    /// For everything until film model 8, and for limp cloth.
     wear: [OnceLock<Kernel>; 2],
-    /// The same two, for the light of a lamp.
     shine: [OnceLock<Kernel>; 2],
-    /// The same two, for making cloth.
-    weave: [OnceLock<Kernel>; 2],
+    /// For making cloth.
+    weave: OnceLock<Kernel>,
 }
 
 pub struct Printer {
@@ -128,27 +117,6 @@ impl Kernels {
                 "mounted.wgsl",
                 "lit.wgsl"
             ),
-            (Kind::Solid, Around::Mounted) => shader!(
-                "print.wgsl",
-                "sheet.wgsl",
-                "surface.wgsl",
-                "solid.wgsl",
-                "rough.wgsl",
-                "mounted.wgsl",
-                "table.wgsl"
-            ),
-            (Kind::Threads, Around::Mounted) => shader!(
-                "print.wgsl",
-                "sheet.wgsl",
-                "surface.wgsl",
-                "threads.wgsl",
-                "rough.wgsl",
-                "mounted.wgsl",
-                "table.wgsl"
-            ),
-            (Kind::Early, _) => {
-                shader!("print.wgsl", "early-sheet.wgsl", "solid.wgsl", "flat.wgsl")
-            }
             (Kind::Solid, Around::Flat) => shader!(
                 "print.wgsl",
                 "sheet.wgsl",
@@ -166,9 +134,8 @@ impl Kernels {
         };
         let module = compiler.device.create_shader_module(source);
         let kernel = |entry, bindings: &[_]| {
-            // Only the current sheets have textures of their own, and only cloth has threads.
+            // Only cloth has threads.
             let own = |&(binding, _): &(u32, _)| match binding {
-                SHEET | SPECTRA => !matches!(kind, Kind::Early),
                 LAY => matches!(kind, Kind::Threads),
                 STATE => around != Around::Flat,
                 _ => true,
@@ -273,19 +240,9 @@ impl Later {
             .get_or_init(|| Kernels::new(compiler, Kind::Threads, Around::Flat))
     }
 
-    fn early(&self, compiler: &Compiler) -> &Kernels {
-        self.early
-            .get_or_init(|| Kernels::new(compiler, Kind::Early, Around::Flat))
-    }
-
-    fn mounted(&self, compiler: &Compiler, stained: bool, lit: bool) -> &Kernels {
-        let kind = if stained { Kind::Threads } else { Kind::Solid };
-        let (kernels, around) = if lit {
-            (&self.lit, Around::Lit)
-        } else {
-            (&self.mounted, Around::Mounted)
-        };
-        kernels[usize::from(stained)].get_or_init(|| Kernels::new(compiler, kind, around))
+    fn lit(&self, compiler: &Compiler, cloth: bool) -> &Kernels {
+        let kind = if cloth { Kind::Threads } else { Kind::Solid };
+        self.lit[usize::from(cloth)].get_or_init(|| Kernels::new(compiler, kind, Around::Lit))
     }
 
     fn shine(&self, compiler: &Compiler, limp: bool) -> &Kernel {
@@ -339,13 +296,9 @@ impl Later {
         })
     }
 
-    fn weave(&self, compiler: &Compiler, limp: bool) -> &Kernel {
-        self.weave[usize::from(limp)].get_or_init(|| {
-            let source = if limp {
-                shader!("random.wgsl", "limp.wgsl", "cloth.wgsl")
-            } else {
-                shader!("random.wgsl", "stiff.wgsl", "cloth.wgsl")
-            };
+    fn weave(&self, compiler: &Compiler) -> &Kernel {
+        self.weave.get_or_init(|| {
+            let source = shader!("random.wgsl", "cloth.wgsl");
             let module = compiler.device.create_shader_module(source);
             let bindings = [
                 (0, uniform(size_of::<cloth::Params>(), false)),
@@ -381,14 +334,14 @@ impl Printer {
     pub fn compile_ahead(&self, compiler: Compiler) {
         let later = self.later.clone();
         std::thread::spawn(move || {
-            // Most looks are on paper, so it comes first. Older edits compile their own.
+            // Most looks are on paper, so it comes first.
             later.wear(&compiler, false);
             later.shine(&compiler, false);
-            later.mounted(&compiler, false, true);
-            later.weave(&compiler, true);
+            later.lit(&compiler, false);
+            later.weave(&compiler);
             later.wear(&compiler, true);
             later.shine(&compiler, true);
-            later.mounted(&compiler, true, true);
+            later.lit(&compiler, true);
             // For close-ups of the sheet.
             later.threads(&compiler);
             // Without the file, the next launch only has to compile them again.
@@ -427,10 +380,7 @@ impl Printer {
     ) -> Light {
         let (make, info) = match recipe {
             Recipe::Paper(params) => (&self.make, gpu.params(params)),
-            Recipe::Cloth(params) => {
-                let weave = self.later.weave(&gpu.compiler, params.limp());
-                (weave, gpu.params(params))
-            }
+            Recipe::Cloth(params) => (self.later.weave(&gpu.compiler), gpu.params(params)),
         };
         let stained = !matches!(recipe, Recipe::Paper(_));
         // Paper has one colour, and its print does not look at this.
@@ -542,74 +492,45 @@ impl Printer {
         let curves = gpu.table("paper curves", &print.curves);
         let mut papers = self.dyes.borrow_mut();
         let dyes = &*papers
-            .entry((paper, print.iron, print.early, print.uneven))
+            .entry((paper, print.iron, print.uneven))
             .or_insert_with(|| {
                 let paper = &PAPERS[paper as usize - 1];
                 let table = if print.iron {
-                    darkroom::iron_dyes(paper, print.early, print.uneven)
+                    darkroom::iron_dyes(paper, print.uneven)
                 } else {
                     darkroom::dyes(paper)
                 };
                 colour_table(gpu, &table, DYE_NODES)
             });
-        let sheet = print.sheet.map(|recipe| {
-            let recipe = recipe.at(params.origin, params.seed);
-            (recipe, self.sheet(gpu, encoder, extent, recipe))
-        });
-        let (sheet, state) = match (sheet, mounting) {
-            (Some((recipe, made)), Some(mounting)) => {
-                let [worn, state] =
-                    self.wear(gpu, encoder, extent, &mounting.params, recipe, &made);
-                let [_, lay] = made;
-                let [sheet, state] = match mounting.lamp {
-                    Some(lamp) => {
-                        let lamp = lamp.on(&params);
-                        self.shine(
-                            gpu,
-                            encoder,
-                            extent,
-                            &mounting.params,
-                            recipe,
-                            &lamp,
-                            [worn, state],
-                        )
-                    }
-                    None => [worn, state],
-                };
-                (Some([sheet, lay]), Some(state))
-            }
-            (sheet, _) => (sheet.map(|(_, made)| made), None),
-        };
-        let state = state
-            .as_ref()
-            .map(|state| entry(STATE, Resource::TextureView(state)));
-        let compiler = &gpu.compiler;
-        let kernels = if sheet.is_none() {
-            self.later.early(compiler)
-        } else if let Some(mounting) = mounting {
-            self.later
-                .mounted(compiler, print.stained(), mounting.lamp.is_some())
-        } else if print.stained() {
-            self.later.threads(compiler)
+        let recipe = print.sheet.at(params.origin, params.seed);
+        let [made, lay] = self.sheet(gpu, encoder, extent, recipe);
+        let (sheet, state) = if let Some(mounting) = mounting {
+            let mount = &mounting.params;
+            let worn = self.wear(gpu, encoder, extent, mount, recipe, &[made, lay.clone()]);
+            let lamp = mounting.lamp.on(&params);
+            let [scaled, added] = self.shine(gpu, encoder, extent, mount, recipe, &lamp, worn);
+            (scaled, Some(added))
         } else {
-            &self.current
+            (made, None)
+        };
+        let compiler = &gpu.compiler;
+        let kernels = match (mounting.is_some(), print.stained()) {
+            (true, cloth) => self.later.lit(compiler, cloth),
+            (false, true) => self.later.threads(compiler),
+            (false, false) => &self.current,
         };
         let spectra = self
             .spectra
             .get_or_init(|| colour_table(gpu, &enlarger::table(), enlarger::NODES));
-        let spectra = sheet
-            .as_ref()
-            .map(|_| entry(SPECTRA, Resource::TextureView(spectra)));
-        let sheet: Vec<_> = sheet
-            .iter()
-            .flat_map(|[sheet, lay]| {
-                let lay = print.stained().then_some((LAY, lay));
-                [Some((SHEET, sheet)), lay]
-                    .into_iter()
-                    .flatten()
-                    .map(|(binding, plate)| entry(binding, Resource::TextureView(plate)))
-            })
-            .collect();
+        let spectra = entry(SPECTRA, Resource::TextureView(spectra));
+        // What every step that shows the sheet reads of it.
+        let mut on_sheet = vec![entry(SHEET, Resource::TextureView(&sheet))];
+        if print.stained() {
+            on_sheet.push(entry(LAY, Resource::TextureView(&lay)));
+        }
+        if let Some(state) = &state {
+            on_sheet.push(entry(STATE, Resource::TextureView(state)));
+        }
         let negative = entry(0, Resource::TextureView(negative));
         let info = entry(3, info.as_entire_binding());
         let curves = entry(4, curves.as_entire_binding());
@@ -617,8 +538,8 @@ impl Printer {
         let between = entry(6, Resource::Sampler(&gpu.smooth));
         let rgb = entry(8, Resource::TextureView(output));
         if print.spreads == [0.0; 2] {
-            let mut entries = vec![negative, info, curves, dyes, between, rgb];
-            entries.extend(sheet.into_iter().chain(spectra).chain(state));
+            let mut entries = vec![negative, info, curves, dyes, between, rgb, spectra];
+            entries.extend(on_sheet);
             kernels.direct.run(gpu, encoder, extent, &entries);
             return;
         }
@@ -626,21 +547,26 @@ impl Printer {
         let [on_paper, in_paper] = print.spreads;
         let exposed = gpu.linear(extent);
         let target = entry(7, Resource::TextureView(&exposed));
-        let mut entries = vec![negative.clone(), info.clone(), between.clone(), target];
-        entries.extend(spectra);
+        let entries = [
+            negative.clone(),
+            info.clone(),
+            between.clone(),
+            target,
+            spectra,
+        ];
         kernels.expose.run(gpu, encoder, extent, &entries);
         let exposed = kernels.blur(gpu, encoder, extent, exposed, on_paper);
         let passed = gpu.linear(extent);
         let light = entry(1, Resource::TextureView(&exposed));
         let target = entry(7, Resource::TextureView(&passed));
         let mut entries = vec![light, info.clone(), curves, target];
-        entries.extend(sheet.clone().into_iter().chain(state.clone()));
+        entries.extend(on_sheet.clone());
         kernels.develop.run(gpu, encoder, extent, &entries);
         let scattered = kernels.blur(gpu, encoder, extent, passed.clone(), in_paper);
         let light = entry(1, Resource::TextureView(&passed));
         let scattered = entry(2, Resource::TextureView(&scattered));
         let mut entries = vec![negative, light, scattered, info, dyes, between, rgb];
-        entries.extend(sheet.into_iter().chain(state));
+        entries.extend(on_sheet);
         kernels.look.run(gpu, encoder, extent, &entries);
     }
 }

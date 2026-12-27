@@ -1,4 +1,4 @@
-// The paper since film model 6, for print.wgsl: a sheet from mill.wgsl, and the spectra of the
+// The paper, for print.wgsl: a sheet from mill.wgsl, and the spectra of the
 // enlarger from enlarger.rs.
 
 // Slope, light that the shape adds, and how much of the coating this spot has.
