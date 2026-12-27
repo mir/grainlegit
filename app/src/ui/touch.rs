@@ -193,8 +193,10 @@ impl Ui {
         if let Some(row) = row {
             self.rows[row].hold();
         }
-        // A touch that stops the scrolling does nothing else.
-        let stops = list && self.scroller().moving();
+        // A touch that stops the scrolling does nothing else. The end of a fling looks still for more
+        // than a second, and then a tap means what is under it.
+        let visible = self.dp(100.0);
+        let stops = list && self.scroller().faster(visible);
         if list {
             self.scroller().hold();
         }
@@ -703,6 +705,41 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tap_opens_a_photo_once_the_gallery_looks_still() {
+        // Whether a tap opens a photo, so many seconds after a flick, and how fast the list then is.
+        let tapped = |after: f64| {
+            let mut ui = Ui::default();
+            ui.density = 3.0;
+            ui.browse();
+            ui.targets = vec![
+                (Rect::new(0.0, 0.0, 1000.0, 2000.0), Target::List),
+                (
+                    Rect::new(0.0, 0.0, 1000.0, 2000.0),
+                    Target::Act(Action::Open(7)),
+                ),
+            ];
+            ui.gallery.scroll.limit = 1e6;
+            ui.gallery.scroll.drag(-40.0, 0.008);
+            ui.tick(1.0);
+            let mut time = 1.0;
+            let mut before = 0.0;
+            while time < 1.0 + after {
+                time += 0.008;
+                before = ui.gallery.scroll.offset;
+                ui.tick(time);
+            }
+            let step = ui.gallery.scroll.offset - before;
+            ui.touch(Touch::Down, 1, [500.0; 2], time);
+            ui.touch(Touch::Up, 1, [500.0; 2], time + 0.05);
+            (step, !ui.requests.is_empty())
+        };
+        let (step, opened) = tapped(0.3);
+        assert!(step > 5.0 && !opened, "a fast list only stops: {step}");
+        let (step, opened) = tapped(1.5);
+        assert!(step > 0.0 && step < 1.0 && opened, "it looks still: {step}");
+    }
 
     #[test]
     fn a_moving_finger_does_not_slow_animations() {

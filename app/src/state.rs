@@ -123,18 +123,6 @@ impl State {
 
     pub fn select_paper(&mut self, paper: usize) {
         let mut edit = self.edit.clone();
-        // Since model 3, only papers, development and the lens have changed, and since model 5 only
-        // papers and the lens, so a new sheet can be a current one if that leaves the film alone.
-        let same_film =
-            edit.film_model >= 5 || edit.film_model >= 3 && edit.get(Tool::Development) == 0.0;
-        if same_film && edit.paper != paper {
-            // The last model with the older lens has the current papers, but not the current cloth.
-            let older = edit.has_older_lens();
-            edit = edit.updated();
-            if older {
-                edit.film_model = 6;
-            }
-        }
         edit.paper = paper;
         self.commit(edit);
         self.select_panel(Panel::Print);

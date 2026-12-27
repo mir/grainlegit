@@ -1,7 +1,7 @@
 //! Everything that an edit does to the light of a photo.
 
 use crate::mount::Mount;
-use crate::settings::Settings;
+use crate::settings::{Clouds, Printing, Settings};
 use bytemuck::{Pod, Zeroable};
 use serde::Deserialize;
 
@@ -17,20 +17,25 @@ pub struct Edit {
 impl Edit {
     /// Only what changes the sheet of the print, at the size of an ordinary print.
     pub(crate) fn swatch(&self) -> Self {
-        let film = &self.film;
+        let print = &self.film.print;
         Self {
             film: Settings {
-                film_model: film.film_model,
-                grain: 1e-4,
-                paper: film.paper,
-                paper_tone: film.paper_tone,
-                paper_texture: SWATCH_RELIEF * film.paper_texture,
-                paper_gloss: film.paper_gloss,
-                paper_grain: film.paper_grain,
-                paper_palladium: film.paper_palladium,
-                paper_press: film.paper_press,
-                paper_coating: film.paper_coating,
-                making: film.making,
+                clouds: Clouds {
+                    grain: 1e-4,
+                    ..Clouds::default()
+                },
+                print: Printing {
+                    paper: print.paper,
+                    paper_tone: print.paper_tone,
+                    paper_texture: SWATCH_RELIEF * print.paper_texture,
+                    paper_gloss: print.paper_gloss,
+                    paper_grain: print.paper_grain,
+                    paper_palladium: print.paper_palladium,
+                    paper_press: print.paper_press,
+                    paper_coating: print.paper_coating,
+                    making: print.making,
+                    ..Printing::default()
+                },
                 ..Settings::default()
             },
             ..Self::default()
@@ -41,53 +46,34 @@ impl Edit {
         let edge = size[0].max(size[1]);
         let film = crate::emulsion::padding(edge, &self.film)?;
         let lens = if self.lens_effects().softness > 0.0 {
-            let most = if self.film.strong_lens() {
-                1.0 + SOFTNESS_GAIN
-            } else {
-                1.0
-            };
-            (most * softness_radius(size)).ceil() as u32
+            ((1.0 + SOFTNESS_GAIN) * softness_radius(size)).ceil() as u32
         } else {
             0
         };
-        let print = crate::darkroom::padding(edge, &self.film);
+        let print = crate::darkroom::padding(edge, &self.film.print);
         Ok(film + print + lens + self.strays(size) + u32::from(self.adjust.tones[3] > 0.0))
     }
 
     /// Whether the lens needs [crate::lens::LensLight] of the whole frame.
     pub fn needs_light(&self) -> bool {
-        let effects = self.lens_effects();
-        effects.needs_light() || (!self.film.legacy() && effects.haze > 0.0)
+        self.lens_effects().needs_light()
     }
 
     pub fn lens_effects(&self) -> LensEffects {
-        let effects = self.lens.effects();
-        if self.film.legacy() {
-            return effects;
-        }
-        if self.film.strong_lens() {
-            return self.lens.strong_effects();
-        }
-        LensEffects {
-            haze: VEIL * effects.haze,
-            centre_softness: CENTRE_SOFTNESS * effects.softness * self.lens.residual(),
-            ..effects
-        }
+        self.lens.effects()
     }
 }
 
 /// How much stronger the relief of a sheet is in its swatch, which is too small to show it as it is.
 const SWATCH_RELIEF: f64 = 2.0;
-/// Share of the light that scatters, per unit of the Haze control.
-const VEIL: f32 = 0.6;
 /// Blur in the middle of the frame wide open, relative to the corners. It clears faster than the
 /// corners as the lens stops down.
 const CENTRE_SOFTNESS: f32 = 0.12;
 
-// Since film model 7. Haze and Softness rise faster towards the end of their sliders, so that they
+// Haze and Softness rise faster towards the end of their sliders, so that they
 // go far without spoiling a lens at its usual settings.
 /// Share of the light that scatters at full Haze.
-const STRONG_VEIL: f32 = 0.35;
+const VEIL: f32 = 0.35;
 /// How much further than [softness_radius] the corners blur at full Softness.
 const SOFTNESS_GAIN: f32 = 1.5;
 /// At this strength, colours are gone before the corners, or three times as strong there.
@@ -96,7 +82,7 @@ const GHOST_GAIN: f32 = 3.0;
 /// How much larger ghosts are at full strength.
 const GHOST_GROWTH: f32 = 0.8;
 
-/// Corner blur radius at full Softness before film model 7, in pixels of the frame.
+/// Unit of the blur of the corners, in pixels of the frame.
 pub fn softness_radius([width, height]: [u32; 2]) -> f32 {
     0.012 * (width as f32).hypot(height as f32)
 }
@@ -146,7 +132,7 @@ pub struct LensEffects {
 
 impl LensEffects {
     pub fn needs_light(self) -> bool {
-        self.glow > 0.0 || self.ghosts > 0.0
+        self.glow > 0.0 || self.ghosts > 0.0 || self.haze > 0.0
     }
 }
 
@@ -161,36 +147,22 @@ impl Lens {
         1.0 - self.stops() / 4.0
     }
 
+    /// All faults but the glow last until f/5.6.
     pub fn effects(self) -> LensEffects {
-        let wide_open = (1.0 - self.stops() / 2.0).max(0.0);
         let residual = self.residual();
+        let ghosts = self.ghosts.clamp(0.0, 1.0) * residual;
+        let soft = self.softness.clamp(0.0, 1.0);
+        let softness = soft * residual * (1.0 + SOFTNESS_GAIN * soft);
         LensEffects {
             vignette: self.vignette.clamp(-4.0, 0.0) * residual,
             glow: self.glow.clamp(0.0, 1.0),
-            haze: self.haze.clamp(0.0, 0.12) * residual.powi(2),
-            softness: self.softness.clamp(0.0, 1.0) * residual,
-            warmth: self.warmth.clamp(-1.0, 1.0) * residual,
-            saturation: self.saturation.clamp(-1.0, 1.0) * residual,
-            ghosts: self.ghosts.clamp(0.0, 1.0) * wide_open,
-            centre_softness: 0.0,
-            ghost_growth: 0.0,
-        }
-    }
-
-    /// The effects since film model 7. All but the glow last until f/5.6.
-    fn strong_effects(self) -> LensEffects {
-        let residual = self.residual();
-        let ghosts = self.ghosts.clamp(0.0, 1.0) * residual;
-        let effects = self.effects();
-        let softness = effects.softness * (1.0 + SOFTNESS_GAIN * self.softness.clamp(0.0, 1.0));
-        LensEffects {
-            haze: STRONG_VEIL * (self.haze.clamp(0.0, 0.12) / 0.12).powf(1.5) * residual,
+            haze: VEIL * (self.haze.clamp(0.0, 0.12) / 0.12).powf(1.5) * residual,
             softness,
-            saturation: SATURATION_GAIN * effects.saturation,
+            warmth: self.warmth.clamp(-1.0, 1.0) * residual,
+            saturation: SATURATION_GAIN * (self.saturation.clamp(-1.0, 1.0) * residual),
             ghosts: GHOST_GAIN * ghosts,
             centre_softness: CENTRE_SOFTNESS * softness * residual,
             ghost_growth: GHOST_GROWTH * ghosts,
-            ..effects
         }
     }
 }

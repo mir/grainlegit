@@ -175,31 +175,31 @@ impl Subject {
         let mut own = *edit;
         if self != Self::Wrinkles {
             // They would shade what the others explain.
-            own.film.making.wrinkles = 0.0;
+            own.film.print.making.wrinkles = 0.0;
         }
         let edit = &own.clone();
         let film = &mut own.film;
-        let quiet = film.grain.min(1e-4);
+        let quiet = film.clouds.grain.min(1e-4);
         match self {
             Self::Sheet { .. } => return edit.swatch(),
             Self::Wrinkles => {
                 own = edit.swatch();
-                own.film.paper_texture = edit.film.paper_texture;
-                own.film.paper_size = MOUNT_SIZE;
+                own.film.print.paper_texture = edit.film.print.paper_texture;
+                own.film.print.paper_size = MOUNT_SIZE;
                 return own;
             }
             Self::Dust => {
                 own = edit.swatch();
-                own.film.paper_texture = edit.film.paper_texture;
-                own.film.paper_size = MOUNT_SIZE;
+                own.film.print.paper_texture = edit.film.print.paper_texture;
+                own.film.print.paper_size = MOUNT_SIZE;
                 own.mount.lit = edit.mount.lit;
                 own.mount.dust = edit.mount.dust;
                 return own;
             }
             Self::Corner | Self::Tear | Self::Crease => {
                 own = edit.swatch();
-                own.film.paper_texture = edit.film.paper_texture;
-                own.film.paper_size = MOUNT_SIZE;
+                own.film.print.paper_texture = edit.film.print.paper_texture;
+                own.film.print.paper_size = MOUNT_SIZE;
                 own.mount = edit.mount;
                 if self != Self::Crease {
                     // Without a border, it still shows where the print would end.
@@ -217,18 +217,18 @@ impl Subject {
                 return own;
             }
             Self::Grain => own.adjust = Adjust::default(),
-            Self::Print => film.grain = quiet,
+            Self::Print => film.clouds.grain = quiet,
             _ => {
-                film.grain = quiet;
-                film.paper_texture = 0.0;
-                film.paper_grain = 0.0;
+                film.clouds.grain = quiet;
+                film.print.paper_texture = 0.0;
+                film.print.paper_grain = 0.0;
             }
         }
         if !self.whole() {
             own.lens = Lens::default();
         }
         if self == Self::Grain {
-            own.film.paper_texture = 0.0;
+            own.film.print.paper_texture = 0.0;
         }
         own
     }
@@ -553,7 +553,7 @@ impl Film {
         let mut seed = CLOSE_UP_SEED;
         let (frame, origin) = match subject {
             Subject::Sheet { pitch, .. } => {
-                let frame = (edit.film.paper_size / pitch).round() as u32;
+                let frame = (edit.film.print.paper_size / pitch).round() as u32;
                 let frame = frame.max(extent[0]).max(extent[1]);
                 let place = |axis: usize| {
                     let middle = (CLOSE_UP[axis] / pitch).round() as u32;
@@ -681,7 +681,7 @@ impl Film {
     ) -> Option<LensLight> {
         edit.needs_light().then(|| {
             self.pipeline
-                .prepare_lens_light(encoder, frame, &edit.adjust, edit.film.film_model)
+                .prepare_lens_light(encoder, frame, &edit.adjust)
         })
     }
 

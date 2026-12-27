@@ -3,8 +3,8 @@
 use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
-    Adjust, Edit as Native, FILM_MODEL, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, PAPERS,
-    Settings, auto_grain_size, negative_stocks,
+    Adjust, Clouds, Edit as Native, FILTERS, FOLDS, GROUNDS, Lens, Making, Mount, Negative, PAPERS,
+    Printing, Scan, Settings, Subject, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -30,10 +30,42 @@ pub struct Spec {
     pub steps: u32,
     unit: &'static str,
     logarithmic: bool,
+    /// Its name in a panel that says what it belongs to.
+    pub chip: &'static str,
+    pub shows: Shows,
+}
+
+/// What appears above a slider while it moves.
+#[derive(Clone, Copy)]
+pub enum Shows {
+    /// Nothing: the photo itself says it all.
+    Photo,
+    /// The chart that shows best what it does.
+    Chart(Subject),
+    /// The sheet from close by, with as many millimetres in a pixel, so that what it changes is in
+    /// the picture and large enough to see.
+    CloseUp(f64),
+}
+
+/// The second of two titles, if there are two.
+const fn chip(titles: &[&'static str]) -> &'static str {
+    titles[titles.len() - 1]
+}
+
+macro_rules! shows {
+    (Photo) => {
+        Shows::Photo
+    };
+    (Chart($subject:ident)) => {
+        Shows::Chart(Subject::$subject)
+    };
+    (CloseUp($pitch:literal)) => {
+        Shows::CloseUp($pitch)
+    };
 }
 
 macro_rules! tools {
-    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal;)*) => {
+    ($($name:ident $title:literal $min:literal $max:literal $initial:literal $steps:literal $unit:literal $log:literal $(as $chip:literal)? => $shows:ident $(($what:tt))?;)*) => {
         /// The names are part of the saved format.
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
         pub enum Tool { $($name),* }
@@ -43,109 +75,105 @@ macro_rules! tools {
 
             pub fn spec(self) -> &'static Spec {
                 match self {
-                    $(Tool::$name => &Spec {
+                    $(Tool::$name => const { &Spec {
                         name: stringify!($name), title: $title, min: $min, max: $max, initial: $initial,
                         steps: $steps, unit: $unit, logarithmic: $log,
-                    }),*
+                        chip: chip(&[$title $(, $chip)?]), shows: shows!($shows $(($what))?),
+                    } }),*
                 }
             }
         }
     };
 }
 
+// Name, title, least, most, usual, steps, unit, whether it is logarithmic, its name in a panel if that
+// is another one, and what it shows. A new one also needs its line in [Edit::native], and its place in
+// a panel in controls.rs.
 tools! {
-    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false;
-    Brightness "Brightness" -1.0 1.0 0.0 40 "" false;
-    Highlights "Highlights" -1.0 1.0 0.0 40 "" false;
-    Shadows "Shadows" -1.0 1.0 0.0 40 "" false;
-    Contrast "Contrast" -1.0 1.0 0.0 40 "" false;
-    Whites "Whites" -1.0 1.0 0.0 40 "" false;
-    Blacks "Blacks" -1.0 1.0 0.0 40 "" false;
-    Curves "Curves" -1.0 1.0 0.0 40 "" false;
-    Temperature "Temperature" -1.0 1.0 0.0 40 "" false;
-    Tint "Tint" -1.0 1.0 0.0 40 "" false;
-    Saturation "Saturation" -1.0 1.0 0.0 40 "" false;
-    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false;
-    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false;
-    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false;
-    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false;
-    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false;
-    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false;
-    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false;
-    LensGlow "Glow" 0.0 1.0 0.30 100 "" false;
-    LensHaze "Haze" 0.0 0.12 0.03 12 "" false;
-    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false;
-    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false;
-    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false;
-    LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false;
-    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false;
-    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true;
-    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false;
-    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false;
-    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false;
-    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false;
-    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false;
-    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true;
-    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true;
-    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true;
-    Development "Development" -2.0 2.0 0.0 80 "" false;
-    PrintExposure "Print exposure" -4.0 4.0 0.0 80 " EV" false;
-    Enlargement "Enlargement" 1.0 30.0 6.0 58 "×" false;
-    EnlargerBlur "Enlarger blur" 0.0 150.0 0.0 150 " µm" false;
-    PrintGrain "Print grain" 0.0 4.0 1.0 80 "×" false;
-    Cyan "Red light" -4.0 4.0 0.0 80 " EV" false;
-    Magenta "Green light" -4.0 4.0 0.0 80 " EV" false;
-    Yellow "Blue light" -4.0 4.0 0.0 80 " EV" false;
-    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false;
-    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false;
-    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false;
-    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false;
-    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false;
-    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false;
-    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false;
-    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false;
-    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false;
-    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false;
-    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false;
-    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false;
-    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false;
-    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false;
-    PaperPress "Press" -1.0 1.0 0.0 40 "" false;
-    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false;
-    Border "Border" 0.0 20.0 0.0 40 " mm" false;
-    Tears "Big tears" 0.0 4.0 1.0 4 "" false;
-    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true;
-    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false;
-    Dust "Dust" 0.0 5.0 1.0 50 "×" false;
-    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true;
-    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false;
-    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false;
-    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false;
-    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false;
-    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false;
-    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false;
-    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false;
-    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false;
-    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false;
-    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true;
-    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false;
-    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false;
-    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false;
-    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false;
-    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true;
-    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false;
-    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true;
-    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false;
-    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false;
-    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true;
-    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false;
-    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false;
-    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false;
-    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false;
-    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false;
-    Stock "Stock" -1.0 1.0 0.0 40 "" false;
-    Format "Format" -1.0 1.0 0.0 40 "" false;
-    Medium "Medium" -1.0 1.0 0.0 40 "" false;
+    Exposure "Exposure" -3.0 3.0 0.0 60 " EV" false => Chart(Greys);
+    Brightness "Brightness" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Highlights "Highlights" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Shadows "Shadows" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Contrast "Contrast" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Whites "Whites" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Blacks "Blacks" -1.0 1.0 0.0 40 "" false => Chart(Greys);
+    Curves "Curves" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Temperature "Temperature" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Tint "Tint" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Saturation "Saturation" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Vibrance "Vibrance" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    WhiteBalance "WB picker" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Sharpen "Sharpen" 0.0 2.0 0.0 40 "" false => Chart(Lines);
+    CameraExposure "Negative exposure" -2.0 2.0 0.0 40 " EV" false as "Exposure" => Chart(Greys);
+    StockStrength "Stock strength" 0.0 4.0 2.0 40 "×" false => Chart(Colours);
+    LensAperture "Aperture" 1.4 5.6 5.6 12 "" false => Chart(Wall);
+    LensVignette "Vignette" -4.0 0.0 -2.3 40 " EV" false => Chart(Wall);
+    LensGlow "Glow" 0.0 1.0 0.30 100 "" false => Chart(Lamps);
+    LensHaze "Haze" 0.0 0.12 0.03 12 "" false => Chart(Window);
+    LensSoftness "Softness" 0.0 1.0 0.35 100 "" false => Chart(Mosaic);
+    LensWarmth "Edge warmth" -1.0 1.0 0.12 200 "" false => Chart(Wall);
+    LensSaturation "Edge saturation" -1.0 1.0 -0.15 200 "" false => Chart(Mosaic);
+    LensGhosts "Ghosts" 0.0 1.0 0.0 100 "" false => Chart(Lamps);
+    Grain "Grain amount" 0.0 3.0 1.0 60 "×" false as "Amount" => Chart(Grain);
+    GrainSize "Grain size" 0.1 15.85 1.0 22 "×" true as "Size" => Chart(Grain);
+    GrainColour "Grain colour" 0.0 1.0 0.25 100 "" false => Chart(Grain);
+    GrainStrength "Grain strength" 0.0 2.0 1.0 40 "×" false => Chart(Grain);
+    GrainTone "Grain tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Grain);
+    GrainLoad "Dye per cloud" 0.1 8.0 1.0 158 "×" false => Chart(Grain);
+    CoarseFraction "Coarse fraction" 0.0 1.0 0.24 100 "" false => Chart(Grain);
+    RedCloudSize "Red cloud size" 0.25 4.0 1.0 14 "×" true as "Red size" => Chart(Grain);
+    GreenCloudSize "Green cloud size" 0.25 4.0 1.0 14 "×" true as "Green size" => Chart(Grain);
+    BlueCloudSize "Blue cloud size" 0.25 4.0 1.0 14 "×" true as "Blue size" => Chart(Grain);
+    Development "Development" -2.0 2.0 0.0 80 "" false => Chart(Greys);
+    ScanBlur "Scan blur" 0.0 8.0 0.0 40 " px" false => Chart(Lines);
+    Aperture "Scan aperture" 1.0 8.0 1.0 35 " px" false => Chart(Grain);
+    PaperStrength "Paper strength" 0.0 1.5 1.0 30 "" false => Chart(Colours);
+    PaperContrast "Print contrast" -1.0 1.0 0.0 40 "" false as "Contrast" => Chart(Greys);
+    PaperBrightness "Print brightness" -1.0 1.0 0.0 40 "" false as "Brightness" => Chart(Greys);
+    PaperBlack "Print blacks" -1.0 1.0 0.0 40 "" false as "Blacks" => Chart(Greys);
+    PaperTone "Print tone" -1.0 1.0 0.0 40 "" false as "Tone" => Chart(Colours);
+    PaperTexture "Paper texture" 0.0 3.0 1.0 60 "×" false as "Texture" => CloseUp(0.03);
+    PaperGloss "Paper gloss" -1.0 1.0 0.0 40 "" false as "Surface" => CloseUp(0.03);
+    PaperGrain "Paper grain" 0.0 4.0 1.0 80 "×" false as "Grain" => CloseUp(0.0175);
+    PaperSize "Print size" 10.0 100.0 25.0 18 " cm" false => Chart(Print);
+    PaperPalladium "Palladium" 0.0 1.0 0.0 20 "" false => Chart(Greys);
+    PaperHumidity "Humidity" 32.0 80.0 55.0 48 "%" false => Chart(Greys);
+    PaperSilver "Bleach bypass" 0.0 1.0 0.0 20 "" false => Chart(Colours);
+    PaperPress "Press" -1.0 1.0 0.0 40 "" false => CloseUp(0.03);
+    PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false => CloseUp(0.16);
+    Border "Border" 0.0 20.0 0.0 40 " mm" false => Chart(Corner);
+    Tears "Big tears" 0.0 4.0 1.0 4 "" false => Chart(Tear);
+    FoldThickness "Fold thickness" 0.25 4.0 1.0 16 "×" true => Chart(Crease);
+    FoldWear "Fold wear" 0.0 1.0 0.35 20 "" false => Chart(Crease);
+    Dust "Dust" 0.0 5.0 1.0 50 "×" false => Chart(Dust);
+    ClothThreads "Thread size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
+    ClothUneven "Uneven yarn" 0.0 2.0 1.0 40 "×" false => CloseUp(0.05);
+    ClothSlubs "Slubs" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
+    ClothNeps "Neps" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05);
+    ClothGaps "Gaps" 0.0 2.0 1.0 40 "×" false => CloseUp(0.025);
+    ClothStraw "Straw" 0.0 4.0 1.0 80 "×" false => CloseUp(0.05);
+    ClothStretch "Stretch" 0.0 3.0 1.0 60 "×" false => CloseUp(0.1);
+    ClothBleed "Ink bleed" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01);
+    ClothWrinkles "Wrinkles" 0.0 3.0 1.0 60 "×" false => Chart(Wrinkles);
+    WoolFluff "Fluff" 0.0 2.0 1.0 40 "×" false => CloseUp(0.03);
+    WoolLength "Fibre length" 0.5 2.0 1.0 14 "×" true => CloseUp(0.025);
+    WoolCurl "Curl" 0.0 2.0 1.0 40 "×" false => CloseUp(0.0175);
+    WoolTangle "Tangle" 0.0 3.0 1.0 60 "×" false => CloseUp(0.025);
+    WoolColours "Fibre colours" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
+    WoolPills "Pills" 0.0 4.0 1.0 80 "×" false => CloseUp(0.1);
+    PlasticPattern "Pattern size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
+    BarytaRipples "Ripples" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
+    BarytaRipple "Ripple size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.03);
+    BarytaTooth "Fine tooth" 0.0 3.0 1.0 60 "×" false => CloseUp(0.0175);
+    RagMarks "Felt marks" 0.0 3.0 1.0 60 "×" false => CloseUp(0.03);
+    RagFelt "Felt size" 0.5 2.0 1.0 14 "×" true => CloseUp(0.05);
+    RagFibres "Fibres" 0.0 3.0 1.0 60 "×" false => CloseUp(0.01);
+    LookStrength "Look strength" 0.0 1.5 1.0 30 "" false => Chart(Colours);
+    Straighten "Straighten" -45.0 45.0 0.0 180 "°" false => Photo;
+    Horizontal "Horizontal" -30.0 30.0 0.0 120 "°" false => Photo;
+    Vertical "Vertical" -30.0 30.0 0.0 120 "°" false => Photo;
+    Stock "Stock" -1.0 1.0 0.0 40 "" false => Chart(Colours);
+    Format "Format" -1.0 1.0 0.0 40 "" false => Chart(Colours);
 }
 
 /// Rounds halves up, as Kotlin does.
@@ -286,7 +314,6 @@ pub struct Edit {
     /// Zero is the generic negative.
     pub stock: usize,
     pub format: usize,
-    pub medium: u32,
     /// Its place in [FILTERS]. Only black-and-white films use it.
     pub filter: usize,
     /// Its place in [PAPERS] plus one. Zero is the bare scan.
@@ -299,7 +326,6 @@ pub struct Edit {
     pub geometry: Geometry,
     pub mounted: Mounted,
     pub stock_grain_mix: bool,
-    pub film_model: u32,
 }
 
 pub const NEUTRAL_CURVE: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
@@ -478,7 +504,6 @@ impl Edit {
             values: BTreeMap::new(),
             stock: 0,
             format: 2,
-            medium: 0,
             filter: 0,
             paper: 0,
             look: None,
@@ -487,30 +512,6 @@ impl Edit {
             geometry: Geometry::default(),
             mounted: Mounted::default(),
             stock_grain_mix: true,
-            film_model: FILM_MODEL,
-        }
-    }
-
-    /// Whether the lens is open, and has the weaker faults from before film model 7.
-    pub fn has_older_lens(&self) -> bool {
-        self.film_model < 7 && self.get(Tool::LensAperture) < Tool::LensAperture.spec().max
-    }
-
-    /// Whether it is on cloth from before film model 9, which changed all of it.
-    pub fn has_older_cloth(&self) -> bool {
-        self.film_model < 9 && matches!(paper_id(self.paper), "linen" | "cotton" | "wool")
-    }
-
-    /// Whether it is a print from before film model 10, which put a lamp beside all of them.
-    pub fn has_older_light(&self) -> bool {
-        self.film_model < 10 && self.paper > 0
-    }
-
-    /// The same settings in the current film model.
-    pub fn updated(&self) -> Self {
-        Self {
-            film_model: FILM_MODEL,
-            ..self.clone()
         }
     }
 
@@ -607,10 +608,6 @@ impl Edit {
             }
             self.stock = stock;
             self.values.remove(&Tool::StockStrength);
-            // The film model of 0.19 has no black-and-white films.
-            if self.is_mono() && self.film_model < 2 {
-                self.film_model = FILM_MODEL;
-            }
         }
         self
     }
@@ -637,87 +634,82 @@ impl Edit {
     pub fn native(&self) -> Native {
         let get = |tool| self.get(tool);
         let wide = |tool| f64::from(self.get(tool));
-        let printed = |tool: Tool, direct: f64| if self.medium == 0 { direct } else { wide(tool) };
         let film = Settings {
-            grain: wide(Tool::Grain),
-            grain_size: wide(Tool::GrainSize),
-            grain_load: wide(Tool::GrainLoad),
-            coarse_fraction: if self.stock_grain_mix {
-                -1.0
-            } else {
-                wide(Tool::CoarseFraction)
+            clouds: Clouds {
+                grain: wide(Tool::Grain),
+                grain_size: wide(Tool::GrainSize),
+                grain_load: wide(Tool::GrainLoad),
+                coarse_fraction: if self.stock_grain_mix {
+                    -1.0
+                } else {
+                    wide(Tool::CoarseFraction)
+                },
+                layer_size: [
+                    wide(Tool::RedCloudSize),
+                    wide(Tool::GreenCloudSize),
+                    wide(Tool::BlueCloudSize),
+                ],
             },
-            layer_size: [
-                wide(Tool::RedCloudSize),
-                wide(Tool::GreenCloudSize),
-                wide(Tool::BlueCloudSize),
-            ],
-            negative_width: FORMATS[self.format].1.into(),
-            exposure: wide(Tool::CameraExposure),
-            development: wide(Tool::Development),
-            enlargement: printed(Tool::Enlargement, 6.0),
-            enlarger_blur: printed(Tool::EnlargerBlur, 0.0),
-            print_exposure: printed(Tool::PrintExposure, 0.0),
-            print_lights: [
-                printed(Tool::Cyan, 0.0),
-                printed(Tool::Magenta, 0.0),
-                printed(Tool::Yellow, 0.0),
-            ],
-            print_grain: printed(Tool::PrintGrain, 1.0),
-            scan_blur: wide(Tool::ScanBlur),
-            scan_aperture: wide(Tool::Aperture),
-            // Silver has no colour.
-            grain_colour: if self.is_mono() {
-                0.0
-            } else {
-                wide(Tool::GrainColour)
+            negative: Negative {
+                negative_width: FORMATS[self.format].1.into(),
+                exposure: wide(Tool::CameraExposure),
+                development: wide(Tool::Development),
+                stock_strength: wide(Tool::StockStrength),
+                negative_stock: self.stock as u32,
+                filter: self.filter as u32,
             },
-            grain_strength: wide(Tool::GrainStrength),
-            grain_tone: wide(Tool::GrainTone),
-            stock_strength: wide(Tool::StockStrength),
-            print_medium: self.medium,
-            negative_stock: self.stock as u32,
-            film_model: self.film_model,
-            paper: self.paper as u32,
-            paper_strength: wide(Tool::PaperStrength),
-            paper_contrast: wide(Tool::PaperContrast),
-            paper_brightness: wide(Tool::PaperBrightness),
-            paper_black: wide(Tool::PaperBlack),
-            paper_tone: wide(Tool::PaperTone),
-            paper_size: 10.0 * wide(Tool::PaperSize),
-            paper_texture: wide(Tool::PaperTexture),
-            paper_gloss: wide(Tool::PaperGloss),
-            paper_grain: wide(Tool::PaperGrain),
-            paper_palladium: wide(Tool::PaperPalladium),
-            paper_humidity: wide(Tool::PaperHumidity),
-            paper_silver: wide(Tool::PaperSilver),
-            paper_press: wide(Tool::PaperPress),
-            paper_coating: wide(Tool::PaperCoating),
-            making: Making {
-                threads: wide(Tool::ClothThreads),
-                uneven: wide(Tool::ClothUneven),
-                slubs: wide(Tool::ClothSlubs),
-                neps: wide(Tool::ClothNeps),
-                gaps: wide(Tool::ClothGaps),
-                straw: wide(Tool::ClothStraw),
-                stretch: wide(Tool::ClothStretch),
-                bleed: wide(Tool::ClothBleed),
-                wrinkles: wide(Tool::ClothWrinkles),
-                fluff: wide(Tool::WoolFluff),
-                length: wide(Tool::WoolLength),
-                curl: wide(Tool::WoolCurl),
-                tangle: wide(Tool::WoolTangle),
-                colours: wide(Tool::WoolColours),
-                pills: wide(Tool::WoolPills),
-                pattern: wide(Tool::PlasticPattern),
-                ripples: wide(Tool::BarytaRipples),
-                ripple: wide(Tool::BarytaRipple),
-                tooth: wide(Tool::BarytaTooth),
-                marks: wide(Tool::RagMarks),
-                felt: wide(Tool::RagFelt),
-                fibres: wide(Tool::RagFibres),
+            scan: Scan {
+                scan_blur: wide(Tool::ScanBlur),
+                scan_aperture: wide(Tool::Aperture), // Silver has no colour.
+                grain_colour: if self.is_mono() {
+                    0.0
+                } else {
+                    wide(Tool::GrainColour)
+                },
+                grain_strength: wide(Tool::GrainStrength),
+                grain_tone: wide(Tool::GrainTone),
             },
-            filter: self.filter as u32,
+            print: Printing {
+                paper: self.paper as u32,
+                paper_strength: wide(Tool::PaperStrength),
+                paper_contrast: wide(Tool::PaperContrast),
+                paper_brightness: wide(Tool::PaperBrightness),
+                paper_black: wide(Tool::PaperBlack),
+                paper_tone: wide(Tool::PaperTone),
+                paper_size: 10.0 * wide(Tool::PaperSize),
+                paper_texture: wide(Tool::PaperTexture),
+                paper_gloss: wide(Tool::PaperGloss),
+                paper_grain: wide(Tool::PaperGrain),
+                paper_palladium: wide(Tool::PaperPalladium),
+                paper_humidity: wide(Tool::PaperHumidity),
+                paper_silver: wide(Tool::PaperSilver),
+                paper_press: wide(Tool::PaperPress),
+                paper_coating: wide(Tool::PaperCoating),
+                making: Making {
+                    threads: wide(Tool::ClothThreads),
+                    uneven: wide(Tool::ClothUneven),
+                    slubs: wide(Tool::ClothSlubs),
+                    neps: wide(Tool::ClothNeps),
+                    gaps: wide(Tool::ClothGaps),
+                    straw: wide(Tool::ClothStraw),
+                    stretch: wide(Tool::ClothStretch),
+                    bleed: wide(Tool::ClothBleed),
+                    wrinkles: wide(Tool::ClothWrinkles),
+                    fluff: wide(Tool::WoolFluff),
+                    length: wide(Tool::WoolLength),
+                    curl: wide(Tool::WoolCurl),
+                    tangle: wide(Tool::WoolTangle),
+                    colours: wide(Tool::WoolColours),
+                    pills: wide(Tool::WoolPills),
+                    pattern: wide(Tool::PlasticPattern),
+                    ripples: wide(Tool::BarytaRipples),
+                    ripple: wide(Tool::BarytaRipple),
+                    tooth: wide(Tool::BarytaTooth),
+                    marks: wide(Tool::RagMarks),
+                    felt: wide(Tool::RagFelt),
+                    fibres: wide(Tool::RagFibres),
+                },
+            },
         };
         let [r, g, b] = self.balance;
         let adjust = Adjust {
@@ -765,7 +757,7 @@ impl Edit {
             thickness: wide(Tool::FoldThickness),
             wear: wide(Tool::FoldWear),
             ground: mounted.ground,
-            lit: self.film_model >= 10,
+            lit: true,
             dust: wide(Tool::Dust),
         };
         Native {
@@ -786,7 +778,6 @@ impl Edit {
             "values": values,
             "stock": stock_id(self.stock),
             "format": self.format,
-            "medium": self.medium,
             "filter": FILTERS[self.filter].id,
             "paper": paper_id(self.paper),
             "look": self.look.map(|look| LOOKS[look].name),
@@ -802,7 +793,6 @@ impl Edit {
             },
             "useCoarseProfile": self.stock_grain_mix,
             "stockStrengthDefault": f64::from(self.initial(Tool::StockStrength)),
-            "filmModel": self.film_model,
         })
     }
 
@@ -823,7 +813,6 @@ impl Edit {
                 .collect(),
             stock: (0..=negative_stocks().len()).find(|&stock| stock_id(stock) == id)?,
             format: (saved["format"].as_u64()? as usize).min(FORMATS.len() - 1),
-            medium: saved["medium"].as_u64()?.min(2) as u32,
             // Edits from before there were prints have none.
             filter: FILTERS
                 .iter()
@@ -853,8 +842,6 @@ impl Edit {
                 }
             },
             stock_grain_mix: saved["useCoarseProfile"].as_bool().unwrap_or(true),
-            // Edits from 0.19 and earlier keep the look they were saved with.
-            film_model: saved["filmModel"].as_u64().unwrap_or(1) as u32,
         };
         // A strength left at its default is not saved. If the default has changed since, which
         // was 1 for every stock, the edit keeps the look it had.
@@ -876,18 +863,6 @@ impl Edit {
         if saved["mounted"]["torn"].is_null() && edit.get(Tool::Border) > 0.0 {
             edit.set(Tool::Tears, 0.0);
         }
-        // Only an open lens tells model 6 from 7, so the others get the current lens.
-        if edit.film_model == 6 && !edit.has_older_lens() {
-            edit.film_model = 7;
-        }
-        // Likewise, only cloth tells models 7 and 8 from 9.
-        if matches!(edit.film_model, 7 | 8) && !edit.has_older_cloth() {
-            edit.film_model = 9;
-        }
-        // And only prints tell model 9 from 10.
-        if edit.film_model == 9 && !edit.has_older_light() {
-            edit.film_model = 10;
-        }
         Some(edit)
     }
 }
@@ -902,7 +877,7 @@ mod tests {
         // As Kotlin's Edit.savedSettings writes it, numbers without a fraction as integers.
         let saved = json!({
             "values": {"Exposure": 0.30000001192092896, "LensAperture": 2, "Grain": 1.5},
-            "stock": "portra-400", "format": 3, "medium": 0, "balance": [1.25, 1, 0.75],
+            "stock": "portra-400", "format": 3, "balance": [1.25, 1, 0.75],
             "curves": [[0, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.625, 0.75, 1], [0, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.5, 0.75, 1]],
             "geometry": {"turns": 1, "flipH": true, "flipV": false, "straighten": 2.5, "horizontal": 0, "vertical": 0,
                 "ratio": 3, "constrain": true, "width": 1, "height": 0.5, "x": 0.5, "y": 0.5},
@@ -918,86 +893,30 @@ mod tests {
         let native = edit.native();
         assert_eq!(native.adjust.light[0], 0.3);
         assert_eq!(native.adjust.curves[2], [0.5, 0.625, 0.5, 0.5]);
-        assert_eq!(native.film.negative_width, 56.0);
-        assert_eq!(native.film.negative_stock, edit.stock as u32);
+        assert_eq!(native.film.negative.negative_width, 56.0);
+        assert_eq!(native.film.negative.negative_stock, edit.stock as u32);
         assert_eq!(native.lens.aperture, 2.0);
-        assert!(!native.film.prints(), "no print that it was not saved with");
+        assert!(
+            !native.film.print.prints(),
+            "no print that it was not saved with"
+        );
         assert!(edit.save().get("retouches").is_none());
         assert_eq!(Edit::restore(&edit.save()), Some(edit));
     }
 
     #[test]
-    fn edits_without_a_film_model_keep_the_old_one() {
-        let mut saved = Edit::default().save();
-        saved.as_object_mut().unwrap().remove("filmModel");
-        assert_eq!(Edit::restore(&saved).unwrap().film_model, 1);
-    }
-
-    #[test]
-    fn edits_keep_their_lens_if_it_is_open() {
-        for (aperture, model) in [(5.6, FILM_MODEL), (2.0, 6)] {
-            let mut saved = Edit::default().with(Tool::LensAperture, aperture).save();
-            saved["filmModel"] = json!(6);
-            assert_eq!(Edit::restore(&saved).unwrap().film_model, model);
-        }
-    }
-
-    #[test]
-    fn edits_keep_the_cloth_they_were_printed_on() {
-        for (id, own) in [
-            ("cotton", true),
-            ("linen", true),
-            ("wool", true),
-            ("fibre", false),
-        ] {
-            for model in [7, 8] {
-                let mut edit = Edit::default();
-                edit.paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() + 1;
-                let mut saved = edit.save();
-                saved["filmModel"] = json!(model);
-                let opened = Edit::restore(&saved).unwrap();
-                let expected = if own { model } else { 9 };
-                assert_eq!(opened.film_model, expected, "{id}");
-                assert_eq!(opened.has_older_cloth(), own, "{id}");
-                assert!(!opened.updated().has_older_cloth());
-            }
-        }
-    }
-
-    #[test]
-    fn prints_keep_the_light_they_were_saved_with() {
-        for (paper, model) in [(0, FILM_MODEL), (1, 9)] {
-            let mut edit = Edit::plain();
-            edit.paper = paper;
-            assert!(edit.native().mount.lit);
+    fn edits_of_older_versions_open_with_the_current_look() {
+        let edit = Edit::plain().with_look(1).with(Tool::LensAperture, 2.0);
+        for model in 1..=10 {
             let mut saved = edit.save();
-            saved["filmModel"] = json!(9);
+            // Versions up to 0.40 saved these.
+            saved["filmModel"] = json!(model);
+            saved["medium"] = json!(1);
+            saved["values"]["Enlargement"] = json!(12.0);
             let opened = Edit::restore(&saved).unwrap();
-            assert_eq!(opened.film_model, model);
-            assert_eq!(opened.has_older_light(), paper > 0);
-            assert_eq!(opened.native().mount.lit, paper == 0);
-            assert!(opened.updated().native().mount.lit);
+            assert_eq!(opened, edit, "{model}");
+            assert!(opened.native().mount.lit);
         }
-    }
-
-    #[test]
-    fn edits_keep_the_paper_they_were_printed_on() {
-        let printed = Edit::plain().with_look(1);
-        let mut saved = printed.save();
-        saved["filmModel"] = json!(2);
-        let old = Edit::restore(&saved).unwrap();
-        assert!(old.native().film.prints() && !old.native().film.darkroom());
-        assert!(printed.native().film.darkroom());
-        saved["filmModel"] = json!(3);
-        saved["paper"] = json!("platinum");
-        let plain = Edit::restore(&saved).unwrap();
-        assert_eq!(plain.native().film.iron(), false, "no chemistry yet");
-        assert!(plain.updated().native().film.iron());
-        let mono = old.with_stock(9);
-        assert_eq!(
-            mono.film_model, 2,
-            "another film is no reason for another paper"
-        );
     }
 
     #[test]
@@ -1067,7 +986,10 @@ mod tests {
             Tool::PaperPress,
             Tool::PaperCoating,
         ];
-        assert_eq!(Edit::default().native().film.making, Making::default());
+        assert_eq!(
+            Edit::default().native().film.print.making,
+            Making::default()
+        );
         let mut tools = std::collections::BTreeSet::new();
         for paper in 1..=PAPERS.len() {
             for &tool in making(paper) {
@@ -1078,7 +1000,11 @@ mod tests {
                     continue;
                 }
                 tools.insert(tool);
-                assert_ne!(edit.native().film.making, Making::default(), "{tool:?}");
+                assert_ne!(
+                    edit.native().film.print.making,
+                    Making::default(),
+                    "{tool:?}"
+                );
                 assert_eq!(Edit::restore(&edit.save()), Some(edit));
             }
         }
@@ -1152,6 +1078,5 @@ mod tests {
         assert_eq!(Tool::LensAperture.display(1.4), "f/1.4");
         assert_eq!(Tool::GrainSize.display(1.0), "1.00×");
         assert_eq!(Tool::GrainTone.display(0.25), "Highlights 25%");
-        assert_eq!(Tool::EnlargerBlur.display(2.25), "2.3 µm");
     }
 }

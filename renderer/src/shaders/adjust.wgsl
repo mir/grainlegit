@@ -7,7 +7,7 @@ struct Adjust {
 }
 
 @group(0) @binding(0) var input: texture_2d<f32>;
-@group(0) @binding(1) var output: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(1) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> adjust: Adjust;
 
 const LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
@@ -71,16 +71,6 @@ fn shade(input: vec3<f32>) -> vec3<f32> {
     return grey + (color - grey) * max(0.0, 1.0 + adjust.colour.z + adjust.colour.w * (1.0 - chroma) * 0.75);
 }
 
-@compute @workgroup_size(8, 8)
-fn grade(@builtin(global_invocation_id) at: vec3<u32>) {
-    let size = textureDimensions(input);
-    if any(at.xy >= size) { return; }
-    let point = vec2<i32>(at.xy);
-    var color = shade(linear_to_srgb(expose(point, size)));
-    color = vec3(curve(curve(color.r, 0u), 1u), curve(curve(color.g, 0u), 2u), curve(curve(color.b, 0u), 3u));
-    textureStore(output, point, vec4(color, 1.0));
-}
-
 // The photo's HDR gain map: how much brighter than its 8-bit pixels the scene was.
 struct Gain {
     // Projective map from pixels of this image to positions in the gain map, from 0 to 1.
@@ -93,7 +83,6 @@ struct Gain {
     headroom: vec4<f32>,
 }
 
-@group(0) @binding(1) var linear_output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var<uniform> gain: Gain;
 @group(0) @binding(4) var gain_map: texture_2d<f32>;
 @group(0) @binding(5) var gain_sampler: sampler;
@@ -118,14 +107,14 @@ fn open_curve(input: f32, channel: u32) -> f32 {
     return curve(input, channel) + max(input - 1.0, 0.0) * max(slope, 0.0);
 }
 
-// Like grade, but keeps linear light above white for the lens and the film.
+// Keeps linear light above white for the lens and the film.
 @compute @workgroup_size(8, 8)
-fn grade_linear(@builtin(global_invocation_id) at: vec3<u32>) {
+fn grade(@builtin(global_invocation_id) at: vec3<u32>) {
     let size = textureDimensions(input);
     if any(at.xy >= size) { return; }
     let point = vec2<i32>(at.xy);
     var color = shade(linear_to_srgb(expose(point, size) * restored(point)));
     color = vec3(open_curve(open_curve(color.r, 0u), 1u), open_curve(open_curve(color.g, 0u), 2u),
         open_curve(open_curve(color.b, 0u), 3u));
-    textureStore(linear_output, point, vec4(srgb_to_linear(max(color, vec3(0.0))), 1.0));
+    textureStore(output, point, vec4(srgb_to_linear(max(color, vec3(0.0))), 1.0));
 }

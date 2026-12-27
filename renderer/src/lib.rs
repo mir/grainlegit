@@ -15,6 +15,7 @@ mod gpu;
 mod iron;
 pub mod jpeg;
 mod lamp;
+mod layers;
 mod lens;
 mod memo;
 mod mill;
@@ -46,5 +47,7 @@ pub use memo::Memo;
 pub use mount::{BorderStyle, FOLDS, GROUNDS, Mount, Region};
 pub use paper::{PAPERS, Paper};
 pub use present::View;
-pub use settings::{FILM_MODEL, FILTERS, Filter, Making, Settings, Stock, negative_stocks};
+pub use settings::{
+    Clouds, FILTERS, Filter, Making, Negative, Printing, Scan, Settings, Stock, negative_stocks,
+};
 pub use white_balance::{Sample, white_balance};

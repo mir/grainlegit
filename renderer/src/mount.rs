@@ -9,9 +9,10 @@
 use crate::darkroom;
 use crate::edit::Edit;
 use crate::lamp;
+use crate::layers::{self, Layers, Scene};
 use crate::mill::Make;
 use crate::paper::{PAPERS, Paper};
-use crate::settings::Settings;
+use crate::settings::Printing;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
@@ -46,10 +47,14 @@ pub struct Mount {
     pub wear: f64,
     /// What it lies on, as a place in [GROUNDS].
     pub ground: u32,
-    /// Whether a warm lamp lights it from the side, and dust and slight marks show on it.
+    /// Whether a print without a border or folds also lies beside the lamp, where dust and slight
+    /// marks show on it.
     pub lit: bool,
-    /// How much dust and how many scratches a lit print has, 1 for the usual.
+    /// How much dust and how many scratches it has there, 1 for the usual.
     pub dust: f64,
+    /// Width of the layer for tests; see layers.rs.
+    #[cfg(test)]
+    pub swatch: f64,
 }
 
 impl Default for Mount {
@@ -66,6 +71,8 @@ impl Default for Mount {
             ground: 0,
             lit: false,
             dust: 1.0,
+            #[cfg(test)]
+            swatch: 0.0,
         }
     }
 }
@@ -106,8 +113,8 @@ const NARROW: f64 = 3.0;
 /// The print that the places of folds are for.
 const USUAL_SIZE: f64 = 254.0;
 
-fn paper(film: &Settings) -> Option<&'static Paper> {
-    if !(film.milled() && film.darkroom()) {
+fn paper(film: &Printing) -> Option<&'static Paper> {
+    if !film.darkroom() {
         return None;
     }
     PAPERS.get(film.paper as usize - 1)
@@ -123,7 +130,7 @@ fn kind(paper: &Paper) -> Kind {
     }
 }
 
-impl Settings {
+impl Printing {
     /// Whether the print has a sheet that can have a border.
     pub fn mounts(&self) -> bool {
         paper(self).is_some()
@@ -136,7 +143,7 @@ impl Settings {
 
     /// Whether its sheet has soft wrinkles.
     pub fn wrinkles(&self) -> bool {
-        self.limp() && paper(self).is_some_and(|paper| kind(paper).stretches())
+        paper(self).is_some_and(|paper| kind(paper).stretches())
     }
 
     /// The other border that its paper can have, besides a plain one.
@@ -169,8 +176,8 @@ impl Region {
 
 impl Edit {
     fn has_mount(&self) -> bool {
-        let folded = self.mount.folds > 0 && self.film.creases();
-        self.film.mounts() && (self.mount.border > 0.0 || folded || self.mount.lit)
+        let folded = self.mount.folds > 0 && self.film.print.creases();
+        self.film.print.mounts() && (self.mount.border > 0.0 || folded || self.mount.lit)
     }
 
     /// Pixels that a frame of this size gets on each side for the border and what the sheet lies on.
@@ -180,35 +187,34 @@ impl Edit {
         }
         let border = self.mount.border;
         let table = TABLE * (border / NARROW).min(1.0);
+        let table = table.max(layers::margin(&self.mount));
         let edge = frame[0].max(frame[1]);
-        ((border + table) / darkroom::pitch_mm(edge, &self.film)).ceil() as u32
+        ((border + table) / darkroom::pitch_mm(edge, &self.film.print)).ceil() as u32
     }
 
     /// The side and the place along it, in millimetres, of the first big tear in a square print.
     pub(crate) fn first_tear(&self, size: f64, seed: u64) -> Option<(usize, f64)> {
-        let kind = kind(paper(&self.film)?);
+        let kind = kind(paper(&self.film.print)?);
         let mut dice = Dice::new(seed, self.mount.torn, 10);
-        let stretched = self.film.stretches() && kind.stretches();
-        let [first, ..] = rips(&mut dice, [size; 2], &self.mount, kind, 0.0, stretched);
+        let [first, ..] = rips(&mut dice, [size; 2], &self.mount, kind, 0.0);
         (first.side >= 0.0).then_some((first.side as usize, f64::from(first.along)))
     }
 
     /// The same as [Self::inset] for the widest border.
     pub(crate) fn room(&self, frame: [u32; 2]) -> u32 {
-        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film);
+        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film.print);
         ((WIDEST + TABLE) / pitch).ceil() as u32
     }
 
-    /// Pixels to the side that loose threads stray, or that the rim of a lit sheet depends on; see
+    /// Pixels to the side that loose threads stray, or that the rim of the sheet depends on; see
     /// wear.wgsl and lamp.wgsl.
     pub(crate) fn strays(&self, frame: [u32; 2]) -> u32 {
-        let Some(paper) = paper(&self.film).filter(|_| self.has_mount()) else {
+        let Some(paper) = paper(&self.film.print).filter(|_| self.has_mount()) else {
             return 0;
         };
-        let [.., fray] = body(kind(paper), yarn(paper, &self.film), &self.film);
-        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film);
-        let rim = if self.mount.lit { 0.5 } else { 0.0 };
-        ((1.05 * fray).max(rim) / pitch).ceil() as u32 + u32::from(self.mount.lit)
+        let [.., fray] = body(kind(paper), yarn(paper, &self.film.print), &self.film.print);
+        let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film.print);
+        ((1.05 * fray).max(0.5) / pitch).ceil() as u32 + 1
     }
 
     /// Size of the finished picture for a frame of this size.
@@ -284,21 +290,19 @@ pub struct Params {
     salts: [u32; 2],
     upright: u32,
     exposed: u32,
-    stretched: u32,
     limp: u32,
+    unused: u32,
     marks: [[f32; 4]; MARKS],
     rips: [Rip; RIPS],
 }
 
 /// The sheet around a picture.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mounting {
     pub region: Region,
     pub params: Params,
-    /// Light from what it lies on, and from its inside where it is torn.
-    ground: [f32; 4],
-    core: [f32; 4],
-    pub lamp: Option<lamp::Params>,
+    pub lamp: lamp::Params,
+    pub layers: Layers,
 }
 
 impl Params {
@@ -315,8 +319,6 @@ impl Mounting {
         params.inset = [0, 1].map(|i| at[i] as i32 - self.region.origin[i]);
         params.exposed = self.params.exposed;
         params.size = self.params.size;
-        params.ground = self.ground;
-        params.core = self.core;
         // The sheet has it already.
         params.relief = 1.0;
     }
@@ -507,28 +509,17 @@ fn meet(one: &Path, other: &Path, spare: f64) -> bool {
 }
 
 /// The most that a big tear strays from its smooth line; see wear.wgsl.
-fn strays(sheet: Kind, stretched: bool) -> f64 {
-    if stretched {
-        return match sheet {
-            // With how far a thread is from straight.
-            Kind::Cloth => 4.0,
-            _ => 1.5,
-        };
-    }
-    4.1 * match sheet {
-        Kind::Cloth | Kind::Wool => 0.16,
-        _ => 1.0,
+fn strays(sheet: Kind) -> f64 {
+    match sheet {
+        // With how far a thread is from straight.
+        Kind::Cloth => 4.0,
+        Kind::Wool => 1.5,
+        _ => 4.1,
     }
 }
 
 /// Takes away the small tears that would run into big ones.
-fn clear(
-    marks: &mut [[f32; 4]; MARKS],
-    rips: &[Rip; RIPS],
-    size: [f64; 2],
-    sheet: Kind,
-    stretched: bool,
-) {
+fn clear(marks: &mut [[f32; 4]; MARKS], rips: &[Rip; RIPS], size: [f64; 2], sheet: Kind) {
     let paths: Vec<_> = rips
         .iter()
         .filter(|rip| rip.side >= 0.0)
@@ -554,9 +545,7 @@ fn clear(
                 mark[3].into(),
                 0.0,
             );
-            !paths
-                .iter()
-                .any(|rip| meet(rip, &own, strays(sheet, stretched) + 2.0))
+            !paths.iter().any(|rip| meet(rip, &own, strays(sheet) + 2.0))
         })
         .collect();
     *marks = [[-1.0; 4]; MARKS];
@@ -570,7 +559,6 @@ fn rips(
     mount: &Mount,
     sheet: Kind,
     fray: f64,
-    stretched: bool,
 ) -> [Rip; RIPS] {
     let none = Rip {
         side: -1.0,
@@ -602,9 +590,8 @@ fn rips(
             // Threads lead a tear in cloth straight in.
             let (depth, open, turn) = match sheet {
                 // Pulled, they open, and only felt lets a tear go where it wants.
-                Kind::Cloth if stretched => (depth, 0.008 + 1.6 * open, 0.03),
-                Kind::Wool if stretched => (depth, 0.01 + 1.6 * open, 0.6),
-                Kind::Cloth | Kind::Wool => (depth, open, 0.12),
+                Kind::Cloth => (depth, 0.008 + 1.6 * open, 0.03),
+                Kind::Wool => (depth, 0.01 + 1.6 * open, 0.6),
                 _ => (depth, open, 1.0),
             };
             // They get shorter as long as there is no room for them.
@@ -622,7 +609,7 @@ fn rips(
                 lean,
                 bend,
             );
-            let spare = 2.0 * strays(sheet, stretched) + if stretched { 4.0 } else { 2.0 };
+            let spare = 2.0 * strays(sheet) + if sheet.stretches() { 4.0 } else { 2.0 };
             let meets = paths.iter().any(|other| meet(other, &own, spare));
             if attempt + 1 < ATTEMPTS && (meets || rips[..index].iter().any(near)) {
                 continue;
@@ -646,7 +633,7 @@ fn rips(
 }
 
 /// Half the width of a fold, how thick the sheet is, and how deep a cut frays, in millimetres.
-fn body(kind: Kind, yarn: [f64; 2], film: &Settings) -> [f64; 3] {
+fn body(kind: Kind, yarn: [f64; 2], film: &Printing) -> [f64; 3] {
     match kind {
         Kind::Plastic => [0.35, 0.2, 0.0],
         Kind::Baryta => [0.4, 0.25, 0.0],
@@ -666,10 +653,10 @@ fn body(kind: Kind, yarn: [f64; 2], film: &Settings) -> [f64; 3] {
 }
 
 /// Millimetres between the warp and between the weft of cloth.
-fn yarn(paper: &Paper, film: &Settings) -> [f64; 2] {
+fn yarn(paper: &Paper, film: &Printing) -> [f64; 2] {
     match paper.make {
         Make::Cloth(cloth) => {
-            let cloth = cloth.chosen(film);
+            let cloth = cloth.made(&film.making);
             [cloth.warp.spacing, cloth.weft.spacing]
         }
         _ => [1.0; 2],
@@ -689,13 +676,21 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     if !edit.has_mount() {
         return None;
     }
-    let (film, mount) = (&edit.film, &edit.mount);
+    let (film, mount) = (&edit.film.print, &edit.mount);
     let paper = paper(film)?;
     let kind = kind(paper);
     let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), film);
     let size = frame.map(|side| f64::from(side) * pitch);
     let wide = mount.border;
     let scale = size[0].max(size[1]) / USUAL_SIZE;
+
+    let layers = Layers::new(&Scene {
+        edit,
+        size,
+        wide,
+        material: &paper.material,
+        seed,
+    });
 
     let mut dice = Dice::new(seed, 0, 1);
     // Up to a ninth of the border off the middle, and up to a quarter of a degree askew. Without a
@@ -713,13 +708,12 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
     let yarn = yarn(paper, film);
     let (strain, wander) = match paper.make {
         Make::Cloth(cloth) => {
-            let cloth = cloth.chosen(film);
+            let cloth = cloth.made(&film.making);
             (cloth.strain, cloth.wander)
         }
         _ => (0.0, 0.0),
     };
     let [bend, thick, fray] = body(kind, yarn, film);
-    let stretched = film.stretches() && kind.stretches();
     let mut marks = marks(&mut Dice::new(seed, 0, 9), size, wide, kind, fray);
     let rips = rips(
         &mut Dice::new(seed, mount.torn, 10),
@@ -727,9 +721,8 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         mount,
         kind,
         fray,
-        stretched,
     );
-    clear(&mut marks, &rips, size, kind, stretched);
+    clear(&mut marks, &rips, size, kind);
     let linear = |code: u8| {
         let code = f32::from(code) / 255.0;
         if code <= 0.04045 {
@@ -776,43 +769,42 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
         salts: [edge_salt, fold_salt],
         upright: u32::from(size[1] > size[0]),
         exposed,
-        stretched: u32::from(stretched),
-        limp: u32::from(film.wrinkles()),
+        limp: u32::from(kind.stretches()),
+        unused: 0,
         marks,
         rips,
     };
     let ground = [red, green, blue, 0.0];
-    let core = core(kind);
-    let lamp = mount.lit.then(|| {
-        lamp::Params::new(
-            &mut dust,
-            size,
-            wide,
-            &paper.material,
-            mount.dust,
-            ground,
-            core,
-        )
-    });
+    let lamp = lamp::Params::new(
+        &mut dust,
+        size,
+        wide,
+        &paper.material,
+        mount.dust,
+        ground,
+        core(kind),
+    );
     Some(Mounting {
         region,
         params,
-        ground,
-        core,
         lamp,
+        layers,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Settings;
 
     fn printed(id: &str, mount: Mount) -> Edit {
         let paper = PAPERS.iter().position(|paper| paper.id == id).unwrap() as u32 + 1;
         Edit {
             film: Settings {
-                film_model: crate::settings::FILM_MODEL,
-                paper,
+                print: Printing {
+                    paper,
+                    ..Printing::default()
+                },
                 ..Settings::default()
             },
             mount,
@@ -833,7 +825,7 @@ mod tests {
         // It grows out of nothing.
         assert!(printed("cinema", border(0.5)).inset(frame) < 20);
         let mut scan = printed("cinema", border(10.0));
-        scan.film.paper = 0;
+        scan.film.print.paper = 0;
         assert_eq!(scan.inset(frame), 0, "a scan has no sheet");
     }
 
@@ -915,14 +907,7 @@ mod tests {
                 torn,
                 ..Mount::default()
             };
-            rips(
-                &mut Dice::new(5, torn, 10),
-                size,
-                &mount,
-                sheet,
-                2.0,
-                sheet.stretches(),
-            )
+            rips(&mut Dice::new(5, torn, 10), size, &mount, sheet, 2.0)
         };
         let count = |rips: &[Rip]| rips.iter().filter(|rip| rip.side >= 0.0).count();
         for sheet in [Kind::Plastic, Kind::Rag, Kind::Cloth, Kind::Wool] {
@@ -979,18 +964,10 @@ mod tests {
                             torn,
                             ..Mount::default()
                         };
-                        let stretched = sheet.stretches();
-                        let rips = rips(
-                            &mut Dice::new(5, torn, 10),
-                            size,
-                            &mount,
-                            sheet,
-                            2.0,
-                            stretched,
-                        );
+                        let rips = rips(&mut Dice::new(5, torn, 10), size, &mount, sheet, 2.0);
                         let mut marks =
                             marks(&mut Dice::new(torn.into(), 0, 9), size, border, sheet, 2.0);
-                        clear(&mut marks, &rips, size, sheet, stretched);
+                        clear(&mut marks, &rips, size, sheet);
                         let big = rips.map(|rip| {
                             let at = [rip.side, rip.along, rip.depth, rip.lean, rip.bend];
                             line(size, border, at).collect::<Vec<_>>()
@@ -1013,7 +990,7 @@ mod tests {
                             for other in &big[..i] {
                                 let gap = apart(one, other);
                                 assert!(
-                                    gap > 2.0 * strays(sheet, stretched),
+                                    gap > 2.0 * strays(sheet),
                                     "{gap} {size:?} {sheet:?} {torn}"
                                 );
                             }
@@ -1021,10 +998,7 @@ mod tests {
                         for one in small {
                             for other in &big {
                                 let gap = apart(&one, other);
-                                assert!(
-                                    gap > strays(sheet, stretched),
-                                    "{gap} {size:?} {sheet:?} {torn}"
-                                );
+                                assert!(gap > strays(sheet), "{gap} {size:?} {sheet:?} {torn}");
                             }
                         }
                     }
@@ -1044,7 +1018,7 @@ mod tests {
                 ..Mount::default()
             };
             let mut edit = printed("linen", mount);
-            edit.film.paper_size = 254.0;
+            edit.film.print.paper_size = 254.0;
             let region = edit.region([0, 0], frame, frame, false).unwrap();
             let first = mounting(&edit, frame, 457, region).unwrap().params.rips[0];
             let (side, along) = edit.first_tear(254.0, 457).unwrap();

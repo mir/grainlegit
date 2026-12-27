@@ -1,8 +1,6 @@
 // Weaves the cloth that a picture is printed on, for each pixel, like mill.wgsl does with paper.
 // cloth.rs has the steps and their numbers. Lengths are in millimetres, or in threads.
 //
-// limp.wgsl or stiff.wgsl says which of the two kinds of cloth it is.
-//
 // The warp runs down the picture and the weft across it. A thread is a ridge that shows where it
 // lies on top. Both the ridge and the edges of where it shows have their mean over a pixel, so a
 // weave that is finer than the pixels fades away instead of turning into moire.
@@ -513,7 +511,7 @@ fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
     if info.umbra > 0.0 {
         // A hole is only where four threads meet. Beside a thread that dives, another one comes up.
         var hole = max(1.0 - warp.cover, 0.0) * max(1.0 - weft.cover, 0.0);
-        if LIMP && info.open > 0.0 { hole *= info.open * smoothstep(0.02, 0.12, hole); }
+        if info.open > 0.0 { hole *= info.open * smoothstep(0.02, 0.12, hole); }
         let lost = info.deep * hole + info.umbra * max(warp.before + weft.before - height, 0.0);
         light += info.level - lost / (1.0 + lost / DARKEST);
     }
@@ -567,13 +565,13 @@ fn weave(@builtin(global_invocation_id) at: vec3<u32>) {
         shade += info.shade * dot(knot.xy, LAMP);
         coat += info.knot_coat * knot.z / info.knot_height;
     }
-    if LIMP && info.wrinkles > 0.0 {
+    if info.wrinkles > 0.0 {
         let waves = info.wrinkles * wrinkled(place);
         shade += 0.4 * dot(waves, LAMP);
         // Loose fibres scatter most of the lamp, or whole waves would shine in the dark parts.
         slope += WRINKLE_SHEEN * waves;
     }
-    if LIMP && info.clouds.x > 0.0 {
+    if info.clouds.x > 0.0 {
         let cloud = clouds_at(place);
         coat += cloud.x;
         light += cloud.y;

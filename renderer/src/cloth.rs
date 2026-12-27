@@ -1,18 +1,17 @@
-//! How cloth is made, as numbers for `cloth.wgsl`. Since film model 6.
+//! How cloth is made, as numbers for `cloth.wgsl`.
 //!
 //! Fibres are spun into yarn, which is never even: every thread has its own thickness and takes its
 //! own amount of dye, and flax and cotton leave slubs and neps in it. A loom crosses warp and weft.
 //! Wool is then felted and brushed, which covers the weave with a nap. The picture is printed into
 //! the threads, so those on top get most of the dye.
 //!
-//! Spacings of cotton, and of linen until film model 8, were measured on scans of real cloth (Poly
-//! Haven). Newer linen is finer by eye, and newer wool is felted instead of brushed. Heights began at
-//! the slopes of these scans, and those of linen and cotton were lowered by 30% by eye.
+//! Spacings of cotton were measured on scans of real cloth (Poly Haven), and linen is finer than its
+//! scan by eye. Heights began at the slopes of these scans, and those of linen and cotton were lowered by 30% by eye.
 //! The unevenness of yarn is half of the variation of mass that spinners measure: 30% for flax and
 //! 13% for cotton. The dye, the light between the threads and the nap are estimates.
 
 use crate::mill::{Recipe, Sheet, shading};
-use crate::settings::{Making, Settings};
+use crate::settings::Making;
 use bytemuck::{Pod, Zeroable};
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
@@ -107,8 +106,6 @@ pub struct Detail {
 
 #[derive(Clone, Copy)]
 pub struct Cloth {
-    /// What it was until film model 8, if that was another one.
-    pub before: Option<&'static Cloth>,
     pub weave: Weave,
     /// How gradually a thread dives under another, in threads. Felted yarn has no clear edges.
     pub edge: f64,
@@ -128,6 +125,9 @@ pub struct Cloth {
     pub pucker: f64,
     /// How steep its soft wrinkles are, 1 for cloth that was crumpled.
     pub wrinkles: f64,
+    /// Mean square of the slope that the roughness of its [Paper](crate::paper::Paper) already counts.
+    /// A finer or more wrinkled weave than that is rougher, a flatter one smoother.
+    pub counted: f64,
     /// How much more dye and light the tops of the threads get than the gaps.
     pub coat: f64,
     pub gap: f64,
@@ -253,13 +253,6 @@ pub struct Params {
     padding: [f32; 2],
 }
 
-impl Params {
-    /// Whether the shader needs the code of limp cloth.
-    pub fn limp(&self) -> bool {
-        self.open > 0.0 || self.clouds[0] > 0.0 || self.wrinkles > 0.0
-    }
-}
-
 /// Deviation of what a pixel shows, for a pixel of this many threads. A square pixel lets some
 /// waves through that are finer than itself, so near that size this blurs more than a pixel does.
 fn blur(pixel: f64) -> f64 {
@@ -361,23 +354,6 @@ fn squares(weave: Weave, threads: &[Thread; 2]) -> [f64; 3] {
 }
 
 impl Cloth {
-    /// The cloth of an edit, as its film model and its controls make it.
-    pub fn chosen(self, film: &Settings) -> Self {
-        let own = match self.before {
-            Some(before) if !film.limp() => *before,
-            _ => self,
-        };
-        let mut made = own.made(&film.making);
-        if !film.limp() {
-            made.wrinkles = 0.0;
-        }
-        if film.ringlets() {
-            made.ringed(&film.making)
-        } else {
-            made
-        }
-    }
-
     /// How open a hole is that no thread covers this much of.
     fn hole(&self, bare: f64) -> f64 {
         self.open.map_or(bare, |open| {
@@ -387,7 +363,7 @@ impl Cloth {
     }
 
     /// This cloth, made as someone asked.
-    fn made(mut self, making: &Making) -> Self {
+    pub fn made(mut self, making: &Making) -> Self {
         let size = making.threads.clamp(0.25, 4.0);
         let uneven = making.uneven.clamp(0.0, 3.0);
         self.tight *= uneven;
@@ -434,21 +410,14 @@ impl Cloth {
                 cover,
                 length: own.length * making.length.clamp(0.25, 2.5),
                 curl: (own.curl * making.curl.clamp(0.0, 3.0)).min(MOST_CURL),
-                ringlets: 0.0,
+                // More than the usual curl turns into ringlets. Single fibres are too fine to change
+                // a whole picture.
+                ringlets: (making.curl - 1.0).clamp(0.0, 1.0),
                 tangle: own.tangle * making.tangle.max(0.0),
                 dense: own.dense,
                 clouds: own.clouds * making.colours.clamp(0.0, 2.0),
             }
         });
-        self
-    }
-
-    /// Turns curl beyond that of an ordinary fleece into ringlets, since film model 8. Single fibres
-    /// are too fine to change a whole picture.
-    fn ringed(mut self, making: &Making) -> Self {
-        if let Some(nap) = &mut self.nap {
-            nap.ringlets = (making.curl - 1.0).clamp(0.0, 1.0);
-        }
         self
     }
 

@@ -8,7 +8,7 @@ use crate::paper::{PAPERS, Paper};
 use crate::pipeline::{Image, Pipeline};
 use crate::present::{Photo, Presenter, View};
 use crate::printer::Printer;
-use crate::settings::{FILM_MODEL, Making, Settings, negative_stocks};
+use crate::settings::{Clouds, Making, Negative, Printing, Scan, Settings, negative_stocks};
 
 const SEED: u64 = 457;
 
@@ -56,7 +56,7 @@ fn adjustment_curve_interpolates_smoothly_without_overshoot() {
         let rgba: Vec<_> = (0..=255u8).flat_map(|v| [v, v, v, 255]).collect();
         let mut image = film.upload([256, 1], [0, 0], 1024, &rgba).unwrap();
         let mut edit = Edit::default();
-        edit.film.grain = 0.0;
+        edit.film.clouds.grain = 0.0;
         let red_knots = [0.0, 0.25, 0.875, 0.75, 1.0];
         for (knot, red) in edit.adjust.curves.iter_mut().zip(red_knots) {
             knot[1] = red;
@@ -95,11 +95,11 @@ fn stock_strength_blends_with_the_generic_profile() {
         };
 
         let generic = render(&edit);
-        edit.film.negative_stock = stock_number("ultramax-400");
+        edit.film.negative.negative_stock = stock_number("ultramax-400");
         let full = render(&edit);
-        edit.film.stock_strength = 0.5;
+        edit.film.negative.stock_strength = 0.5;
         let half = render(&edit);
-        edit.film.stock_strength = 0.0;
+        edit.film.negative.stock_strength = 0.0;
         assert_same(&render(&edit), &generic, 256, 3, "no stock strength");
 
         let distance_from_generic = |rgb: &[u8]| -> u32 {
@@ -110,9 +110,9 @@ fn stock_strength_blends_with_the_generic_profile() {
         };
         assert!(distance_from_generic(&half) > 0);
         assert!(distance_from_generic(&half) < distance_from_generic(&full));
-        edit.film.stock_strength = 1.0;
+        edit.film.negative.stock_strength = 1.0;
         assert_same(&render(&edit), &full, 256, 3, "full stock strength");
-        edit.film.stock_strength = 2.0;
+        edit.film.negative.stock_strength = 2.0;
         let double = render(&edit);
         assert!(distance_from_generic(&double) > distance_from_generic(&full));
     }
@@ -343,100 +343,6 @@ fn read(
 }
 
 #[test]
-fn optical_print_matches_reference_and_tiled_readback() {
-    {
-        let film = metal();
-        let width = 1503;
-        let height = 93;
-        let input = |origin: u32, w: u32| -> Vec<u8> {
-            (0..height)
-                .flat_map(|_| {
-                    (origin..origin + w).flat_map(|x| {
-                        if x < 750 {
-                            [128, 128, 128, 255]
-                        } else {
-                            [143, 112, 94, 255]
-                        }
-                    })
-                })
-                .collect()
-        };
-        let mut full = film
-            .upload([width, height], [0, 0], width * 4, &input(0, width))
-            .unwrap();
-        let left = 720;
-        let tile_width = 70;
-        let mut tile = film
-            .upload(
-                [tile_width, height],
-                [left, 0],
-                tile_width * 4,
-                &input(left, tile_width),
-            )
-            .unwrap();
-        for (print_medium, expected) in [
-            (1, [69.1574, 59.9647, 50.4431]),
-            (2, [57.9931, 45.2539, 33.3194]),
-        ] {
-            let edit = Edit {
-                film: Settings {
-                    print_medium,
-                    grain_colour: 0.25,
-                    negative_stock: 1,
-                    exposure: -0.25,
-                    print_exposure: 0.4,
-                    print_lights: [0.12, -0.08, 0.0],
-                    enlarger_blur: 38.0,
-                    scan_blur: 0.8,
-                    scan_aperture: 1.5,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let scan = film
-                .read_rgb(
-                    &mut full,
-                    &edit,
-                    [width, height],
-                    SEED,
-                    [0, 0, width, height],
-                    None,
-                )
-                .unwrap();
-            let crop = film
-                .read_rgb(
-                    &mut tile,
-                    &edit,
-                    [width, height],
-                    SEED,
-                    [12, 0, 40, height],
-                    None,
-                )
-                .unwrap();
-            for (index, row) in scan.chunks_exact(width as usize * 3).enumerate() {
-                let start = (left as usize + 12) * 3;
-                assert_eq!(
-                    &row[start..start + 120],
-                    &crop[index * 120..(index + 1) * 120]
-                );
-            }
-            let mut sum = [0.0; 3];
-            for pixel in scan.chunks_exact(3) {
-                for i in 0..3 {
-                    sum[i] += f64::from(pixel[i]);
-                }
-            }
-            let found = sum.map(|sum| sum / f64::from(width * height));
-            eprintln!("Print {print_medium}: {found:?}");
-            // Values calculated by the reference Metal renderer with the same settings.
-            for (result, reference) in found.into_iter().zip(expected) {
-                assert!((result - reference).abs() < 0.35);
-            }
-        }
-    }
-}
-
-#[test]
 fn write_measurement_renders() {
     let Some(directory) = std::env::var_os("GRAINLEGIT_MEASUREMENTS") else {
         return;
@@ -480,7 +386,10 @@ fn write_measurement_renders() {
             .unwrap();
         let clean = Edit {
             film: Settings {
-                grain: 0.0,
+                clouds: Clouds {
+                    grain: 0.0,
+                    ..Clouds::default()
+                },
                 ..Default::default()
             },
             ..Default::default()
@@ -506,51 +415,33 @@ fn write_measurement_renders() {
                 e.adjust.balance = [0.8, 1.08, 1.28, 1.0]
             }),
             ("grain-low", |e| {
-                e.film.grain = 0.45;
-                e.film.grain_colour = 0.25;
+                e.film.clouds.grain = 0.45;
+                e.film.scan.grain_colour = 0.25;
             }),
             ("grain-default", |e| {
-                e.film.grain = 1.0;
-                e.film.grain_colour = 0.25;
+                e.film.clouds.grain = 1.0;
+                e.film.scan.grain_colour = 0.25;
             }),
             ("grain-high", |e| {
-                e.film.grain = 2.4;
-                e.film.grain_colour = 0.25;
+                e.film.clouds.grain = 2.4;
+                e.film.scan.grain_colour = 0.25;
             }),
             ("film-35", |e| {
-                e.film.grain = 1.0;
-                e.film.grain_colour = 0.25;
+                e.film.clouds.grain = 1.0;
+                e.film.scan.grain_colour = 0.25;
             }),
             ("film-120", |e| {
-                e.film.grain = 1.0;
-                e.film.grain_colour = 0.25;
-                e.film.negative_width = 56.0;
+                e.film.clouds.grain = 1.0;
+                e.film.scan.grain_colour = 0.25;
+                e.film.negative.negative_width = 56.0;
             }),
-            ("portra", |e| e.film.negative_stock = 1),
+            ("portra", |e| e.film.negative.negative_stock = 1),
             ("camera-plus", |e| {
-                e.film.negative_stock = 1;
-                e.film.exposure = 1.0;
+                e.film.negative.negative_stock = 1;
+                e.film.negative.exposure = 1.0;
             }),
-            ("paper", |e| {
-                e.film.print_medium = 1;
-                e.film.print_grain = 0.0;
-            }),
-            ("paper-plus", |e| {
-                e.film.print_medium = 1;
-                e.film.print_grain = 0.0;
-                e.film.print_exposure = 1.0;
-            }),
-            ("print-film", |e| {
-                e.film.print_medium = 2;
-                e.film.print_grain = 0.0;
-            }),
-            ("scan-aperture", |e| e.film.scan_aperture = 5.0),
-            ("enlarger-blur", |e| {
-                e.film.print_medium = 1;
-                e.film.print_grain = 0.0;
-                e.film.enlarger_blur = 150.0;
-                e.film.enlargement = 1.0;
-            }),
+            ("paper", |e| e.film.print.paper = place("cinema")),
+            ("scan-aperture", |e| e.film.scan.scan_aperture = 5.0),
         ];
         for &(name, change) in changes {
             let mut edit = clean;
@@ -594,10 +485,16 @@ fn grain_strength_and_tone_scale_grain_and_keep_the_mean() {
         let mut stats = |strength: f64, tone: f64| {
             let edit = Edit {
                 film: Settings {
-                    grain_colour: 0.25,
-                    grain_size: 4.0,
-                    grain_strength: strength,
-                    grain_tone: tone,
+                    scan: Scan {
+                        grain_colour: 0.25,
+                        grain_strength: strength,
+                        grain_tone: tone,
+                        ..Scan::default()
+                    },
+                    clouds: Clouds {
+                        grain_size: 4.0,
+                        ..Clouds::default()
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
@@ -680,14 +577,16 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             .unwrap();
         let clean = Edit {
             film: Settings {
-                grain: 0.0,
+                clouds: Clouds {
+                    grain: 0.0,
+                    ..Clouds::default()
+                },
                 ..Default::default()
             },
             ..Default::default()
         };
         let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-        let light =
-            film.prepare_lens_light(&mut encoder, &full, &clean.adjust, clean.film.film_model);
+        let light = film.prepare_lens_light(&mut encoder, &full, &clean.adjust);
         film.gpu.queue.submit([encoder.finish()]);
         let rect = [0, 0, width, height];
         let mut render = |lens| {
@@ -782,12 +681,15 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
             film.read_rgb(&mut full, &closed, size, SEED, rect, None)
                 .unwrap()
         );
-        assert_eq!(pixel(&expected, 407, 287), [8; 3]);
+        assert_eq!(pixel(&expected, 407, 287), [10; 3]);
         let centre = pixel(&expected, width / 2, height / 2);
         assert!(centre[0] > centre[2]);
         let resized_film = Edit {
             film: Settings {
-                negative_width: 56.0,
+                negative: Negative {
+                    negative_width: 56.0,
+                    ..edit.film.negative
+                },
                 ..edit.film
             },
             ..edit
@@ -804,15 +706,20 @@ fn lens_stops_down_and_uses_one_full_frame_light_map_for_tiles() {
                 ..edit.adjust
             },
             film: Settings {
-                grain: 0.4,
-                grain_colour: 0.25,
+                clouds: Clouds {
+                    grain: 0.4,
+                    ..edit.film.clouds
+                },
+                scan: Scan {
+                    grain_colour: 0.25,
+                    ..edit.film.scan
+                },
                 ..edit.film
             },
             ..edit
         };
         let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-        let light =
-            film.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
+        let light = film.prepare_lens_light(&mut encoder, &full, &edit.adjust);
         film.gpu.queue.submit([encoder.finish()]);
         let expected = film
             .read_rgb(&mut full, &edit, size, SEED, rect, Some(&light))
@@ -924,26 +831,17 @@ fn live_preview_matches_exact_grain() {
             (mean, variance.sqrt())
         };
 
-        for (film_model, stock, colour) in [
-            (1, "generic", 1.0),
-            (1, "generic", 0.4),
-            (1, "portra-400", 0.4),
-            (2, "generic", 1.0),
-            (2, "portra-400", 0.4),
-            (2, "vision3-500t", 0.25),
-            (2, "tri-x-400", 0.0),
-            (3, "generic", 1.0),
-            (3, "portra-400", 0.4),
-            (3, "tri-x-400", 0.0),
-            (4, "tri-x-400", 0.0),
-            (5, "portra-400", 0.4),
-            (5, "tri-x-400", 0.0),
+        for (stock, colour) in [
+            ("generic", 1.0),
+            ("generic", 0.4),
+            ("portra-400", 0.4),
+            ("vision3-500t", 0.25),
+            ("tri-x-400", 0.0),
         ] {
             let mut start = Edit::default();
-            start.film.film_model = film_model;
-            start.film.negative_stock = stock_number(stock);
-            start.film.grain_colour = colour;
-            start.film.grain_size = 6.0; // Strong grain, so errors in it stand out.
+            start.film.negative.negative_stock = stock_number(stock);
+            start.film.scan.grain_colour = colour;
+            start.film.clouds.grain_size = 6.0; // Strong grain, so errors in it stand out.
 
             let same = live(&start, &start);
             let expected = exact(&start);
@@ -959,8 +857,8 @@ fn live_preview_matches_exact_grain() {
                 ("brighter", change(|e| e.adjust.light[0] = 1.0)),
                 ("darker", change(|e| e.adjust.light[0] = -1.0)),
                 ("contrast", change(|e| e.adjust.tones[0] = 0.5)),
-                ("film exposure", change(|e| e.film.exposure = 1.0)),
-                ("development", change(|e| e.film.development = 1.0)),
+                ("film exposure", change(|e| e.film.negative.exposure = 1.0)),
+                ("development", change(|e| e.film.negative.development = 1.0)),
                 (
                     "vignette",
                     change(|e| {
@@ -968,36 +866,39 @@ fn live_preview_matches_exact_grain() {
                         e.lens.vignette = -1.0;
                     }),
                 ),
-                ("grain colour", change(|e| e.film.grain_colour = 0.1)),
-                ("grain strength", change(|e| e.film.grain_strength = 1.5)),
-                ("paper", change(|e| e.film.paper = place("cinema"))),
+                ("grain colour", change(|e| e.film.scan.grain_colour = 0.1)),
+                (
+                    "grain strength",
+                    change(|e| e.film.scan.grain_strength = 1.5),
+                ),
+                ("paper", change(|e| e.film.print.paper = place("cinema"))),
                 (
                     "small print",
                     change(|e| {
-                        e.film.paper = place("platinum");
+                        e.film.print.paper = place("platinum");
                         // Pixels as fine as those of a large photo, so that light spreads.
-                        e.film.paper_size = 20.0;
-                        e.film.paper_gloss = -0.5;
+                        e.film.print.paper_size = 20.0;
+                        e.film.print.paper_gloss = -0.5;
                     }),
                 ),
                 (
                     "print controls",
                     change(|e| {
-                        e.film.paper = place("matte");
-                        e.film.paper_strength = 1.5;
-                        e.film.paper_contrast = 0.5;
-                        e.film.paper_brightness = -0.3;
-                        e.film.paper_tone = 1.0;
+                        e.film.print.paper = place("matte");
+                        e.film.print.paper_strength = 1.5;
+                        e.film.print.paper_contrast = 0.5;
+                        e.film.print.paper_brightness = -0.3;
+                        e.film.print.paper_tone = 1.0;
                     }),
                 ),
                 (
                     "silver",
                     change(|e| {
-                        e.film.paper = place("cinema");
-                        e.film.paper_silver = 1.0;
+                        e.film.print.paper = place("cinema");
+                        e.film.print.paper_silver = 1.0;
                     }),
                 ),
-                ("fibre", change(|e| e.film.paper = place("fibre"))),
+                ("fibre", change(|e| e.film.print.paper = place("fibre"))),
             ] {
                 let approximate = live(&start, &edit);
                 let expected = exact(&edit);
@@ -1021,15 +922,11 @@ fn live_preview_matches_exact_grain() {
 
         // New clouds come from a half-size draft, whose grain only has to look alike.
         let drafts = [(1.0, 2.0), (1.0, 5.0), (2.5, 3.0), (1.0, 12.0)];
-        for (film_model, (grain, grain_size)) in
-            [1, 2].into_iter().flat_map(|m| drafts.map(|d| (m, d)))
-        {
+        for (grain, grain_size) in drafts {
             let mut edit = Edit::default();
-            edit.film.film_model = film_model;
-            edit.film.grain = grain;
-            edit.film.grain_size = grain_size;
-            let mut start = Edit::default();
-            start.film.film_model = film_model;
+            edit.film.clouds.grain = grain;
+            edit.film.clouds.grain_size = grain_size;
+            let start = Edit::default();
             let approximate = live(&start, &edit);
             let expected = exact(&edit);
             for tone in 0..8 {
@@ -1069,15 +966,15 @@ fn prints_match_across_tiles() {
         ("wool", 25.0),
         ("wool", 254.0),
     ] {
-        let mut edit = current("portra-400");
-        edit.film.paper = place(paper);
-        edit.film.paper_size = length;
-        edit.film.paper_texture = 2.0;
-        edit.film.paper_grain = 2.0;
+        let mut edit = filmed("portra-400");
+        edit.film.print.paper = place(paper);
+        edit.film.print.paper_size = length;
+        edit.film.print.paper_texture = 2.0;
+        edit.film.print.paper_grain = 2.0;
         // Ink that runs far, and long fibres.
-        edit.film.making.bleed = 3.0;
-        edit.film.making.length = 2.0;
-        edit.film.making.stretch = 3.0;
+        edit.film.print.making.bleed = 3.0;
+        edit.film.print.making.length = 2.0;
+        edit.film.print.making.stretch = 3.0;
         let mut full = film.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
         let whole = [0, 0, 600, 400];
         let expected = film
@@ -1112,9 +1009,9 @@ fn a_print_shows_its_paper() {
     let film = metal();
     let size = [256, 256];
     let render = |tone: u8, change: &dyn Fn(&mut Settings)| {
-        let mut edit = current("generic");
-        edit.film.grain = 0.0001;
-        edit.film.paper = place("cinema");
+        let mut edit = filmed("generic");
+        edit.film.clouds.grain = 0.0001;
+        edit.film.print.paper = place("cinema");
         change(&mut edit.film);
         let mut image = film
             .upload(size, [0, 0], 1024, &flat(size, |_, _| [tone; 3]))
@@ -1125,28 +1022,28 @@ fn a_print_shows_its_paper() {
         statistics(&rgb)
     };
     let smooth = |film: &mut Settings| {
-        film.paper_texture = 0.0;
-        film.paper_grain = 0.0;
+        film.print.paper_texture = 0.0;
+        film.print.paper_grain = 0.0;
     };
     let (_, clean) = render(118, &smooth);
     assert!(clean < 0.6, "{clean}");
     // Of a small part of the print, as large as in an export.
     let (_, grain) = render(118, &|film| {
         smooth(film);
-        film.paper_grain = 4.0;
-        film.paper_size = 10.0;
+        film.print.paper_grain = 4.0;
+        film.print.paper_size = 10.0;
     });
     assert!(grain > 1.0, "{grain}");
     let (_, relief) = render(0, &|film| {
         smooth(film);
-        film.paper_texture = 2.0;
-        film.paper_size = 20.0;
+        film.print.paper_texture = 2.0;
+        film.print.paper_size = 20.0;
     });
     assert!(relief > 1.0, "{relief}");
     let [gloss, matte] = [1.0, -1.0].map(|gloss| {
         render(0, &|film| {
             smooth(film);
-            film.paper_gloss = gloss;
+            film.print.paper_gloss = gloss;
         })
         .0[1]
     });
@@ -1155,7 +1052,7 @@ fn a_print_shows_its_paper() {
     let [scan, faint] = [0.0, 0.001].map(|strength| {
         render(118, &|film| {
             smooth(film);
-            film.paper_strength = strength;
+            film.print.paper_strength = strength;
         })
         .0
     });
@@ -1172,22 +1069,26 @@ fn looks_the_same_from_afar(id: &str) {
 }
 
 fn looks_the_same_when_made(id: &str, making: Making) {
-    looks_the_same_in(FILM_MODEL, id, making);
-}
-
-fn looks_the_same_in(film_model: u32, id: &str, making: Making) {
     const FINE: f64 = 0.004;
     const SIDE: u32 = 1536;
     let film = metal();
     let printer = Printer::new(&film.gpu);
     let make = |paper: &Paper, pitch: f64, side: u32| {
         let settings = Settings {
-            paper_coating: 3.0,
-            film_model,
-            making,
+            print: Printing {
+                paper_coating: 3.0,
+                making,
+                ..Printing::default()
+            },
             ..Settings::default()
         };
-        let sheet = mill::sheet(paper.make, pitch, paper.scatter, !paper.coated, &settings);
+        let sheet = mill::sheet(
+            paper.make,
+            pitch,
+            paper.scatter,
+            !paper.coated,
+            &settings.print,
+        );
         let gpu = &film.gpu;
         // Rows of a copy are a multiple of 256 bytes.
         let wide = side.next_multiple_of(32);
@@ -1375,16 +1276,15 @@ fn paper_made_otherwise_from_afar() {
 }
 
 #[test]
-fn wool_with_much_curl_has_ringlets_since_film_model_8() {
+fn wool_with_much_curl_has_ringlets() {
     let film = metal();
     let size = [240, 180];
     let rgba = [200, 190, 175, 255].repeat(240 * 180);
-    let render = |film_model: u32, curl: f64| {
+    let render = |curl: f64| {
         let mut edit = Edit::default();
-        edit.film.film_model = film_model;
-        edit.film.grain = 1e-4;
-        edit.film.paper = place("wool");
-        edit.film.making.curl = curl;
+        edit.film.clouds.grain = 1e-4;
+        edit.film.print.paper = place("wool");
+        edit.film.print.making.curl = curl;
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
         // As fine as a whole photo on a screen.
         let whole = [0, 0, size[0], size[1]];
@@ -1399,12 +1299,10 @@ fn wool_with_much_curl_has_ringlets_since_film_model_8() {
             .sum();
         sum as f64 / a.len() as f64
     };
-    for curl in [0.0, 1.0] {
-        assert!(render(7, curl) == render(8, curl), "curl {curl}");
-    }
-    let usual = render(8, 1.0);
-    let [older, newer] = [7, 8].map(|model| change(&usual, &render(model, 2.0)));
-    assert!(newer > 1.5 * older, "{older} {newer}");
+    let usual = render(1.0);
+    // Less curl only straightens fibres, which are too fine to see here.
+    let [straight, ringed] = [0.0, 2.0].map(|curl| change(&usual, &render(curl)));
+    assert!(ringed > 1.5 * straight, "{straight} {ringed}");
 }
 
 #[test]
@@ -1429,24 +1327,136 @@ fn wool_from_afar() {
 }
 
 #[test]
-fn linen_of_film_model_8_from_afar() {
-    looks_the_same_in(8, "linen", Making::default());
+fn a_new_print_of_the_same_negative_has_exact_grain() {
+    let film = metal();
+    let size = [96, 64];
+    let rgba = flat(size, |x, y| [(2 * x) as u8, (3 * y) as u8, 120]);
+    let whole = [0, 0, size[0], size[1]];
+    let mut edit = filmed("portra-400");
+    edit.film.clouds.grain = 2.0;
+    edit.film.scan.grain_colour = 0.4;
+    edit.film.print.paper = place("cinema");
+    let upload = || film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
+    let mut image = upload();
+    image.interactive = true;
+    let mut live = |edit: &Edit| {
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        film.encode_live(&mut encoder, &mut image, edit, size, SEED, None)
+            .unwrap()
+    };
+    assert!(live(&edit), "nothing to print again yet");
+    film.read_rgb(&mut image, &edit, size, SEED, whole, None)
+        .unwrap();
+
+    let mut printed = edit;
+    printed.film.print.paper_contrast = 0.5;
+    let mut live = |edit: &Edit| {
+        let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
+        film.encode_live(&mut encoder, &mut image, edit, size, SEED, None)
+            .unwrap()
+    };
+    assert!(!live(&printed), "a print of the same negative is exact");
+    let again = film
+        .read_rgb(&mut image, &printed, size, SEED, whole, None)
+        .unwrap();
+    let anew = film
+        .read_rgb(&mut upload(), &printed, size, SEED, whole, None)
+        .unwrap();
+    assert!(again == anew);
+
+    // Everything before the print needs another negative.
+    let changes: [fn(&mut Edit); 4] = [
+        |edit| edit.film.negative.exposure = 0.5,
+        |edit| edit.film.clouds.grain_size = 1.5,
+        |edit| edit.film.scan.grain_tone = 0.5,
+        |edit| edit.adjust.light[0] = 0.5,
+    ];
+    for change in changes {
+        let mut other = printed;
+        change(&mut other);
+        film.read_rgb(&mut image, &printed, size, SEED, whole, None)
+            .unwrap();
+        let kept = film
+            .read_rgb(&mut image, &other, size, SEED, whole, None)
+            .unwrap();
+        let anew = film
+            .read_rgb(&mut upload(), &other, size, SEED, whole, None)
+            .unwrap();
+        assert!(kept == anew && kept != again);
+    }
+}
+
+/// What layers.rs promises for a new layer: it shows where it is, changes nothing elsewhere, is the
+/// same in tiles, and gets the room that it needs.
+#[test]
+fn a_layer_only_changes_what_it_covers() {
+    let film = metal();
+    let size = [600, 400];
+    let rgba = [150, 130, 110, 255].repeat(600 * 400);
+    let render = |edit: &Edit, [x, y, width, height]: [u32; 4]| {
+        let rgba = &rgba[..(4 * width * height) as usize];
+        let mut image = film
+            .upload([width, height], [x, y], 4 * width, rgba)
+            .unwrap();
+        film.read_rgb(&mut image, edit, size, SEED, [0, 0, width, height], None)
+            .unwrap()
+    };
+    let pitch = 254.0 / 600.0;
+    for id in ["cinema", "cotton"] {
+        let mut edit = mounted(id, 0, 0.0);
+        edit.mount.border = 0.0;
+        edit.mount.lit = true;
+        edit.film.clouds.grain = 1e-7;
+        let whole = [0, 0, size[0], size[1]];
+        let plain = render(&edit, whole);
+        let mut covered = edit;
+        covered.mount.swatch = 40.0;
+        let edge = (40.0 / pitch) as usize;
+        let shown = render(&covered, whole);
+        let mut changed = 0;
+        for (i, (before, after)) in plain.chunks(3).zip(shown.chunks(3)).enumerate() {
+            let [x, y] = [i % 600, i / 600];
+            if x > edge + 1 || y > edge + 1 {
+                assert_eq!(before, after, "{id}: something at {x}, {y}");
+            } else if after[1] < before[1] {
+                changed += 1;
+            }
+        }
+        assert!(changed > 9 * edge * edge / 10, "{id}: {changed} pixels");
+
+        // The part from the middle on, with the same swatch.
+        let part = [64, 32, 200, 150];
+        let tile = render(&covered, part);
+        let same = (0..150).all(|y| {
+            // The outer pixels of a tile would come from its neighbour.
+            let row = |rgb: &[u8], x: usize, y: usize, wide: usize| {
+                rgb[3 * (y * wide + x)..][..3 * 180].to_vec()
+            };
+            y < 10 || y > 139 || row(&tile, 10, y, 200) == row(&shown, 74, y + 32, 600)
+        });
+        assert!(same, "{id}: another tile");
+
+        covered.mount.border = 12.0;
+        let usual = Edit {
+            mount: crate::Mount {
+                swatch: 0.0,
+                ..covered.mount
+            },
+            ..covered
+        };
+        assert_eq!(covered.inset(size), (52.0_f64 / pitch).ceil() as u32);
+        assert_eq!(usual.inset(size), (19.0_f64 / pitch).ceil() as u32);
+    }
 }
 
 #[test]
-fn wool_of_film_model_8_from_afar() {
-    looks_the_same_in(8, "wool", Making::default());
-}
-
-#[test]
-fn only_cloth_changed_in_film_model_9() {
+fn only_cloth_wrinkles() {
     let film = metal();
     let size = [480, 360];
     let rgba = [150, 130, 110, 255].repeat(480 * 360);
-    let render = |id: &str, film_model: u32, border: f64, wrinkles: f64| {
+    let render = |id: &str, border: f64, wrinkles: f64| {
         let mut edit = mounted(id, 0, 0.0);
-        edit.film.film_model = film_model;
-        edit.film.making.wrinkles = wrinkles;
+        edit.film.print.making.wrinkles = wrinkles;
         edit.mount.border = border;
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
         let [width, height] = edit.framed(size);
@@ -1454,14 +1464,10 @@ fn only_cloth_changed_in_film_model_9() {
             .unwrap()
     };
     for paper in &PAPERS {
-        let id = paper.id;
         let cloth = matches!(paper.make, Make::Cloth(_));
         for border in [0.0, 12.0] {
-            let [older, newer] = [8, 9].map(|model| render(id, model, border, 1.0));
-            assert_eq!(older != newer, cloth, "{id}, border {border}");
-            // With or without a border, and never in an older edit.
-            assert!(render(id, 8, border, 3.0) == older, "{id}");
-            assert_eq!(render(id, 9, border, 3.0) != newer, cloth, "{id}");
+            let [usual, more] = [1.0, 3.0].map(|wrinkles| render(paper.id, border, wrinkles));
+            assert_eq!(usual != more, cloth, "{}, border {border}", paper.id);
         }
     }
 }
@@ -1476,7 +1482,13 @@ fn time_sheets() {
     for paper in &PAPERS {
         let settings = Settings::default();
         let pitch = 254.0 / 4000.0;
-        let sheet = mill::sheet(paper.make, pitch, paper.scatter, !paper.coated, &settings);
+        let sheet = mill::sheet(
+            paper.make,
+            pitch,
+            paper.scatter,
+            !paper.coated,
+            &settings.print,
+        );
         let view = film.gpu.linear(extent);
         let mut times: Vec<f64> = (0..12)
             .map(|_| {
@@ -1497,11 +1509,11 @@ fn time_sheets() {
     let photo = flat(size, |x, y| [(x / 16) as u8, (y / 12) as u8, 90]);
     let mut image = film.upload(size, [0, 0], 16000, &photo).unwrap();
     for paper in ["linen", "wool"].map(place) {
-        let mut edit = current("generic");
-        edit.film.paper = paper;
+        let mut edit = filmed("generic");
+        edit.film.print.paper = paper;
         let mut times: Vec<f64> = (0..8)
             .map(|step| {
-                edit.film.paper_strength = 0.9 + 0.01 * f64::from(step);
+                edit.film.print.paper_strength = 0.9 + 0.01 * f64::from(step);
                 let start = std::time::Instant::now();
                 let whole = [0, 0, size[0], size[1]];
                 film.read_rgb(&mut image, &edit, size, SEED, whole, None)
@@ -1514,7 +1526,7 @@ fn time_sheets() {
         println!("whole print on {id}: {:.1} ms", times[3]);
     }
     let start = std::time::Instant::now();
-    let rows = crate::darkroom::iron_dyes(&PAPERS[place("platinum") as usize - 1], false, 5).len();
+    let rows = crate::darkroom::iron_dyes(&PAPERS[place("platinum") as usize - 1], 5).len();
     println!("{rows} colours of a platinum print: {:?}", start.elapsed());
     let start = std::time::Instant::now();
     let rows = crate::enlarger::table().len();
@@ -1542,16 +1554,15 @@ fn stock_number(id: &str) -> u32 {
     place.map_or(0, |place| place as u32 + 1)
 }
 
-/// An edit in the current film model.
 /// A paper, as settings have it.
 fn place(id: &str) -> u32 {
     PAPERS.iter().position(|paper| paper.id == id).unwrap() as u32 + 1
 }
 
-fn current(stock: &str) -> Edit {
+/// An edit on this film.
+fn filmed(stock: &str) -> Edit {
     let mut edit = Edit::default();
-    edit.film.film_model = FILM_MODEL;
-    edit.film.negative_stock = stock_number(stock);
+    edit.film.negative.negative_stock = stock_number(stock);
     edit
 }
 
@@ -1590,9 +1601,9 @@ fn black_and_white_film_is_neutral_and_filters_change_its_greys() {
     let [sky, grey] = [[90, 140, 220], [128; 3]];
     for stock in ["tri-x-400", "t-max-400", "t-max-p3200"] {
         for strength in [0.0, 1.0] {
-            let mut edit = current(stock);
-            edit.film.grain_colour = 0.0;
-            edit.film.stock_strength = strength;
+            let mut edit = filmed(stock);
+            edit.film.scan.grain_colour = 0.0;
+            edit.film.negative.stock_strength = strength;
             let plain = render(&edit, sky);
             for pixel in plain.chunks_exact(3) {
                 let spread = pixel.iter().max().unwrap() - pixel.iter().min().unwrap();
@@ -1600,7 +1611,7 @@ fn black_and_white_film_is_neutral_and_filters_change_its_greys() {
             }
             let mean = |rgb: &[u8]| statistics(rgb).0[1];
             let before = [mean(&plain), mean(&render(&edit, grey))];
-            edit.film.filter = 3;
+            edit.film.negative.filter = 3;
             let after = [sky, grey].map(|colour| mean(&render(&edit, colour)));
             assert!(after[0] < before[0] - 20.0, "{stock}: {before:?} {after:?}");
             assert!((after[1] - before[1]).abs() < 1.0, "greys stay as they are");
@@ -1615,10 +1626,10 @@ fn black_has_neutral_grain_without_a_lift() {
     let whole = [0, 0, 256, 256];
     for stock in ["generic", "portra-800", "vision3-500t"] {
         for (colour, strength) in [(1.0, 1.0), (0.25, 1.0), (0.25, 2.0)] {
-            let mut edit = current(stock);
-            edit.film.grain_size = 3.0;
-            edit.film.grain_colour = colour;
-            edit.film.grain_strength = strength;
+            let mut edit = filmed(stock);
+            edit.film.clouds.grain_size = 3.0;
+            edit.film.scan.grain_colour = colour;
+            edit.film.scan.grain_strength = strength;
             let mut image = film
                 .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
                 .unwrap();
@@ -1636,7 +1647,7 @@ fn black_has_neutral_grain_without_a_lift() {
                 - mean.iter().fold(255.0, |a: f64, &b| a.min(b));
             assert!(spread < 1.0, "{stock}: tinted {mean:?}");
 
-            edit.film.grain = 0.0;
+            edit.film.clouds.grain = 0.0;
             let mut image = film
                 .upload(size, [0, 0], 1024, &flat(size, |_, _| [0; 3]))
                 .unwrap();
@@ -1682,14 +1693,14 @@ fn film_and_lens_effects_match_across_tiles() {
         ];
         Some(GainMap::new(&map, to_map, ratios).unwrap())
     };
-    let mut edit = current("portra-400");
+    let mut edit = filmed("portra-400");
     edit.adjust.light[0] = -1.0;
     edit.adjust.tones[3] = 1.0;
-    edit.film.grain_colour = 0.25;
-    edit.film.grain_size = 2.0;
-    edit.film.stock_strength = 2.0;
+    edit.film.scan.grain_colour = 0.25;
+    edit.film.clouds.grain_size = 2.0;
+    edit.film.negative.stock_strength = 2.0;
     // A narrow film makes the inhibitor spread over several pixels.
-    edit.film.negative_width = 4.0;
+    edit.film.negative.negative_width = 4.0;
     edit.lens = Lens {
         aperture: 1.4,
         vignette: -2.0,
@@ -1703,7 +1714,7 @@ fn film_and_lens_effects_match_across_tiles() {
     let mut full = film.upload(size, [0, 0], 2400, &flat(size, photo)).unwrap();
     full.gain = gain([0, 0]);
     let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-    let light = film.prepare_lens_light(&mut encoder, &full, &edit.adjust, edit.film.film_model);
+    let light = film.prepare_lens_light(&mut encoder, &full, &edit.adjust);
     film.gpu.queue.submit([encoder.finish()]);
     let expected = film
         .read_rgb(&mut full, &edit, size, SEED, [0, 0, 600, 400], Some(&light))
@@ -1754,11 +1765,10 @@ fn lower_exposure_restores_highlights_from_the_gain_map() {
     let to_map = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     let ratios = [1.0, 1.0, 1.0, 4.0, 4.0, 4.0, 1.0, 1.0, 1.0];
     for grain in [0.0, 1e-3] {
-        let render = |exposure: f32, film_exposure: f64, film_model: u32| {
-            let mut edit = current("generic");
-            edit.film.film_model = film_model;
-            edit.film.grain = grain;
-            edit.film.exposure = film_exposure;
+        let render = |exposure: f32, film_exposure: f64| {
+            let mut edit = filmed("generic");
+            edit.film.clouds.grain = grain;
+            edit.film.negative.exposure = film_exposure;
             edit.adjust.light[0] = exposure;
             let mut image = film.upload(size, [0, 0], 256, &white).unwrap();
             image.gain = Some(GainMap::new(&map, to_map, ratios).unwrap());
@@ -1767,19 +1777,13 @@ fn lower_exposure_restores_highlights_from_the_gain_map() {
                 .unwrap();
             [rgb[(8 * 64 + 8) * 3 + 1], rgb[(8 * 64 + 56) * 3 + 1]]
         };
-        assert_eq!(
-            render(0.0, 0.0, 2),
-            [255, 255],
-            "the default keeps the photo"
-        );
-        let [plain, bright] = render(-1.0, 0.0, 2);
+        assert_eq!(render(0.0, 0.0), [255, 255], "the default keeps the photo");
+        let [plain, bright] = render(-1.0, 0.0);
         assert!(plain.abs_diff(188) <= 1 && bright > 245, "{plain} {bright}");
-        let [plain, bright] = render(-3.0, 0.0, 2);
+        let [plain, bright] = render(-3.0, 0.0);
         assert!(bright > plain + 50 && bright < 200, "{plain} {bright}");
-        let [plain, bright] = render(0.0, -1.0, 2);
+        let [plain, bright] = render(0.0, -1.0);
         assert!(bright > plain + 50, "film exposure: {plain} {bright}");
-        let [plain, bright] = render(-1.0, 0.0, 1);
-        assert_eq!(plain, bright, "0.19 edits ignore the gain map");
     }
 }
 
@@ -1787,10 +1791,10 @@ fn lower_exposure_restores_highlights_from_the_gain_map() {
 fn light_above_white_survives_until_the_film() {
     let film = metal();
     let size = [16, 16];
-    let mut edit = current("generic");
-    edit.film.grain = 0.0;
+    let mut edit = filmed("generic");
+    edit.film.clouds.grain = 0.0;
     edit.adjust.light[0] = 1.0;
-    edit.film.exposure = -1.0;
+    edit.film.negative.exposure = -1.0;
     let render = |edit: &Edit| {
         let source = flat(size, |_, _| [230; 3]);
         let mut image = film.upload(size, [0, 0], 64, &source).unwrap();
@@ -1798,13 +1802,11 @@ fn light_above_white_survives_until_the_film() {
             .unwrap()[0]
     };
     assert!(render(&edit).abs_diff(230) <= 1);
-    edit.film.film_model = 1;
-    assert!(render(&edit) < 200, "0.19 clips between the steps");
 }
 
 #[test]
-fn faults_of_the_lens_are_stronger_since_model_7() {
-    let mut edit = current("generic");
+fn a_closed_lens_has_no_faults() {
+    let mut edit = filmed("generic");
     edit.lens = Lens {
         aperture: 1.4,
         haze: 0.12,
@@ -1813,17 +1815,9 @@ fn faults_of_the_lens_are_stronger_since_model_7() {
         ghosts: 1.0,
         ..Lens::default()
     };
-    let effects = |mut edit: Edit, film_model: u32| {
-        edit.film.film_model = film_model;
-        edit.lens_effects()
-    };
-    let [old, new] = [6, 7].map(|model| effects(edit, model));
-    assert!(new.haze > 4.0 * old.haze);
-    assert!(new.softness > 2.0 * old.softness);
-    assert!(new.saturation < 1.5 * old.saturation);
-    assert!(new.ghosts > 2.0 * old.ghosts);
+    assert!(edit.lens_effects() != Default::default());
     edit.lens.aperture = 5.6;
-    assert!(effects(edit, 7) == Default::default(), "clean at f/5.6");
+    assert!(edit.lens_effects() == Default::default());
 }
 
 #[test]
@@ -1832,14 +1826,13 @@ fn haze_takes_its_light_from_the_scene() {
     let size = [64, 64];
     let render = |colour: [u8; 3], aperture: f32| {
         let source = flat(size, |x, _| if x < 48 { colour } else { [0; 3] });
-        let mut edit = current("generic");
-        edit.film.grain = 0.0;
+        let mut edit = filmed("generic");
+        edit.film.clouds.grain = 0.0;
         edit.lens.aperture = aperture;
         edit.lens.haze = 0.12;
         let mut image = film.upload(size, [0, 0], 256, &source).unwrap();
         let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-        let light =
-            film.prepare_lens_light(&mut encoder, &image, &edit.adjust, edit.film.film_model);
+        let light = film.prepare_lens_light(&mut encoder, &image, &edit.adjust);
         film.gpu.queue.submit([encoder.finish()]);
         let rgb = film
             .read_rgb(&mut image, &edit, size, SEED, [56, 32, 1, 1], Some(&light))
@@ -1901,12 +1894,7 @@ fn write_render_jobs() {
             let edit = job.edit;
             let light = edit.needs_light().then(|| {
                 let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-                let light = film.prepare_lens_light(
-                    &mut encoder,
-                    &image,
-                    &edit.adjust,
-                    edit.film.film_model,
-                );
+                let light = film.prepare_lens_light(&mut encoder, &image, &edit.adjust);
                 film.gpu.queue.submit([encoder.finish()]);
                 light
             });
@@ -1934,8 +1922,8 @@ fn write_render_jobs() {
 
 /// Prints with a border and folds, of every kind of sheet.
 fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
-    let mut edit = current("");
-    edit.film.paper = place(id);
+    let mut edit = filmed("");
+    edit.film.print.paper = place(id);
     edit.mount = crate::Mount {
         border: 12.0,
         exposed: true,
@@ -1949,42 +1937,7 @@ fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
 }
 
 #[test]
-fn what_stretches_tears_in_its_own_way_since_film_model_8() {
-    let film = metal();
-    let size = [480, 360];
-    let rgba = [150, 130, 110, 255].repeat(480 * 360);
-    for (id, stretches) in [
-        ("linen", true),
-        ("cotton", true),
-        ("wool", true),
-        ("gloss", false),
-        ("platinum", false),
-    ] {
-        let render = |film_model: u32, tears: u32| {
-            let mut edit = mounted(id, 0, 0.0);
-            edit.film.film_model = film_model;
-            edit.mount.tears = tears;
-            let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
-            let [width, height] = edit.framed(size);
-            film.read_rgb(&mut image, &edit, size, SEED, [0, 0, width, height], None)
-                .unwrap()
-        };
-        assert!(render(7, 0) == render(8, 0), "{id} without big tears");
-        assert_eq!(render(7, 4) != render(8, 4), stretches, "{id}");
-    }
-}
-
-#[test]
-fn a_tile_shows_the_same_border_and_folds_as_the_whole_print() {
-    tiles_match(false);
-}
-
-#[test]
-fn a_tile_shows_the_same_light_and_dust_as_the_whole_print() {
-    tiles_match(true);
-}
-
-fn tiles_match(lit: bool) {
+fn a_tile_shows_the_same_sheet_as_the_whole_print() {
     let film = metal();
     let size = [900, 700];
     let rgba: Vec<u8> = (0..size[0] * size[1])
@@ -2008,8 +1961,7 @@ fn tiles_match(lit: bool) {
         ("linen", 2),
         ("wool", 0),
     ] {
-        let mut edit = mounted(id, folds, 0.8);
-        edit.mount.lit = lit;
+        let edit = mounted(id, folds, 0.8);
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
         let [width, height] = edit.framed(size);
         let whole = film
@@ -2025,7 +1977,7 @@ fn tiles_match(lit: bool) {
         }
         if let Some(folder) = std::env::var_os("GRAINLEGIT_SCREENS") {
             let mut close = edit;
-            close.film.paper_size = 80.0;
+            close.film.print.paper_size = 80.0;
             let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
             let [width, height] = close.framed(size);
             let rgb = film

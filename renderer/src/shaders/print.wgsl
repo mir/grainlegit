@@ -8,10 +8,10 @@
 //
 // Where the blurs are too small to show, `direct` does all of it in one pass.
 //
-// The module goes on in sheet.wgsl, or in early-sheet.wgsl for film models before 6. They have what
-// depends on the paper as it was made: `beyond`, `coated` and `surface`. Then comes threads.wgsl or
-// solid.wgsl, with `soaked` and `based`. Last is flat.wgsl, or mounted.wgsl for a sheet that is
-// larger than its picture, with `held`, `scanned`, `finished` and `gone`.
+// The module goes on in sheet.wgsl, which has what depends on the paper as it was made: `beyond` and
+// `coated`. Then comes threads.wgsl or solid.wgsl, with `soaked` and `based`. Last are surface.wgsl and
+// flat.wgsl for a print that is all picture, or mounted.wgsl and lit.wgsl for a sheet beside a lamp,
+// with `surface`, `held`, `scanned`, `finished` and `gone`.
 struct Print {
     layers: array<vec4<f32>, 3>,
     tint: vec4<f32>,
@@ -29,24 +29,19 @@ struct Print {
     // Whether all layers form one image, of silver or iron.
     single: u32,
     room: f32,
-    // Noise cells per pixel and slope, of two octaves.
-    texture: vec4<f32>,
     roughness: f32,
     sheen: f32,
     glint: f32,
-    shading: f32,
-    origin: vec2<u32>,
-    seed: vec2<u32>,
     // Density of the silver that stays in the paper, per density of its dyes.
     silver: f32,
-    // Since film model 6: density of the film on its way to the table of `beyond`, or no table.
+    origin: vec2<u32>,
+    seed: vec2<u32>,
+    // Density of the film on its way to the table of `beyond`, or no table.
     film: f32,
     film_start: f32,
     film_scale: f32,
-    // Strength of the texture, and how widely the room around the lamp is lit, as a slope squared.
+    // Strength of the texture.
     relief: f32,
-    glow: f32,
-    unused: vec2<f32>,
     // Deviation of how far ink runs along a thread, and how far it runs to the middle per thread
     // away from it, for the warp and the weft, in pixels. Then the density of the colour in `lay`.
     // Zero for sheets without threads.
@@ -57,10 +52,9 @@ struct Print {
     exposed: u32,
     pitch: f32,
     size: vec2<f32>,
-    unused_too: vec2<f32>,
-    // Light from what the sheet lies on, and from its inside.
-    ground: vec4<f32>,
-    core: vec4<f32>,
+    // How widely the room around the lamp is lit, as a slope squared.
+    glow: f32,
+    unused: f32,
 }
 
 @group(0) @binding(0) var negative: texture_2d<f32>;

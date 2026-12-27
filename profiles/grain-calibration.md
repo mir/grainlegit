@@ -1,6 +1,6 @@
 # Negative grain calibration
 
-The reference targets below apply to every version of the film model. The [last section](#grain-tone-and-colour-by-exposure) covers what changes with exposure since 0.20.
+The [last section](#grain-tone-and-colour-by-exposure) covers what changes with exposure since 0.20.
 
 The fit sets the peak optical density of the fine and coarse dye clouds in each layer. It matches the RMS density fluctuation through a 48 µm circular aperture. Cloud sizes and fine/coarse fractions use the existing profile estimates. The aperture measurements include scanner optics, and their spatial sampling does not resolve the fine clouds individually.
 
@@ -49,7 +49,7 @@ These are diffuse RMS granularity at net density 1 through a 48 µm aperture. Th
 
 ## Grain, tone and colour by exposure
 
-`scripts/fit-film-model.py` fits the negatives of film model 2 and writes them to `emulsions.json`. `negatives-0.19.json` holds the earlier ones for older edits. The script starts from the 0.19 cloud sizes and rescales the dye loads, so that each stock still meets its target above at its reference density. Put the datasheets in one directory under the file names in `CURVES`, then run:
+`scripts/fit-film-model.py` fits the negatives and writes them to `emulsions.json`. `negatives-0.19.json` holds the earlier ones that it starts from. The script starts from the 0.19 cloud sizes and rescales the dye loads, so that each stock still meets its target above at its reference density. Put the datasheets in one directory under the file names in `CURVES`, then run:
 
 ```sh
 uv run --python 3.14 scripts/fit-film-model.py DATASHEET_DIRECTORY

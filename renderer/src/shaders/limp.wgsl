@@ -1,4 +1,3 @@
-// Cloth since film model 9: it wrinkles, its loose threads are drawn one by one, and wool is felted.
+// Cloth and wool, for wear.wgsl. They tear like sheets that were pulled apart, and have loose threads.
 
 const LIMP = true;
-

@@ -964,37 +964,6 @@ fn wrinkles_have_a_chart() {
 }
 
 #[test]
-fn older_cloth_has_no_wrinkles_until_its_look_is_updated() {
-    let mut editor = Editor::new(pictured());
-    editor.press("Print");
-    let mut old = Edit::default();
-    old.paper = PAPERS.iter().position(|paper| paper.id == "wool").unwrap() + 1;
-    old.film_model = 8;
-    editor.ui.state.commit(old);
-    editor.settle();
-    assert!(!editor.offers("Wrinkles"));
-    editor.rewind();
-    editor.press("Older cloth");
-    editor.settle();
-    assert!(editor.offers("Wrinkles") && !editor.offers("Older cloth"));
-}
-
-#[test]
-fn older_prints_get_a_lamp_when_their_look_is_updated() {
-    let mut editor = Editor::new(pictured());
-    editor.press("Print");
-    let mut old = natural();
-    old.film_model = 9;
-    editor.ui.state.commit(old);
-    editor.settle();
-    let before = editor.screenshot("older-light.ppm");
-    editor.press("Older light");
-    editor.settle();
-    assert!(!editor.offers("Older light"));
-    assert!(editor.screenshot("lamp.ppm") != before);
-}
-
-#[test]
 fn sliders_of_the_print_have_charts() {
     use Tool::*;
     charts_change(
@@ -1061,18 +1030,7 @@ fn papers_of_iron_have_the_controls_of_their_chemistry() {
     }
     // The last is platinum, which is brushed by hand.
     editor.press("Brushwork");
-    assert_eq!(editor.ui.state.edit.native().film.paper_coating, 1.0);
-
-    // An older edit keeps its paper until it is asked to change, or gets another sheet.
-    let mut old = editor.ui.state.edit.clone();
-    old.film_model = 3;
-    editor.ui.state.commit(old);
-    editor.settle();
-    assert!(!editor.offers("Palladium"));
-    editor.rewind();
-    editor.press("Older paper");
-    editor.settle();
-    assert!(editor.offers("Palladium") && !editor.offers("Older paper"));
+    assert_eq!(editor.ui.state.edit.native().film.print.paper_coating, 1.0);
 }
 
 #[test]
@@ -1762,8 +1720,8 @@ fn hdr_highlights_look_the_same_everywhere() {
     edit.set(Tool::Grain, 0.0);
     // Its relief shows at full size, and would hide the light of single pixels.
     edit.set(Tool::PaperTexture, 0.0);
-    // The lamp since model 10 is not as bright everywhere.
-    edit.film_model = 9;
+    // A lamp is not as bright everywhere, so without paper.
+    edit.paper = 0;
     edit.geometry.turns = 1;
     editor.ui.state.commit(edit.clone());
     editor.settle();

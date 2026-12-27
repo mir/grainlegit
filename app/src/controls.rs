@@ -77,10 +77,10 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
     ];
     let mono = edit.is_mono();
     let film = edit.native().film;
-    let simulated = film.darkroom();
-    // Those of the sheet itself come first. Older film models don't have them.
+    let simulated = film.print.darkroom();
+    // Those of the sheet itself come first.
     let own = match panel {
-        Panel::Print if simulated && film.milled() => making(edit.paper),
+        Panel::Print if simulated => making(edit.paper),
         _ => &[],
     };
     // Cloth has no emulsion, and the ripples and the tooth of baryta, or the felt
@@ -93,9 +93,9 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
         .filter(|tool| !(mono && coloured.contains(tool)))
         .filter(|tool| simulated || !SHEET.contains(tool))
         .filter(|tool| match tool {
-            Tool::ClothWrinkles => film.wrinkles(),
-            Tool::PaperPalladium | Tool::PaperHumidity => film.iron(),
-            Tool::PaperPress | Tool::PaperCoating => film.on_rag(),
+            Tool::ClothWrinkles => film.print.wrinkles(),
+            Tool::PaperPalladium | Tool::PaperHumidity => film.print.iron(),
+            Tool::PaperPress | Tool::PaperCoating => film.print.on_rag(),
             Tool::PaperGrain => has(Tool::PaperGrain),
             Tool::PaperTexture => cloth || has(Tool::PaperTexture) || changed(Tool::PaperTexture),
             _ => true,
@@ -108,21 +108,5 @@ pub fn controls(edit: &Edit, panel: Panel) -> Vec<(Tool, &'static str)> {
 }
 
 pub fn chip_title(tool: Tool) -> &'static str {
-    match tool {
-        Tool::CameraExposure => "Exposure",
-        Tool::Grain => "Amount",
-        Tool::GrainSize => "Size",
-        Tool::GrainTone => "Tone",
-        Tool::RedCloudSize => "Red size",
-        Tool::GreenCloudSize => "Green size",
-        Tool::BlueCloudSize => "Blue size",
-        Tool::PaperContrast => "Contrast",
-        Tool::PaperBrightness => "Brightness",
-        Tool::PaperBlack => "Blacks",
-        Tool::PaperTone => "Tone",
-        Tool::PaperTexture => "Texture",
-        Tool::PaperGloss => "Surface",
-        Tool::PaperGrain => "Grain",
-        tool => tool.spec().title,
-    }
+    tool.spec().chip
 }

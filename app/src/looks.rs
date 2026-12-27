@@ -483,7 +483,7 @@ mod tests {
         }
         // Wool does not keep a fold.
         for edit in &all {
-            assert!(edit.mounted.folds == 0 || edit.native().film.creases());
+            assert!(edit.mounted.folds == 0 || edit.native().film.print.creases());
         }
     }
 
@@ -520,8 +520,8 @@ mod tests {
             let none = full.with_look_strength(0.0);
             let native = none.native();
             assert_eq!(native.lens, Default::default(), "{}", look.name);
-            assert_eq!(native.film.grain, 0.0);
-            assert!(!native.film.prints(), "{}", look.name);
+            assert_eq!(native.film.clouds.grain, 0.0);
+            assert!(!native.film.print.prints(), "{}", look.name);
             // Black-and-white film has no colours at any strength.
             assert_eq!(native.film.bypass(), !full.is_mono(), "{}", look.name);
             let half = none.with_look_strength(0.5);

@@ -246,7 +246,7 @@ impl Engine {
         let swatch = *done % kinds == 1;
         *done += 1;
         if swatch {
-            let paper = edit.film.paper;
+            let paper = edit.film.print.paper;
             if paper > 0 {
                 let target = self.painter.swatch(paper);
                 let close_up = CloseUp {

@@ -282,7 +282,7 @@ impl Job<'_> {
 /// The film settings and seed as XMP, in the Kotlin app's format.
 fn grain_metadata(edit: &Edit, seed: u64, edge: u32) -> Option<String> {
     let film = &edit.film;
-    if film.grain <= 1e-6 {
+    if film.clouds.grain <= 1e-6 {
         return None;
     }
     let settings = serde_json::to_string(film).ok()?;

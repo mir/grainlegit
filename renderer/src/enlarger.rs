@@ -1,4 +1,4 @@
-//! How the light of an enlarger carries the colours of a negative to a paper. Since film model 6.
+//! How the light of an enlarger carries the colours of a negative to a paper.
 //!
 //! Each wavelength of the lamp passes the orange mask and the three dyes of the film, and exposes
 //! the layers of the paper that are sensitive to it. Dyes and layers overlap, so a layer sees more
@@ -91,8 +91,8 @@ type Matrix = [[f64; 3]; 3];
 /// The dyes that a film forms, by the density of its layers.
 ///
 /// The layers of a real film have different contrasts, so that a grey prints grey, and its couplers
-/// hold back the other layers, so that colours print pure. How far they go is an estimate, the
-/// same as for older film models: around a middle grey, the print has the colours of [CROSSTALK].
+/// hold back the other layers, so that colours print pure. How far they go is an
+/// estimate: around a middle grey, the print has the colours of [CROSSTALK].
 static COUPLERS: LazyLock<Matrix> = LazyLock::new(|| {
     const STEP: f64 = 0.01;
     let mut seen: Matrix = [[0.0; 3]; 3];

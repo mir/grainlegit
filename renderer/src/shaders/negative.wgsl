@@ -17,11 +17,11 @@ struct Band {
     tones: u32,
     stochastic: u32,
     quantize: u32,
-    saturation: f32,
-    base_light: f32,
-    // Table rows per square root of density, or 0 for tables indexed by 8-bit tone.
+    // Table rows per square root of density.
     row_scale: f32,
-    unused: u32,
+    unused_a: u32,
+    unused_b: u32,
+    unused_c: u32,
 }
 
 const RATE_START = 18u;
@@ -124,29 +124,9 @@ fn site_pixel(x: i32, y: i32) -> vec3<f32> {
     return textureLoad(source, vec2(source_x, source_y), 0).rgb;
 }
 
-// The emulsion table row with this site's event rate for the fine clouds.
-fn site_row(x: i32, y: i32, layer: u32) -> u32 {
-    let pixel = site_pixel(x, y);
-    var tone: u32;
-    if band.tones == 256u {
-        let rgb = vec3<u32>(round(255.0 * pixel));
-        let luminance = f32((54u * rgb.r + 183u * rgb.g + 19u * rgb.b + 128u) >> 8u);
-        tone = u32(round(clamp(fma(f32(rgb[layer]) - luminance, band.saturation, luminance), 0.0, 255.0)));
-    } else {
-        tone = (u32(pixel[layer]) * (band.tones - 1u) + 32767u) / 65535u;
-    }
-    return 2u * layer * band.tones + tone;
-}
-
 fn site_seed(x: i32, y: i32, layer: u32) -> u32 {
     return mix_bits(bitcast<u32>(x) + 2u * band.origin.x + band.seed.x)
         ^ mix_bits(bitcast<u32>(y) + 2u * band.origin.y + band.seed.y + layer * 0x9e3779b9u);
-}
-
-fn sample_events(row: u32, x: i32, y: i32, layer: u32) -> vec2<f32> {
-    let position = site_seed(x, y, layer);
-    return vec2(poisson(row, mix_bits(position + 0x682f0161u)),
-                poisson(row + band.tones, mix_bits(position + 0x963a412fu)));
 }
 
 // Where this site's density falls between the rows of the tables.
@@ -167,16 +147,13 @@ fn sample_dye(position: f32, x: i32, y: i32, layer: u32) -> vec2<f32> {
 }
 
 fn sample_sites(x: i32, y: i32, layer: u32) -> vec2<f32> {
-    if band.row_scale > 0.0 {
-        let position = density_row(x, y, layer);
-        if band.stochastic != 0u { return sample_dye(position, x, y, layer); }
-        let row = u32(position);
-        let first = RATE_START + 2u * layer * band.tones + row;
-        let next = first + select(0u, 1u, row + 1u < band.tones);
-        return mix(vec2(bitcast<f32>(emulsion[first]), bitcast<f32>(emulsion[first + band.tones])),
-            vec2(bitcast<f32>(emulsion[next]), bitcast<f32>(emulsion[next + band.tones])), fract(position));
-    }
-    return sample_events(site_row(x, y, layer), x, y, layer);
+    let position = density_row(x, y, layer);
+    if band.stochastic != 0u { return sample_dye(position, x, y, layer); }
+    let row = u32(position);
+    let first = RATE_START + 2u * layer * band.tones + row;
+    let next = first + select(0u, 1u, row + 1u < band.tones);
+    return mix(vec2(bitcast<f32>(emulsion[first]), bitcast<f32>(emulsion[first + band.tones])),
+        vec2(bitcast<f32>(emulsion[next]), bitcast<f32>(emulsion[next + band.tones])), fract(position));
 }
 
 fn pitch() -> u32 {
@@ -231,7 +208,7 @@ fn scan_layer(at: vec2<u32>, layer: u32) -> f32 {
             density = fma(values, vec4(bitcast<f32>(emulsion[weight_offset + i])), density);
         }
     }
-    let light = dot(exp2(-LOG_TWO_OF_TEN * density), vec4(0.25)) * band.base_light;
+    let light = dot(exp2(-LOG_TWO_OF_TEN * density), vec4(0.25));
     return select(light, round(65535.0 * clamp(light, 0.0, 1.0)), band.quantize != 0u);
 }
 
@@ -260,22 +237,15 @@ fn form_pair_rows(@builtin(global_invocation_id) at: vec3<u32>,
     let y = i32(2u * band.first_row + at.y) - i32(band.halo);
     for (var offset = lane.x; offset < LANES + 2u * band.halo; offset += LANES) {
         let x = start + i32(offset);
-        if band.row_scale > 0.0 {
-            let position = density_row(x, y, at.z);
-            let row = u32(position);
-            let first = RATE_START + 2u * at.z * band.tones + row;
-            let next = first + select(0u, 1u, row + 1u < band.tones);
-            let mean = mix(
-                vec2(bitcast<f32>(mean_emulsion[first]), bitcast<f32>(mean_emulsion[first + band.tones])),
-                vec2(bitcast<f32>(mean_emulsion[next]), bitcast<f32>(mean_emulsion[next + band.tones])),
-                fract(position));
-            pair_sites[offset] = vec4(sample_dye(position, x, y, at.z), mean);
-            continue;
-        }
-        let row = site_row(x, y, at.z);
-        pair_sites[offset] = vec4(sample_events(row, x, y, at.z),
-            bitcast<f32>(mean_emulsion[RATE_START + row]),
-            bitcast<f32>(mean_emulsion[RATE_START + row + band.tones]));
+        let position = density_row(x, y, at.z);
+        let row = u32(position);
+        let first = RATE_START + 2u * at.z * band.tones + row;
+        let next = first + select(0u, 1u, row + 1u < band.tones);
+        let mean = mix(
+            vec2(bitcast<f32>(mean_emulsion[first]), bitcast<f32>(mean_emulsion[first + band.tones])),
+            vec2(bitcast<f32>(mean_emulsion[next]), bitcast<f32>(mean_emulsion[next + band.tones])),
+            fract(position));
+        pair_sites[offset] = vec4(sample_dye(position, x, y, at.z), mean);
     }
     workgroupBarrier();
     if at.x >= pitch() {
@@ -308,7 +278,7 @@ fn load_pair(index: u32) -> vec4<f32> {
 }
 
 fn transmitted(density: vec4<f32>, quantize: bool) -> f32 {
-    let light = dot(exp2(-LOG_TWO_OF_TEN * density), vec4(0.25)) * band.base_light;
+    let light = dot(exp2(-LOG_TWO_OF_TEN * density), vec4(0.25));
     return select(light, round(65535.0 * clamp(light, 0.0, 1.0)), quantize);
 }
 

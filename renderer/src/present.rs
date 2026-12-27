@@ -47,8 +47,8 @@ pub struct Photo {
     pub seed: u64,
     pub fit: Image,
     pub detail: Option<Image>,
-    /// The light map, and the adjustments and film model it was made for.
-    pub lens_light: Memo<(Adjust, u32), LensLight>,
+    /// The light map, and the adjustments it was made for.
+    pub lens_light: Memo<Adjust, LensLight>,
 }
 
 impl Photo {
@@ -161,10 +161,9 @@ impl Presenter {
         let bindings = if let Some(photo) = photo {
             let original = view.compare;
             let needs_light = !original && edit.needs_light();
-            let light_key = (edit.adjust, edit.film.film_model);
+            let light_key = edit.adjust;
             if needs_light && photo.lens_light.find(&light_key).is_none() {
-                let light =
-                    pipeline.prepare_lens_light(encoder, &photo.fit, &light_key.0, light_key.1);
+                let light = pipeline.prepare_lens_light(encoder, &photo.fit, &light_key);
                 gpu.mark(encoder, "lens light");
                 photo.lens_light.keep(light_key, light);
             }

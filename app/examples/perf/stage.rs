@@ -49,6 +49,8 @@ pub struct Stage {
     screen: wgpu::Texture,
     photos: Photos,
     photo: Option<Photo>,
+    /// The edit of the last frame.
+    shown: Option<grainlegit_renderer::Edit>,
     saving: Option<Saving>,
     probe: Probe,
     pub output: Output,
@@ -94,6 +96,7 @@ impl Stage {
             scene: plain.clone(),
             plain,
             screen,
+            shown: None,
             photos: Photos::default(),
             photo: None,
             saving: None,
@@ -196,7 +199,9 @@ impl Stage {
     /// Develops and paints the scene, whose grain has to come out like this.
     pub fn frame(&mut self, wanted: Grain) -> Result<(), String> {
         let grain = self.engine.develop(&self.scene, wanted == Grain::Live)?;
-        if grain != wanted {
+        // A step that only changes the print has exact grain at once.
+        let repeated = self.shown.replace(self.scene.edit) == Some(self.scene.edit);
+        if grain != wanted && (wanted == Grain::Exact || repeated) {
             return Err(format!(
                 "The frame has {grain:?} grain instead of {wanted:?}. Did the step repeat the edit \
                  of the one before it?"
