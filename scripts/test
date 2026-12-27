@@ -1,0 +1,39 @@
+#!/bin/sh
+# Runs every check that needs no phone. Builds once, also the bench of scripts/perf, whose errors
+# nothing else would show, and then runs the suites side by side.
+# Arguments go to all suites, such as the name of a test: scripts/test wrinkle
+set -eu
+cd "$(dirname "$0")/.."
+cargo fmt --check
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+if ! cargo test --locked --workspace --all-targets --features grainlegit-renderer/tune --no-run 2> "$logs/build"; then
+    cat "$logs/build"
+    exit 1
+fi
+sed -n 's/.*Executable.*(\(.*\))$/\1/p' "$logs/build" > "$logs/programs"
+number=0
+while read -r program; do
+    number=$((number + 1))
+    # Tests look for files beside their own package.
+    case $program in *renderer*) folder=renderer ;; *) folder=app ;; esac
+    path=$PWD/$program
+    (cd "$folder" && "$path" "$@" > "$logs/$number.log" 2>&1; echo $? > "$logs/$number.code") &
+done < "$logs/programs"
+wait
+failed=0
+for code in "$logs"/*.code; do
+    log=${code%.code}.log
+    if [ "$(cat "$code")" -ne 0 ]; then
+        failed=1
+        cat "$log"
+    else
+        grep '^test result' "$log" || true
+    fi
+done
+[ "$number" -gt 0 ] || { echo "No tests were built"; exit 1; }
+if [ "$failed" -eq 0 ] && [ $# -gt 0 ] && ! grep -q '^test result: .* [1-9][0-9]* passed' "$logs"/*.log; then
+    echo "No test ran for: $*"
+    exit 1
+fi
+exit "$failed"

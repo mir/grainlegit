@@ -249,8 +249,7 @@ pub struct Params {
     pub seed: [u32; 2],
     clouds: [f32; 4],
     open: f32,
-    wrinkles: f32,
-    padding: [f32; 2],
+    padding: [f32; 3],
 }
 
 /// Deviation of what a pixel shows, for a pixel of this many threads. A square pixel lets some
@@ -492,7 +491,6 @@ impl Cloth {
             gap: self.gap as f32,
             bands: self.bands.map(|band| band as f32),
             open: self.open.unwrap_or(0.0) as f32,
-            wrinkles: self.wrinkles as f32,
             ..Params::zeroed()
         };
         if let Some(knots) = self.knots {

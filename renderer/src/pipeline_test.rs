@@ -15,9 +15,22 @@ const SEED: u64 = 457;
 /// Fails with where and how much two images differ, instead of all their bytes.
 #[track_caller]
 fn assert_same(actual: &[u8], expected: &[u8], width: u32, channels: usize, what: &str) {
+    assert_close(actual, expected, 0, width, channels, what);
+}
+
+/// The same for images whose values may be this far apart.
+#[track_caller]
+fn assert_close(
+    actual: &[u8],
+    expected: &[u8],
+    allowed: u8,
+    width: u32,
+    channels: usize,
+    what: &str,
+) {
     assert_eq!(actual.len(), expected.len(), "{what}: the sizes differ");
     let apart = |i: usize| actual[i].abs_diff(expected[i]);
-    let different: Vec<usize> = (0..actual.len()).filter(|&i| apart(i) > 0).collect();
+    let different: Vec<usize> = (0..actual.len()).filter(|&i| apart(i) > allowed).collect();
     let Some(&first) = different.first() else {
         return;
     };
@@ -1099,7 +1112,14 @@ fn looks_the_same_when_made(id: &str, making: Making) {
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        printer.make_sheet(gpu, &mut encoder, extent, &sheet.recipe, &view);
+        printer.make_sheet(
+            gpu,
+            &mut encoder,
+            extent,
+            &sheet.recipe,
+            &printer.still(gpu),
+            &view,
+        );
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -1467,6 +1487,133 @@ fn only_cloth_wrinkles() {
     }
 }
 
+/// A print of a grey photo with one dark side, from `edge` on.
+fn sided(film: &Pipeline, edit: &Edit, size: [u32; 2], edge: u32) -> ([u32; 2], Vec<u8>) {
+    let photo = flat(size, |x, _| if x < edge { [40; 3] } else { [190; 3] });
+    let mut image = film.upload(size, [0, 0], size[0] * 4, &photo).unwrap();
+    let framed @ [width, height] = edit.framed(size);
+    let whole = [0, 0, width, height];
+    let rgb = film.read_rgb(&mut image, edit, size, SEED, whole, None);
+    (framed, rgb.unwrap())
+}
+
+#[test]
+fn a_shift_moves_the_picture_with_its_sheet() {
+    let film = metal();
+    // Half a millimetre to a pixel.
+    let size = [508, 300];
+    let sides = |push: f64| {
+        let mut edit = mounted("gloss", 0, 0.0);
+        edit.mount.tears = 0;
+        edit.mount.push = push;
+        let ([width, height], rgb) = sided(&film, &edit, size, 200);
+        let row = |x: u32| f64::from(rgb[((height / 2 * width + x) * 3 + 1) as usize]);
+        // The left side of the sheet, of the picture, and of its bright part.
+        let after = |first: u32, bright: bool| {
+            let found = (first..width).find(|&x| (row(x) > 100.0) == bright);
+            f64::from(found.unwrap())
+        };
+        let picture = after(edit.inset(size) - 12, false);
+        [picture, after(picture as u32, true)]
+    };
+    let [still, moved] = [0.0, 3.0].map(sides);
+    for (still, moved) in still.into_iter().zip(moved) {
+        assert!((still - moved - 6.0).abs() <= 1.0, "{still} {moved}");
+    }
+}
+
+#[test]
+fn wrinkles_and_folds_bend_straight_lines() {
+    let film = metal();
+    let size = [508, 380];
+    // How far the edge in each row is from where the photo has it, in pixels.
+    let strays = |id: &str, folds: u32, wrinkles: f64| {
+        let mut edit = mounted(id, folds, 0.0);
+        edit.mount.tears = 0;
+        edit.mount.dust = 0.0;
+        edit.film.print.making.wrinkles = wrinkles;
+        let ([width, _], rgb) = sided(&film, &edit, size, 200);
+        let inset = edit.inset(size);
+        let rows = (inset + 20..inset + size[1] - 20).map(|y| {
+            let bright = |x: &u32| rgb[((y * width + x) * 3 + 1) as usize] > 110;
+            let edge = (inset + 150..inset + 250).find(bright).unwrap();
+            (f64::from(edge) - f64::from(inset + 200)).abs()
+        });
+        let far: Vec<f64> = rows.collect();
+        let most = far.iter().copied().fold(0.0, f64::max);
+        (most, far.iter().sum::<f64>() / far.len() as f64)
+    };
+    assert!(strays("gloss", 0, 1.0).0 <= 1.0);
+    assert!(strays("cotton", 0, 0.0).0 <= 2.0);
+    assert!(strays("gloss", 2, 1.0).0 >= 2.0);
+    let [usual, crumpled] = [1.0, 3.0].map(|wrinkles| strays("cotton", 0, wrinkles));
+    assert!(
+        usual.0 >= 2.0 && crumpled.1 > 1.3 * usual.1,
+        "{usual:?} {crumpled:?}"
+    );
+    // Never further than a tile brings along.
+    let mut edit = mounted("cotton", 0, 0.0);
+    edit.film.print.making.wrinkles = 3.0;
+    assert!(crumpled.0 <= f64::from(edit.moves(size)));
+}
+
+#[test]
+fn a_print_without_a_border_has_no_gap_at_its_sides() {
+    let film = metal();
+    let size = [508, 380];
+    for (id, folds) in [("cotton", 2), ("wool", 0), ("fibre", 2), ("platinum", 3)] {
+        let mut edit = mounted(id, folds, 0.0);
+        edit.mount = crate::Mount {
+            border: 0.0,
+            tears: 0,
+            lit: true,
+            dust: 0.0,
+            handling: 0.0,
+            ..edit.mount
+        };
+        edit.film.print.making.wrinkles = 3.0;
+        // All dark, so white paper would show.
+        let ([width, height], rgb) = sided(&film, &edit, size, size[0]);
+        let side = |x: u32, y: u32| x < 3 || y < 3 || x >= width - 3 || y >= height - 3;
+        let pixels = (0..width * height).filter(|at| side(at % width, at / width));
+        let most = pixels.map(|at| rgb[at as usize * 3 + 1]).max().unwrap();
+        assert!(most < 150, "{id}: {most}");
+    }
+}
+
+#[test]
+fn grain_stays_even_where_a_print_moves() {
+    let film = metal();
+    let size = [800, 600];
+    let grain = |push: f64| {
+        let mut edit = filmed("portra-400");
+        edit.film.print.paper = place("gloss");
+        edit.mount = crate::Mount {
+            border: 10.0,
+            lit: true,
+            dust: 0.0,
+            handling: 0.0,
+            push,
+            ..Default::default()
+        };
+        let ([width, _], rgb) = sided(&film, &edit, size, 0);
+        let inset = edit.inset(size);
+        let at =
+            |x: u32, y: u32| f64::from(rgb[(((inset + y) * width + inset + x) * 3 + 1) as usize]);
+        // Between neighbours, so that the light of the lamp does not count.
+        let steps = (200..400).flat_map(|y| (200..500).map(move |x| (x, y)));
+        let squares: f64 = steps.map(|(x, y)| (at(x + 1, y) - at(x, y)).powi(2)).sum();
+        (squares / 60_000.0).sqrt()
+    };
+    let pixel = 254.0 / 800.0;
+    let whole = grain(3.0 * pixel);
+    for part in [3.25, 3.5, 3.75] {
+        let share = grain(part * pixel) / whole;
+        println!("{part}: {share:.3}");
+        assert!((0.75..1.2).contains(&share), "{part}: {share}");
+    }
+}
+
 /// Run with `--release --nocapture`. How long a print takes, with and without a new sheet.
 #[test]
 #[ignore = "a measurement"]
@@ -1489,7 +1636,14 @@ fn time_sheets() {
             .map(|_| {
                 let start = std::time::Instant::now();
                 let mut encoder = film.gpu.device.create_command_encoder(&Default::default());
-                printer.make_sheet(&film.gpu, &mut encoder, extent, &sheet.recipe, &view);
+                printer.make_sheet(
+                    &film.gpu,
+                    &mut encoder,
+                    extent,
+                    &sheet.recipe,
+                    &printer.still(&film.gpu),
+                    &view,
+                );
                 film.gpu.finish(encoder).unwrap();
                 let wait = wgpu::PollType::wait_indefinitely();
                 film.gpu.device.poll(wait).unwrap();
@@ -1954,7 +2108,9 @@ fn a_tile_shows_the_same_sheet_as_the_whole_print() {
         ("linen", 2),
         ("wool", 0),
     ] {
-        let edit = mounted(id, folds, 0.8);
+        let mut edit = mounted(id, folds, 0.8);
+        // Crumpled, so that a tile has to look far beside itself.
+        edit.film.print.making.wrinkles = 3.0;
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
         let [width, height] = edit.framed(size);
         let whole = film
@@ -2005,7 +2161,9 @@ fn a_tile_shows_the_same_sheet_as_the_whole_print() {
             })
             .copied()
             .collect();
-        assert_same(&tile, &expected, area[2], 3, id);
+        // A GPU reads between pixels with few digits, which a tile may round differently.
+        let allowed = u8::from(edit.moves(size) > 0);
+        assert_close(&tile, &expected, allowed, area[2], 3, id);
     }
 }
 

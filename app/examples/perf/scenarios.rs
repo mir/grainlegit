@@ -237,6 +237,28 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
     Scenario {
+        name: "fold-width-slider",
+        live: true,
+        about: "a live frame on fibre paper folded twice, while its folds get wider and move the print",
+        step: |stage, step| {
+            mount(stage, "fibre", 2);
+            stage.scene.edit.mount.thickness = 0.3 + 2.0 * spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
+        name: "wrinkled-slider",
+        live: true,
+        about: "a live frame on wrinkled linen while exposure moves",
+        step: |stage, step| {
+            mount(stage, "linen", 0);
+            stage.scene.edit.film.negative.exposure = spread(step);
+            stage.frame(Grain::Live)
+        },
+        ..USUAL
+    },
+    Scenario {
         name: "exact",
         about: "the exact frame after a slider stops",
         step: |stage, step| {
@@ -250,6 +272,18 @@ pub const ALL: &[Scenario] = &[
         about: "a tile of a 50 MP photo that is being saved",
         prepare: |stage| {
             stage.open(LARGE)?;
+            stage.start_export()
+        },
+        step: |stage, step| stage.tile(step),
+        ..USUAL
+    },
+    Scenario {
+        name: "wrinkled-tile",
+        about: "the same on crumpled linen, which needs more of the photo around a tile",
+        prepare: |stage| {
+            stage.open(LARGE)?;
+            mount(stage, "linen", 0);
+            stage.scene.edit.film.print.making.wrinkles = 3.0;
             stage.start_export()
         },
         step: |stage, step| stage.tile(step),
