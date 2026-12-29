@@ -32,6 +32,12 @@ impl Spring {
         self.target = target;
     }
 
+    /// Moves along with something, however far it still has to go.
+    pub fn shift(&mut self, delta: f32) {
+        self.value += delta;
+        self.target += delta;
+    }
+
     /// `small` is a distance too short to see.
     pub fn step(&mut self, seconds: f32, small: f32) {
         const STEP: f32 = 0.001;
@@ -70,12 +76,15 @@ impl Scroll {
         self.velocity = 0.0;
     }
 
-    pub fn step(&mut self, seconds: f32, small: f32) {
+    /// While a finger drags it (`held`), only the finger moves it, and the speed is for the throw.
+    pub fn step(&mut self, seconds: f32, small: f32, held: bool) {
         if self.velocity == 0.0 {
             // The limit may still be unknown, and the layout keeps to it.
             return;
         }
-        self.offset = (self.offset + self.velocity * seconds).clamp(0.0, self.limit);
+        if !held {
+            self.offset = (self.offset + self.velocity * seconds).clamp(0.0, self.limit);
+        }
         self.velocity *= (-3.0 * seconds).exp();
         if self.velocity.abs() < 20.0 * small || self.offset == 0.0 || self.offset == self.limit {
             self.velocity = 0.0;
@@ -107,7 +116,7 @@ mod tests {
         scroll.drag(-30.0, 0.008);
         for _ in 0..600 {
             spring.step(0.008, 0.1);
-            scroll.step(0.008, 0.1);
+            scroll.step(0.008, 0.1, false);
         }
         assert!(!spring.moving() && spring.value == 100.0);
         assert!(!scroll.moving() && scroll.offset > 500.0);
