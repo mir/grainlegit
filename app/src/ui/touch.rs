@@ -140,6 +140,11 @@ impl Ui {
         if matches!(self.gesture, Gesture::Tabs(_)) {
             self.tab.target = self.state.panel() as usize as f32;
         }
+        match self.gesture {
+            Gesture::Row(row) => self.rows[row].hold(),
+            Gesture::List => self.scroller().hold(),
+            _ => {}
+        }
         self.gallery.end_sweep();
         self.gallery.end_jump();
         self.sheet.target = 0.0;
@@ -407,14 +412,16 @@ impl Ui {
                         list,
                     },
                 };
+                // What went beyond the slop already counts, or the content would stay behind.
+                let start = [0, 1].map(|i| {
+                    let beyond = total[i] - total[i].clamp(-slop, slop);
+                    beyond.clamp(-step[i].abs(), step[i].abs())
+                });
+                self.scrolled(start, seconds);
             }
-            Gesture::Row(row) => self.rows[row].drag(step[0], seconds),
-            Gesture::List => self.scroller().drag(step[1], seconds),
+            Gesture::Row(_) | Gesture::List | Gesture::Sheet => self.scrolled(step, seconds),
             Gesture::Sweep => self.haptics.extend(self.gallery.sweep(finger.at)),
             Gesture::Bar => self.gallery.jump(finger.at[1]),
-            Gesture::Sheet => {
-                self.sheet.jump((self.sheet.value + step[1]).max(0.0));
-            }
             Gesture::Ruler { .. } if far && !sideways => self.gesture = Gesture::None,
             Gesture::Ruler { ruler, .. } if far => {
                 self.gesture = Gesture::Slide(ruler);
@@ -428,7 +435,13 @@ impl Ui {
             Gesture::Tabs(rect) if far || self.tab.target.fract() != 0.0 => {
                 let count = Panel::ALL.len() as f32;
                 let share = (finger.at[0] - rect.x) / rect.width * count - 0.5;
-                self.tab.target = share.clamp(0.0, count - 1.0) + 1e-4;
+                let target = share.clamp(0.0, count - 1.0) + 1e-4;
+                if self.tab.target.fract() == 0.0 {
+                    // It glides to the finger, and from then on goes along with it.
+                    self.tab.target = target;
+                } else {
+                    self.tab.shift(target - self.tab.target);
+                }
             }
             Gesture::Curve { rect, point, from } => {
                 if let Some(Mode::Curves { points, channel }) = &mut self.state.mode {
@@ -471,6 +484,16 @@ impl Ui {
             Gesture::Reframe(hold) if far || hold.moving || self.fingers.len() > 1 => {
                 self.reframe(hold);
             }
+            _ => {}
+        }
+    }
+
+    /// Moves what a finger scrolls or pulls by as much as the finger.
+    fn scrolled(&mut self, step: [f32; 2], seconds: f32) {
+        match self.gesture {
+            Gesture::Row(row) => self.rows[row].drag(step[0], seconds),
+            Gesture::List => self.scroller().drag(step[1], seconds),
+            Gesture::Sheet => self.sheet.jump((self.sheet.value + step[1]).max(0.0)),
             _ => {}
         }
     }
@@ -649,12 +672,13 @@ impl Ui {
         let seconds = ((time - last) as f32).clamp(0.0, 0.05);
         self.now = self.now.max(time);
         let pixel = 0.25;
-        for row in &mut self.rows {
-            row.step(seconds, pixel);
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            row.step(seconds, pixel, self.gesture == Gesture::Row(index));
         }
-        self.list.step(seconds, pixel);
+        let held = self.gesture == Gesture::List;
+        self.list.step(seconds, pixel, held);
         if self.browsing() {
-            self.haptics.extend(self.gallery.step(seconds, pixel));
+            self.haptics.extend(self.gallery.step(seconds, pixel, held));
         }
         if self.waits_for_long_press()
             && let Some(finger) = self.fingers.first().copied()
@@ -714,6 +738,7 @@ impl Ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Screen;
 
     #[test]
     fn a_tap_opens_a_photo_once_the_gallery_looks_still() {
@@ -748,6 +773,104 @@ mod tests {
         assert!(step > 5.0 && !opened, "a fast list only stops: {step}");
         let (step, opened) = tapped(1.5);
         assert!(step > 0.0 && step < 1.0 && opened, "it looks still: {step}");
+    }
+
+    /// Drags a finger over a target with a frame after each move, then rests it for some frames.
+    /// Returns the screen after each frame, and how far the finger then was beyond the slop.
+    fn dragged<T>(
+        ui: &mut Ui,
+        target: Target,
+        way: [f32; 2],
+        read: impl Fn(&Ui) -> T,
+    ) -> Vec<(T, f32)> {
+        let start = [500.0, 1000.0];
+        ui.targets = vec![(Rect::new(0.0, 0.0, 1000.0, 2000.0), target)];
+        ui.touch(Touch::Down, 1, start, 1.0);
+        ui.tick(1.0);
+        let mut seen = Vec::new();
+        for frame in 1..=40 {
+            let time = 1.0 + f64::from(frame) * 0.008;
+            // Faster and slower, and then at rest.
+            let distance = [7.0, 40.0, 90.0, 95.0, 180.0, 300.0][(frame as usize - 1).min(5)];
+            if frame <= 6 {
+                let at = [0, 1].map(|i| start[i] + way[i] * distance);
+                ui.touch(Touch::Move, 1, at, time - 0.002);
+            }
+            ui.tick(time);
+            seen.push((read(ui), (distance - SLOP * ui.density).max(0.0)));
+        }
+        seen
+    }
+
+    #[test]
+    fn what_scrolls_stays_under_the_finger() {
+        let near = |seen: Vec<(f32, f32)>| {
+            for (moved, finger) in seen {
+                assert!((moved - finger).abs() < 0.01, "{moved} for {finger}");
+            }
+        };
+        let mut ui = Ui::default();
+        ui.screen = Screen::Editor([100; 2]);
+        ui.density = 3.0;
+        ui.rows[0].limit = 1e4;
+        ui.list.limit = 1e4;
+        near(dragged(&mut ui, Target::Row(0), [-1.0, 0.0], |ui| {
+            ui.rows[0].offset
+        }));
+        // A finger that Android takes away throws nothing.
+        ui.touch(Touch::Cancel, 1, [0.0; 2], 2.0);
+        assert!(!ui.rows[0].moving());
+
+        let mut ui = Ui::default();
+        ui.screen = Screen::Editor([100; 2]);
+        ui.density = 3.0;
+        ui.list.limit = 1e4;
+        near(dragged(&mut ui, Target::List, [0.0, -1.0], |ui| {
+            ui.list.offset
+        }));
+
+        let mut ui = Ui::default();
+        ui.screen = Screen::Editor([100; 2]);
+        ui.density = 3.0;
+        near(dragged(&mut ui, Target::Sheet, [0.0, 1.0], |ui| {
+            ui.sheet.value
+        }));
+
+        let mut ui = Ui::default();
+        ui.density = 3.0;
+        ui.browse();
+        ui.gallery.scroll.limit = 1e4;
+        near(dragged(&mut ui, Target::List, [0.0, -1.0], |ui| {
+            ui.gallery.scroll.offset
+        }));
+    }
+
+    #[test]
+    fn the_tab_goes_along_with_the_finger() {
+        let mut ui = Ui::default();
+        ui.screen = Screen::Editor([100; 2]);
+        let bar = Rect::new(0.0, 0.0, 600.0, 100.0);
+        ui.targets = vec![(bar, Target::Tabs(bar))];
+        ui.tab.jump(0.0);
+        ui.touch(Touch::Down, 1, [50.0, 50.0], 1.0);
+        ui.tick(1.0);
+        let mut time = 1.0;
+        // Reaches the finger first.
+        for frame in 0..100 {
+            time += 0.008;
+            if frame == 0 {
+                ui.touch(Touch::Move, 1, [80.0, 50.0], time);
+            }
+            ui.tick(time);
+        }
+        for step in 1..=10 {
+            time += 0.008;
+            let x = 80.0 + 30.0 * step as f32;
+            ui.touch(Touch::Move, 1, [x, 50.0], time);
+            ui.tick(time);
+            let middle = (ui.tab.value + 0.5) * 100.0;
+            assert!((middle - x).abs() < 0.5, "{middle} for {x}");
+        }
     }
 
     #[test]

@@ -397,8 +397,9 @@ impl Gallery {
         self.jumping = false;
     }
 
-    pub fn step(&mut self, seconds: f32, small: f32) -> Option<Haptic> {
-        self.scroll.step(seconds, small);
+    /// `held` is whether a finger drags the photos.
+    pub fn step(&mut self, seconds: f32, small: f32, held: bool) -> Option<Haptic> {
+        self.scroll.step(seconds, small, held);
         let offset = self.scroll.offset;
         self.rest += seconds;
         if std::mem::replace(&mut self.last, offset) != offset || self.jumping {
