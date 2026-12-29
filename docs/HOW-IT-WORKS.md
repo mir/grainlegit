@@ -16,7 +16,7 @@ This page follows a photo through the app: what each step imitates, which number
 ## The path of a photo
 
 <p align="center">
-  <b>Photo</b> → Adjust → Lens → Negative → Grain → Enlarger → Paper → <b>JPEG</b>
+  <b>Photo</b> → Adjust → Lens → Negative → Grain → Enlarger → Paper → <b>JPEG or PNG</b>
 </p>
 
 The order matters, and it is the order of a real camera and darkroom. The lens blurs the light *before* it reaches the film, so grain stays crisp in a soft corner. The paper comes *after* the grain, so the grain is printed with the picture and fades with it.
@@ -244,9 +244,9 @@ Each material has its own controls for how it was made. At 1× it is an ordinary
 
 ![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a clean cut edge with a rubbed spot, dust and a few hairs. Platinum has a soft, ragged edge and a gently bent corner. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](readme/lamp-corners.webp)
 
-A print is an object, and it can look like one. **Border** in the Table tab leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow on what it lies on. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Most looks come with a border, at the middle of the slider. Vivid, Cinema and Portrait are cut to the picture. At zero, all of this is off: the picture has no edge and no table, and folds only show inside it.
+A print is an object, and it can look like one. **Border** in the Table tab leaves some of the sheet bare around the picture, and shows the sheet's edge and its shadow. Nothing is quite straight: the picture sits a little off the middle, and the sheet a little askew. Most looks come with a border, at the middle of the slider. Vivid, Cinema and Portrait are cut to the picture. At zero, all of this is off: the picture has no edge and no shadow, and folds only show inside it.
 
-A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts off the table. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. **Dust & scratches** and **Wear marks** set how much there is. Each look has its own amount, and some have none. Prints that you saved before keep their old light until you tap **Older light**.
+A warm lamp stands beside every print, a little above it on the left. It brings out the texture of the sheet, and the sheet throws a soft shadow that is wider where a corner lifts. There is some dust and a few hairs, and the print looks as if it was carried around. What that does depends on the material. Glossy paper mirrors the window and shows fine scratches. Matte paper hides most of both. The coating of fibre paper cracks where a corner was bent. Platinum paper has no coating to scratch, and cloth neither scratches nor keeps a bent corner, but hairs cling to it, most of all to wool. All of it is generated, not taken from a picture, so no two photos have the same. **Dust & scratches** and **Wear marks** set how much there is. Each look has its own amount, and some have none. Prints that you saved before keep their old light until you tap **Older light**.
 
 What the edge looks like depends on the sheet:
 
@@ -267,16 +267,7 @@ While you move **Border**, a small picture shows a corner of the sheet, with a t
 
 **Border style** shows how the print was made. On fibre paper, it is the black line of a film carrier that was filed open, so that light passed the clear film around the picture. On platinum paper, it is the strokes of the brush that coated the sheet.
 
-**Behind** is the table that the print lies on. It is off-white at first.
-
-| Control | What it does |
-| --- | --- |
-| **Brightness** | From black to white. |
-| **Temperature** | From a cool grey over a plain one to a warm one. |
-| **Colour** | How much colour is in it, from none to a strong paint. |
-| **Hue** | Which colour that is. It waits until there is some **Colour**. |
-
-The slider shows the colours that you can get. Like the border, the table stays when you choose another look.
+There is nothing under the print but its shadow. The editor shows it on its own dark grey, and a print with a border or a fold is saved as a PNG whose background is clear, so it can lie on anything. A PNG of a grainy photo is several times larger than a JPEG. Everything else is saved as a JPEG.
 
 **Folds** has a fold in half, one in quarters, and a random diagonal one, which mostly takes off a corner. Choose the same fold again to get another one. Every sheet but wool can be folded. A folded print does not lie flat again, so lines have a slight kink at the fold.
 

@@ -1,4 +1,4 @@
-// Dust and hairs, which lie on the sheet and beside it, and throw small shadows. A layer; see
+// Dust and hairs, which lie on the sheet, and throw small shadows. A layer; see
 // layers.rs.
 
 // One speck of a grid of cells, if there is one here: its cover, and how pale it is.
@@ -52,6 +52,7 @@ fn fluff(p: vec2<f32>) -> vec2<f32> {
 
 fn add_dust(at: Spot, below: Stack) -> Stack {
     var stack = below;
+    if stack.cover <= 0.0 { return stack; }
     let to_lamp = lamp.to_lamp;
     let speck = fluff(at.e);
     let shade = 1.0 - (0.41 - 0.6 * lamp.touch.w * at.cover) * fluff(at.e + 0.16 * to_lamp).x * (1.0 - speck.x);
@@ -59,6 +60,6 @@ fn add_dust(at: Spot, below: Stack) -> Stack {
     let there_ = (0.88 - lamp.touch.w * at.cover) * speck.x;
     let dust = mix(vec3(0.05, 0.045, 0.04), vec3(0.74, 0.72, 0.68), speck.y) * (0.39 + 0.73 * (at.room + at.strength * at.key));
     stack.scale *= shade * (1.0 - there_);
-    stack.add = mix(stack.add * shade, dust, there_);
+    stack.add = mix(stack.add * shade, stack.cover * dust, there_);
     return stack;
 }

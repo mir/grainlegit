@@ -6,7 +6,7 @@ use super::gpu::{Message, PageJob, reader};
 use super::media::{self, Android};
 use super::{Job, log, worker};
 use crate::edit::{Edit, Tool};
-use crate::export::{Buffered, Job as ExportJob};
+use crate::export::{Buffered, Format, Job as ExportJob};
 use crate::gallery::{Access, Shot, Wanted};
 use crate::geometry::Layout;
 use crate::painter::PAGES;
@@ -681,7 +681,11 @@ impl App {
         let _ = self.renderer.send(Message::Export(native, geometry, reply));
         let (android, tell) = (self.android.clone(), self.tell.clone());
         let renderer = self.renderer.clone();
-        let path = self.folder.join("export.jpg");
+        let format = Format::of(&native);
+        let path = self
+            .folder
+            .join("export")
+            .with_extension(format.extension());
         let backup = self.folder.join("original.backup");
         let run = move || {
             const GONE: &str = "The renderer stopped";
@@ -705,14 +709,14 @@ impl App {
                 .unwrap_or_else(|_| Err(GONE.into()))
                 .and_then(|()| job.run(&path, &mut render))
                 .and_then(|()| match replace {
-                    None => android.add(&path),
+                    None => android.add(&path, format),
                     Some(id) => {
                         android.keep_details(id, &path)?;
                         // Stopping halfway through writing would leave a broken photo.
                         if cancelled.load(Ordering::Relaxed) {
                             return Err(CANCELLED.into());
                         }
-                        android.replace(id, &path, &backup).map(|()| id)
+                        android.replace(id, &path, format, &backup).map(|()| id)
                     }
                 });
             let _ = renderer.send(Message::EndExport);

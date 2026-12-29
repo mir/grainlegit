@@ -72,7 +72,7 @@ The picture is part of the sheet. Where cloth wrinkles, straight lines bend with
 
 ![The same corner of a print on eight materials, enlarged. Gloss, Cinema, Matte and Fibre have a cut edge with rubbed spots, a bent corner and some dust. Platinum has a soft, ragged edge. Cotton and linen have a fringe, and wool a soft edge. Each throws a shadow to the lower right](docs/readme/lamp-corners.webp)
 
-A warm lamp rakes over the print and brings out its surface. **Border** shows the whole sheet, on a table of any colour. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
+A warm lamp rakes over the print and brings out its surface. **Border** shows the whole sheet with its shadow, and saves it as a PNG with a clear background. Fibre can have the black line of a filed negative carrier, and platinum its brush strokes.
 
 Each material wears in its own way. Gloss mirrors the window and shows every fine scratch, and Matte hides most of both. The coating of Fibre cracks where a corner was bent. Cloth frays, and doesn't scratch.
 

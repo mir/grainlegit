@@ -10,5 +10,9 @@ struct Swatch {
 fn add_swatch(at: Spot, below: Stack) -> Stack {
     if any(at.e < vec2(-swatch.wide)) || any(at.e > vec2(swatch.wide)) { return below; }
     let light = at.room + at.strength * at.key;
-    return Stack(below.scale * swatch.clear, below.add * swatch.clear + (1.0 - swatch.clear) * swatch.colour.rgb * light);
+    var stack = below;
+    stack.scale *= swatch.clear;
+    stack.add = mix(swatch.colour.rgb * light, stack.add, swatch.clear);
+    stack.cover = mix(1.0, stack.cover, swatch.clear);
+    return stack;
 }

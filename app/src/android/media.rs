@@ -1,6 +1,7 @@
 //! Android's photo library and system dialogs, through its Java interface.
 
 use crate::capture;
+use crate::export::Format;
 use crate::gallery::{Access, Shot, square};
 use crate::haptics::Haptic;
 use crate::photo::upright;
@@ -597,14 +598,14 @@ impl Android {
         })
     }
 
-    /// Adds a JPEG to Pictures/Grainlegit, and returns the new photo.
-    pub fn add(&self, jpeg: &Path) -> Result<i64> {
+    /// Adds a file to Pictures/Grainlegit, and returns the new photo.
+    pub fn add(&self, file: &Path, format: Format) -> Result<i64> {
         let time = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
-        let name = format!("Grainlegit_{}.jpg", time.as_millis());
+        let name = format!("Grainlegit_{}.{}", time.as_millis(), format.extension());
         let uri = self.call("create the exported photo", |env, activity| {
             let texts = [
                 ("_display_name", name.as_str()),
-                ("mime_type", "image/jpeg"),
+                ("mime_type", format.mime()),
                 ("relative_path", "Pictures/Grainlegit"),
             ];
             // Others see it only once it is complete.
@@ -623,7 +624,7 @@ impl Android {
             let text = text.l()?.into();
             Ok(String::from(env.get_string(&text)?))
         })?;
-        let written = self.fill(&uri, jpeg);
+        let written = self.fill(&uri, file);
         if written.is_err() {
             let _ = self.call("remove the unfinished photo", |env, activity| {
                 delete(env, activity, &uri)
@@ -634,8 +635,8 @@ impl Android {
         number.ok_or_else(|| format!("Unexpected address {uri}"))
     }
 
-    fn fill(&self, uri: &str, jpeg: &Path) -> Result<()> {
-        write(self.descriptor(uri, "w")?, jpeg)?;
+    fn fill(&self, uri: &str, file: &Path) -> Result<()> {
+        write(self.descriptor(uri, "w")?, file)?;
         self.update(uri, &[], Some(0), "publish the exported photo")
     }
 
@@ -739,8 +740,8 @@ impl Android {
         })
     }
 
-    /// Copies the date, place and camera settings of a photo to the JPEG that will replace it, so
-    /// that it keeps its spot in the gallery.
+    /// Copies the date, place and camera settings of a photo to the file that will replace it, so
+    /// that it keeps its spot in the gallery. A PNG does not get the lens.
     pub fn keep_details(&self, id: i64, jpeg: &Path) -> Result<()> {
         let source = self.original(id)?;
         let (_, _, time) = self.row(id)?;
@@ -820,6 +821,9 @@ impl Android {
         if start.starts_with(&[0xff, 0xd8]) {
             return Ok(capture::exif(&start).map(|range| start[range].to_vec()));
         }
+        if start.starts_with(b"\x89PNG") {
+            return Ok(None);
+        }
         // Where Android finds it in a HEIF photo.
         let place = self.call("find the details of the photo", |env, _| {
             const OFFSET: i32 = 33;
@@ -863,7 +867,7 @@ impl Android {
     }
 
     /// Overwrites a photo, and puts the original back if that fails. `backup` holds it meanwhile.
-    pub fn replace(&self, id: i64, jpeg: &Path, backup: &Path) -> Result<()> {
+    pub fn replace(&self, id: i64, file: &Path, format: Format, backup: &Path) -> Result<()> {
         const RENAME: &str = "rename the original photo";
         let uri = uri(id);
         let (name, mime, _) = self.row(id)?;
@@ -876,8 +880,8 @@ impl Android {
             let _ = std::fs::remove_file(backup);
             return Err(format!("Could not back up the original photo: {error}"));
         }
-        // A HEIF photo becomes a JPEG, so its extension has to follow.
-        let renamed = mime != "image/jpeg";
+        // Its type may change, and then its extension has to follow.
+        let renamed = mime != format.mime();
         let rename = |name: &str, mime: &str| {
             let texts = [("_display_name", name), ("mime_type", mime)];
             self.update(&uri, &texts, None, RENAME)
@@ -887,12 +891,12 @@ impl Android {
             let stem = name
                 .rsplit_once('.')
                 .map_or(name.as_str(), |(stem, _)| stem);
-            if let Err(error) = rename(&format!("{stem}.jpg"), "image/jpeg") {
+            if let Err(error) = rename(&format!("{stem}.{}", format.extension()), format.mime()) {
                 let _ = std::fs::remove_file(backup);
                 return Err(error);
             }
         }
-        let result = write(jpeg).map_err(|error| {
+        let result = write(file).map_err(|error| {
             let restored = write(backup).and_then(|()| match renamed {
                 true => rename(&name, &mime),
                 false => Ok(()),

@@ -711,7 +711,7 @@ impl Film {
         })
     }
 
-    /// Renders a part of an export as RGB pixels.
+    /// Renders a part of an export as RGBA pixels, whose colours are not multiplied with alpha.
     pub fn tile(&self, export: &Export, tile: &Tile) -> Result<Vec<u8>, String> {
         let base = tile
             .pixels
@@ -744,7 +744,7 @@ impl Film {
             .region(image.origin, extent, export.size, image.roomy)
             .map_or(image.origin.map(|v| v as i32), |region| region.origin);
         let [left, top] = [(left, 0), (top, 1)].map(|(at, i)| at as i32 - inset - corner[i]);
-        self.pipeline.read_rgb(
+        self.pipeline.read_rgba(
             &mut image,
             &export.edit,
             export.size,

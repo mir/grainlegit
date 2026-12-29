@@ -4,7 +4,7 @@ use crate::geometry::Geometry;
 use crate::looks::{CLEAN, LOOKS};
 use grainlegit_renderer::{
     AGING, Adjust, Clouds, Edit as Native, FILTERS, FOLDS, Lens, Making, Mount, Negative, PAPERS,
-    Printing, Scan, Settings, Subject, Table, auto_grain_size, negative_stocks,
+    Printing, Scan, Settings, Subject, auto_grain_size, negative_stocks,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -166,10 +166,6 @@ tools! {
     PaperPress "Press" -1.0 1.0 0.0 40 "" false => CloseUp(0.03), Stays;
     PaperCoating "Brushwork" 0.0 3.0 1.0 60 "×" false => CloseUp(0.16), Stays;
     Border "Border" 0.0 20.0 0.0 40 " mm" false as "Width" => Chart(Corner), Grows;
-    TableLight "Table brightness" 0.0 1.0 0.913_725_5 255 "" false as "Brightness" => Photo, Stays;
-    TableWarmth "Table temperature" -1.0 1.0 0.15 40 "" false as "Temperature" => Photo, Stays;
-    TableColour "Table colour" 0.0 1.0 0.0 50 "" false as "Colour" => Photo, Stays;
-    TableHue "Table hue" 0.0 360.0 250.0 72 "°" false as "Hue" => Photo, Stays;
     WearMarks "Wear marks" 0.0 3.0 1.0 60 "×" false => Chart(Corner), Grows;
     Tears "Big tears" 0.0 4.0 1.0 4 "" false => Chart(Tear), Stays;
     TearLength "Tear depth" 0.0 2.0 1.0 40 "×" false => Chart(Tear), Grows;
@@ -233,23 +229,6 @@ fn decimals(value: f32, digits: usize) -> String {
     }
 }
 
-/// What a hue in OKLCh is called.
-fn hue_name(hue: f32) -> &'static str {
-    const NAMES: [(f32, &str); 9] = [
-        (10.0, "Pink"),
-        (40.0, "Red"),
-        (75.0, "Orange"),
-        (115.0, "Yellow"),
-        (165.0, "Green"),
-        (220.0, "Teal"),
-        (275.0, "Blue"),
-        (320.0, "Violet"),
-        (361.0, "Pink"),
-    ];
-    let named = NAMES.iter().find(|(end, _)| hue < *end);
-    named.map_or("Pink", |(_, name)| name)
-}
-
 /// The glow that a lens has at an aperture.
 pub(crate) fn usual_glow(aperture: f32) -> f32 {
     let stops = (aperture / Tool::LensAperture.spec().min).log2();
@@ -266,13 +245,13 @@ impl Tool {
             Tool::GrainTone if value < -0.005 => format!("Shadows {}%", round(-value * 100.0)),
             Tool::GrainTone if value > 0.005 => format!("Highlights {}%", round(value * 100.0)),
             Tool::GrainTone => "Even".into(),
-            Tool::PaperTone | Tool::TableWarmth if value < -0.005 => {
+            Tool::PaperTone if value < -0.005 => {
                 format!("Cool {}%", round(-value * 100.0))
             }
-            Tool::PaperTone | Tool::TableWarmth if value > 0.005 => {
+            Tool::PaperTone if value > 0.005 => {
                 format!("Warm {}%", round(value * 100.0))
             }
-            Tool::PaperTone | Tool::TableWarmth => "Neutral".into(),
+            Tool::PaperTone => "Neutral".into(),
             Tool::PaperBlack if value < -0.005 => format!("Deep {}%", round(-value * 100.0)),
             Tool::PaperBlack if value > 0.005 => format!("Faded {}%", round(value * 100.0)),
             Tool::PaperGloss if value < -0.005 => format!("Matte {}%", round(-value * 100.0)),
@@ -282,18 +261,12 @@ impl Tool {
             Tool::PaperPress if value > 0.005 => format!("Rough {}%", round(value * 100.0)),
             Tool::PaperPress => "As made".into(),
             Tool::Border if value == 0.0 => "Off".into(),
-            Tool::Tears
-            | Tool::Dust
-            | Tool::WearMarks
-            | Tool::BentCorners
-            | Tool::TornEdge
-            | Tool::TableColour
+            Tool::Tears | Tool::Dust | Tool::WearMarks | Tool::BentCorners | Tool::TornEdge
                 if value == 0.0 =>
             {
                 "None".into()
             }
             Tool::Age | Tool::ClothAge if value == 0.0 => "New".into(),
-            Tool::TableHue => format!("{} {}°", hue_name(value), round(value)),
             Tool::Tears => decimals(value, 0),
             Tool::PaperSize | Tool::PaperHumidity => decimals(value, 0) + spec.unit,
             _ if !spec.unit.is_empty() => decimals(value, 1) + spec.unit,
@@ -306,10 +279,6 @@ impl Tool {
         matches!(
             self,
             Tool::Border
-                | Tool::TableLight
-                | Tool::TableWarmth
-                | Tool::TableColour
-                | Tool::TableHue
                 | Tool::WearMarks
                 | Tool::Tears
                 | Tool::TearLength
@@ -763,17 +732,6 @@ impl Edit {
         self.native().framed(frame)
     }
 
-    /// What the print lies on.
-    pub fn table(&self) -> Table {
-        let wide = |tool| f64::from(self.get(tool));
-        Table {
-            light: wide(Tool::TableLight),
-            warmth: wide(Tool::TableWarmth),
-            colour: wide(Tool::TableColour),
-            hue: wide(Tool::TableHue),
-        }
-    }
-
     pub fn native(&self) -> Native {
         let get = |tool| self.get(tool);
         let wide = |tool| f64::from(self.get(tool));
@@ -910,7 +868,6 @@ impl Edit {
             corners: wide(Tool::BentCorners),
             thickness: wide(Tool::FoldThickness),
             wear: wide(Tool::FoldWear),
-            table: self.table(),
             lit: true,
             light: wide(Tool::LampLight),
             dust: wide(Tool::Dust),
@@ -1041,16 +998,6 @@ impl Edit {
         }
         if let Some(gone) = saved["paper"].as_str().and_then(Gone::find) {
             gone.replace(&mut edit);
-        }
-        // There were three tables to choose from: off-white, white and dark.
-        let table = match saved["mounted"]["ground"].as_u64() {
-            Some(1) => Some([1.0, 0.0]),
-            Some(2) => Some([43.0 / 255.0, 0.35]),
-            _ => None,
-        };
-        if let Some([light, warmth]) = table {
-            edit.set(Tool::TableLight, light);
-            edit.set(Tool::TableWarmth, warmth);
         }
         // Prints with a border from before there were big tears stay whole.
         if saved["mounted"]["torn"].is_null() && edit.get(Tool::Border) > 0.0 {
@@ -1306,10 +1253,7 @@ mod tests {
             .with_look(1)
             .with(Tool::Border, 12.0)
             .with(Tool::Tears, 4.0)
-            .with(Tool::FoldWear, 0.8)
-            .with(Tool::TableLight, 0.4)
-            .with(Tool::TableColour, 0.6)
-            .with(Tool::TableHue, 30.0);
+            .with(Tool::FoldWear, 0.8);
         edit.mounted = Mounted {
             exposed: true,
             folds: 2,
@@ -1325,7 +1269,7 @@ mod tests {
         // All of it was set by hand, but for what the look brings by itself.
         let other = edit.with_look(2);
         assert_eq!(other.mounted, edit.mounted);
-        for tool in [Tool::Border, Tool::Tears, Tool::FoldWear, Tool::TableHue] {
+        for tool in [Tool::Border, Tool::Tears, Tool::FoldWear] {
             assert_eq!(other.get(tool), edit.get(tool));
         }
         assert_ne!(other.get(Tool::Dust), edit.get(Tool::Dust));
@@ -1343,21 +1287,6 @@ mod tests {
         let frame = [4000, 3000];
         assert_eq!(Edit::default().framed(frame), frame);
         assert!(edit.framed(frame)[0] > 4000);
-    }
-
-    #[test]
-    fn the_tables_of_older_edits_became_sliders() {
-        let table = |ground: u32| {
-            let mut saved = saved_before(&Edit::plain());
-            saved["mounted"]["ground"] = ground.into();
-            let edit = Edit::restore(&saved).unwrap();
-            assert_eq!(Edit::restore(&edit.save()), Some(edit.clone()));
-            edit.native().mount.table.codes()
-        };
-        let apart = table(0).into_iter().zip(Table::default().codes());
-        assert!(apart.map(|(a, b)| (a - b).abs()).all(|gap| gap < 1e-5));
-        assert_eq!(table(1), [1.0; 3]);
-        assert!(table(2).iter().all(|code| (0.14..0.18).contains(code)));
     }
 
     #[test]

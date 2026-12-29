@@ -30,7 +30,6 @@ pub enum Section {
     Tones,
     Texture,
     Border,
-    Behind,
     Folds,
     Age,
 }
@@ -52,12 +51,7 @@ impl Panel {
             Self::Lens => &[Section::Glass, Section::Edges],
             Self::Film => &[Section::Stock, Section::Grain, Section::Clouds],
             Self::Print => &[Section::Paper, Section::Tones, Section::Texture],
-            Self::Table => &[
-                Section::Border,
-                Section::Behind,
-                Section::Folds,
-                Section::Age,
-            ],
+            Self::Table => &[Section::Border, Section::Folds, Section::Age],
         }
     }
 }
@@ -143,7 +137,7 @@ impl Section {
             Self::Glass | Self::Edges => Panel::Lens,
             Self::Stock | Self::Grain | Self::Clouds => Panel::Film,
             Self::Paper | Self::Tones | Self::Texture => Panel::Print,
-            Self::Border | Self::Behind | Self::Folds | Self::Age => Panel::Table,
+            Self::Border | Self::Folds | Self::Age => Panel::Table,
         }
     }
 
@@ -161,7 +155,6 @@ impl Section {
             Self::Tones => "Tones",
             Self::Texture => "Texture",
             Self::Border => "Border",
-            Self::Behind => "Behind",
             Self::Folds => "Tears & folds",
             Self::Age => "Dust & age",
         }
@@ -176,10 +169,7 @@ impl Section {
         let mono = edit.is_mono();
         let print = edit.native().film.print;
         // Without a sheet, there is nothing to choose but one.
-        let needs_sheet = matches!(
-            self,
-            Self::Texture | Self::Border | Self::Behind | Self::Folds | Self::Age
-        );
+        let needs_sheet = matches!(self, Self::Texture | Self::Border | Self::Folds | Self::Age);
         if needs_sheet && !print.mounts() {
             return vec![list(Sheet::Paper, "Material", paper_name(edit.paper))];
         }
@@ -288,15 +278,6 @@ impl Section {
                 }
                 row
             }
-            Self::Behind => {
-                let shows = border || folded;
-                let mut row: Vec<Control> = [TableLight, TableWarmth, TableColour]
-                    .map(|tool| slider(edit, tool).when(shows))
-                    .into();
-                let coloured = edit.get(TableColour) > 0.0;
-                row.push(slider(edit, TableHue).when(shows && coloured));
-                row
-            }
             Self::Folds => {
                 let torn = border && edit.get(Tears) > 0.0;
                 let reaches = torn && edit.get(TearLength) > 0.0;
@@ -362,10 +343,7 @@ impl Section {
     /// What to say when there is no slider to move.
     pub fn hint(self, edit: &Edit) -> &'static str {
         if edit.native().film.print.mounts() {
-            match self {
-                Self::Behind => "Add a border to see the table",
-                _ => "Choose a fold, or add a border to tear it",
-            }
+            "Choose a fold, or add a border to tear it"
         } else if edit.paper > 0 {
             "The material has no strength"
         } else {
@@ -390,13 +368,8 @@ impl Section {
             Self::Border => reset.mounted.exposed = base.mounted.exposed,
             Self::Folds => reset.mounted.folds = base.mounted.folds,
             Self::Age => reset.mounted.aging = base.mounted.aging,
-            Self::Looks
-            | Self::Glass
-            | Self::Edges
-            | Self::Grain
-            | Self::Tones
-            | Self::Texture
-            | Self::Behind => {}
+            Self::Looks | Self::Glass | Self::Edges | Self::Grain | Self::Tones | Self::Texture => {
+            }
         }
         for control in self.controls(edit) {
             if let Kind::Slider(tool) = control.kind {
@@ -471,7 +444,6 @@ mod tests {
             plain.paper = paper;
             let mut worn = plain.clone().with(Tool::Border, 10.0);
             worn.set(Tool::ClothAge, 0.5);
-            worn.set(Tool::TableColour, 0.5);
             worn.mounted.folds = 1;
             worn.mounted.aging = 2;
             assert_eq!(offered(&plain), offered(&worn), "{paper}");

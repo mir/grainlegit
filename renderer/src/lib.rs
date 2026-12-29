@@ -25,12 +25,12 @@ mod paper;
 mod parts;
 mod pipeline;
 mod plate;
+pub mod png;
 mod present;
 mod printer;
 mod settings;
 mod shifts;
 mod source;
-mod table;
 mod timer;
 pub mod trace;
 pub mod tune;
@@ -55,5 +55,4 @@ pub use present::View;
 pub use settings::{
     Clouds, FILTERS, Filter, Making, Negative, Printing, Scan, Settings, Stock, negative_stocks,
 };
-pub use table::Table;
 pub use white_balance::{Sample, white_balance};

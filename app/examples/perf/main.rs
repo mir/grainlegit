@@ -243,20 +243,19 @@ impl Bench {
                 // What came before must not show.
                 stage.prepare(scenario)?;
                 stage.burst(scenario, first, 1)?;
-                let (size, channels, pixels, file) = stage.picture()?;
+                let (size, pixels, file) = stage.picture()?;
                 let mut hash = DefaultHasher::new();
                 hash.write(&pixels);
                 let pixel_hash = hash.finish();
                 hash.write(file);
                 let failed = |path, error| format!("Could not use {path}: {error}");
-                // Without the transparency of the screen.
-                let rgb: Vec<u8> = match channels {
-                    3 => pixels,
-                    _ => pixels
-                        .chunks_exact(4)
-                        .flat_map(|p| [p[0], p[1], p[2]])
-                        .collect(),
-                };
+                // On black, where it is clear.
+                let rgb: Vec<u8> = pixels
+                    .chunks_exact(4)
+                    .flat_map(|p| {
+                        [0, 1, 2].map(|i| (u32::from(p[i]) * u32::from(p[3]) / 255) as u8)
+                    })
+                    .collect();
                 if let Some(path) = text("file") {
                     std::fs::write(path, &rgb).map_err(|error| failed(path, error))?;
                 }

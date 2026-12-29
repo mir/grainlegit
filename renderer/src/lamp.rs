@@ -32,7 +32,7 @@ pub struct Material {
     waves: f32,
     /// How much its sides rub off.
     rubs: f32,
-    /// How far it stands off the table.
+    /// How far it stands off what it lies on.
     lift: f64,
     /// How many specks and hairs stay on it, and how deep they sink in.
     dust: f64,
@@ -105,7 +105,7 @@ pub const PLATINUM: Material = Material {
     sinks: 0.15,
 };
 
-/// Lies down on the table. Dust falls between its threads, and hairs catch on them.
+/// Lies flat. Dust falls between its threads, and hairs catch on them.
 pub const COTTON: Material = Material {
     relief: 2.5,
     mirror: 0.0,
@@ -146,7 +146,6 @@ pub const WOOL: Material = Material {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Params {
-    ground: [f32; 4],
     core: [f32; 4],
     key: [f32; 4],
     room: [f32; 4],
@@ -163,7 +162,7 @@ pub struct Params {
     /// Its place from the corner of the picture, and its height.
     lamp: [f32; 2],
     high: f32,
-    /// The square of its distance from the side of the table beside it.
+    /// The square of its distance from the side of the image beside it.
     closest: f32,
     lift: f32,
     dust: f32,
@@ -175,7 +174,9 @@ pub struct Params {
     salt: u32,
     /// How much of this light there is.
     pub share: f32,
-    unused: [f32; 2],
+    /// How far the image goes on beside the sheet, in millimetres.
+    margin: f32,
+    unused: f32,
 }
 
 /// How much there is of what happened to a print, 1 for the usual, and of the light on it.
@@ -201,8 +202,8 @@ impl Params {
         wide: f64,
         material: &Material,
         amounts: Amounts,
-        ground: [f32; 4],
         core: [f32; 4],
+        margin: f64,
     ) -> Self {
         // More than 1 fills the places of a grid more than once.
         let often = |usual: f64| (usual.min(1.0) * amounts.dust) as f32;
@@ -230,7 +231,6 @@ impl Params {
         let [red, green, blue] = KEY;
         let [sky_red, sky_green, sky_blue] = ROOM;
         Self {
-            ground,
             core,
             key: [red, green, blue, 0.0],
             room: [sky_red, sky_green, sky_blue, 0.0],
@@ -263,7 +263,8 @@ impl Params {
             turn: dice.between(0.0, std::f64::consts::TAU) as f32,
             salt: dice.bits() as u32,
             share: amounts.light.clamp(0.0, 1.0) as f32,
-            unused: [0.0; 2],
+            margin: margin as f32,
+            unused: 0.0,
         }
     }
 
@@ -296,7 +297,7 @@ mod tests {
                 light: 1.0,
             },
             [0.0; 4],
-            [0.0; 4],
+            7.0,
         )
     }
 

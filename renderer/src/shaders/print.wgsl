@@ -117,8 +117,9 @@ fn developed(log_exposure: vec3<f32>, at: vec2<i32>) -> vec3<f32> {
 }
 
 // What the eye gets from a spot of the print, in sRGB. `density` is what its light passes on
-// average on the way in and out.
-fn view(point: vec2<i32>, density: vec3<f32>) -> vec3<f32> {
+// average on the way in and out. What the print does not cover is clear, and the colour is multiplied
+// with alpha.
+fn view(point: vec2<i32>, density: vec3<f32>) -> vec4<f32> {
     let nodes = f32(textureDimensions(dyes).x);
     let at = (clamp(density * info.dye_scale, vec3(0.0), vec3(1.0)) * (nodes - 1.0) + 0.5) / nodes;
     let root = textureSampleLevel(dyes, between, at, 0.0).rgb;
@@ -144,11 +145,11 @@ fn direct(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(rgb)) { return; }
     let point = vec2<i32>(at.xy);
     if gone(point) {
-        textureStore(rgb, point, vec4(finished(point, vec3(0.0)), 1.0));
+        textureStore(rgb, point, finished(point, vec3(0.0)));
         return;
     }
     let density = coated(point, developed(held(point), vec2<i32>(info.origin) + point));
-    textureStore(rgb, point, vec4(view(point, density), 1.0));
+    textureStore(rgb, point, view(point, density));
 }
 
 @compute @workgroup_size(8, 8)
@@ -180,11 +181,11 @@ fn look(@builtin(global_invocation_id) at: vec3<u32>) {
     if any(at.xy >= textureDimensions(light)) { return; }
     let point = vec2<i32>(at.xy);
     if gone(point) {
-        textureStore(rgb, point, vec4(finished(point, vec3(0.0)), 1.0));
+        textureStore(rgb, point, finished(point, vec3(0.0)));
         return;
     }
     let passed = textureLoad(light, point, 0).rgb * textureLoad(scattered, point, 0).rgb;
-    textureStore(rgb, point, vec4(view(point, -log(max(passed, vec3(1e-6))) / LOG_TEN), 1.0));
+    textureStore(rgb, point, view(point, -log(max(passed, vec3(1e-6))) / LOG_TEN));
 }
 
 struct Spread {

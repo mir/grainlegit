@@ -109,24 +109,25 @@ fn shade(quad: Quad) -> @location(0) vec4<f32> {
     if quad.kind == GLASS {
         return vec4(glass(pixel, side, quad.color, quad.rect.w < 50.0 * screen.density), 1.0) * inside;
     }
+    // Pictures come with colours that are multiplied with alpha.
     if quad.kind == THUMBNAIL {
         let uv = (pixel - quad.rect.xy) / quad.rect.zw * quad.data.xy;
-        color = vec4(textureSampleLevel(thumbnails, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
+        return textureSampleLevel(thumbnails, filtering, uv, i32(quad.data.z), 0.0) * color.a * inside;
     }
     if quad.kind == SWATCH {
         // A quarter of a layer. Its outermost pixels would mix with its neighbours.
         let side = 0.5 * f32(textureDimensions(thumbnails).x);
         let at = clamp((pixel - quad.rect.xy) / quad.rect.zw * side, vec2(0.5), vec2(side - 0.5));
         let uv = 0.5 * (quad.data.xy + at / side);
-        color = vec4(textureSampleLevel(thumbnails, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
+        return textureSampleLevel(thumbnails, filtering, uv, i32(quad.data.z), 0.0) * color.a * inside;
     }
     if quad.kind == PICTURE {
         let uv = (pixel - quad.rect.xy) / quad.rect.zw;
-        color = vec4(textureSampleLevel(pictures, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
+        return textureSampleLevel(pictures, filtering, uv, i32(quad.data.z), 0.0) * color.a * inside;
     }
     if quad.kind == PAGE {
         let uv = (pixel - quad.rect.xy) / quad.rect.zw * quad.data.xy;
-        color = vec4(textureSampleLevel(pages, filtering, uv, i32(quad.data.z), 0.0).rgb, color.a);
+        return textureSampleLevel(pages, filtering, uv, i32(quad.data.z), 0.0) * color.a * inside;
     }
     if quad.kind == RING {
         color.a *= clamp(side.x + quad.sizes.z + 0.5, 0.0, 1.0);

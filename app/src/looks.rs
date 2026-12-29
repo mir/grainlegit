@@ -617,7 +617,6 @@ mod tests {
             (Tool::Dust, 2.0),
             (Tool::Tears, 3.0),
             (Tool::FoldWear, 0.9),
-            (Tool::TableLight, 0.2),
             (Tool::Exposure, 0.5),
         ];
         let mut edit = named("Vivid");
@@ -632,7 +631,7 @@ mod tests {
                 assert_eq!(edit.get(tool), value);
             }
             assert_eq!(edit.get(Tool::PaperStrength), strength);
-            assert_eq!(edit.with(Tool::LookStrength, 1.0).values.len(), 7);
+            assert_eq!(edit.with(Tool::LookStrength, 1.0).values.len(), 6);
         }
         // The next look keeps what is about the print and the photo, but not the lens.
         for look in 0..LOOKS.len() {

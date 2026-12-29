@@ -6,7 +6,6 @@
 // millimetres.
 
 struct Lamp {
-    ground: vec4<f32>,
     core: vec4<f32>,
     key: vec4<f32>,
     room: vec4<f32>,
@@ -33,6 +32,8 @@ struct Lamp {
     salt: u32,
     // How much of this light there is on the sheet.
     share: f32,
+    // How far the image goes on beside the sheet.
+    margin: f32,
 }
 
 @group(0) @binding(5) var<uniform> lamp: Lamp;
@@ -40,8 +41,10 @@ struct Lamp {
 @group(0) @binding(7) var left: texture_2d<f32>;
 // What the light of the picture is multiplied with, and its coating.
 @group(0) @binding(8) var scaled: texture_storage_2d<rgba16float, write>;
-// Light to add, and how much of the sheet is there.
+// Light to add, and how much of the pixel anything covers.
 @group(0) @binding(9) var added: texture_storage_2d<rgba16float, write>;
+// How dark the shadow is where nothing does.
+@group(0) @binding(11) var shaded: texture_storage_2d<rgba8unorm, write>;
 
 // Share of the light that comes from the lamp.
 const SHARE = 0.711;
@@ -108,10 +111,13 @@ struct Spot {
     optics: vec4<f32>,
 }
 
-// What the light of the picture is multiplied with, and what is added to it.
+// What the light of the picture is multiplied with, and what is added to it. Both are only for the
+// share of the pixel that is covered. The rest is clear, but for a shadow.
 struct Stack {
     scale: vec3<f32>,
     add: vec3<f32>,
+    cover: f32,
+    shade: f32,
 }
 
 @compute @workgroup_size(8, 8)
@@ -132,5 +138,6 @@ fn shine(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = Spot(point, e, p, made, state, state.x, depth, mix(1.0, pool, 0.65), key, room, optics_at(point));
     let stack = stacked(at);
     textureStore(scaled, point, vec4(stack.scale, made.w));
-    textureStore(added, point, vec4(stack.add, at.cover));
+    textureStore(added, point, vec4(stack.add, stack.cover));
+    textureStore(shaded, point, vec4(stack.shade, 0.0, 0.0, 1.0));
 }

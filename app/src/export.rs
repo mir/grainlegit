@@ -1,9 +1,10 @@
-//! Renders an edit at full size into a JPEG.
+//! Renders an edit at full size into a JPEG, or into a PNG if parts of it are clear.
 
 use crate::geometry::{Geometry, Layout};
 use crate::photo::{Detail, DetailKey, Source, load_detail};
 use grainlegit_renderer::Edit;
 use grainlegit_renderer::jpeg::{self, CANCELLED};
+use grainlegit_renderer::png;
 use grainlegit_renderer::trace::{span, span_of};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -13,12 +14,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Bytes of finished rows to keep in memory.
-const STRIPE: u32 = 12_000_000;
+const STRIPE: u32 = 16_000_000;
 const TILE: [u32; 2] = [1024, 384];
 
 /// The tiles of a picture (left, top, right, bottom), by rows.
 fn tiles([width, height]: [u32; 2]) -> impl Iterator<Item = [u32; 4]> {
-    let stripe = (STRIPE / (width * 3)).clamp(1, TILE[1]);
+    let stripe = (STRIPE / (width * 4)).clamp(1, TILE[1]);
     (0..height).step_by(stripe as usize).flat_map(move |top| {
         let bottom = (top + stripe).min(height);
         let lefts = (0..width).step_by(TILE[0] as usize);
@@ -134,6 +135,38 @@ fn failed(error: std::io::Error) -> String {
     format!("Could not store the export: {error}")
 }
 
+/// The type of the file that an edit is saved as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Jpeg,
+    /// For a print with a shadow on nothing, since a JPEG can't be clear.
+    Png,
+}
+
+impl Format {
+    pub fn of(edit: &Edit) -> Self {
+        if edit.is_clear() {
+            Self::Png
+        } else {
+            Self::Jpeg
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpg",
+            Self::Png => "png",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+        }
+    }
+}
+
 /// The exported photo, and who follows the work on it.
 pub struct Job<'a> {
     pub source: &'a dyn Source,
@@ -145,8 +178,8 @@ pub struct Job<'a> {
 }
 
 impl Job<'_> {
-    /// Writes the JPEG to `path`, and uses `path`.rows meanwhile. `render` develops a part of the
-    /// frame (left, top, right, bottom) from the pixels around it, as RGB.
+    /// Writes a file of [Format::of] the edit to `path`, and uses `path`.rows meanwhile. `render` develops a part of the
+    /// frame (left, top, right, bottom) from the pixels around it, as RGBA.
     pub fn run(
         &self,
         path: &Path,
@@ -172,7 +205,7 @@ impl Job<'_> {
         let size = self.edit.framed(picture);
         let [width, height] = size;
         if width.max(height) > 65535 {
-            return Err("JPEG dimensions exceed 65535 pixels".into());
+            return Err("The dimensions exceed 65535 pixels".into());
         }
         let xmp = grain_metadata(&self.edit, self.seed, picture[0].max(picture[1]));
         let file = File::create(rows).map_err(failed)?;
@@ -180,6 +213,7 @@ impl Job<'_> {
             rows: Mutex::new(Ok(0)),
             changed: Condvar::new(),
         };
+        let format = Format::of(&self.edit);
         std::thread::scope(|scope| {
             let ending = Ending(&stored);
             let (done, encoded) = channel();
@@ -188,8 +222,12 @@ impl Job<'_> {
                     let _span = span("wait for rows");
                     stored.wait_for(row)
                 };
-                let _span = span("encode JPEG");
-                jpeg::encode(rows, path, width, height, xmp.as_deref(), &wait)
+                let _span = span("encode file");
+                let encode = match format {
+                    Format::Jpeg => jpeg::encode,
+                    Format::Png => png::encode,
+                };
+                encode(rows, path, width, height, xmp.as_deref(), &wait)
             };
             std::thread::Builder::new()
                 .name("encoder".into())
@@ -243,14 +281,14 @@ impl Job<'_> {
                 .name("reader".into())
                 .spawn_scoped(scope, read)
                 .map_err(|error| error.to_string())?;
-            let mut rgb = Vec::new();
+            let mut rgba = Vec::new();
             for inner in tiles(size) {
                 let [left, top, right, bottom] = inner;
                 if (self.cancelled)() {
                     return Err(CANCELLED.into());
                 }
                 if left == 0 {
-                    rgb = vec![0; width as usize * (bottom - top) as usize * 3];
+                    rgba = vec![0; width as usize * (bottom - top) as usize * 4];
                 }
                 let reading = span("wait for photo");
                 let detail = details
@@ -260,14 +298,14 @@ impl Job<'_> {
                 let rendering = span("wait for tile");
                 let tile = render(inner, detail)?;
                 drop(rendering);
-                let bytes = (right - left) as usize * 3;
+                let bytes = (right - left) as usize * 4;
                 for (row, pixels) in tile.chunks_exact(bytes).enumerate() {
-                    let at = (row * width as usize + left as usize) * 3;
-                    rgb[at..at + bytes].copy_from_slice(pixels);
+                    let at = (row * width as usize + left as usize) * 4;
+                    rgba[at..at + bytes].copy_from_slice(pixels);
                 }
                 if right == width {
-                    let _span = span_of("store rows", rgb.len() as u64);
-                    file.write_all(&rgb).map_err(failed)?;
+                    let _span = span_of("store rows", rgba.len() as u64);
+                    file.write_all(&rgba).map_err(failed)?;
                     // The encoder reads them from the file.
                     file.flush().map_err(failed)?;
                     stored.set(Ok(bottom));
