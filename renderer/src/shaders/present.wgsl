@@ -6,6 +6,8 @@ struct View {
     texture_span: vec2<f32>,
     scale: f32,
     srgb_surface: u32,
+    // Code value of what a clear part of the photo shows.
+    ground: f32,
     preview_to_source: array<vec4<f32>, 3>,
 }
 
@@ -43,5 +45,6 @@ fn photo(@builtin(position) screen: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     let uv = (source - view.texture_origin) / view.texture_span;
-    return surface_color(textureSampleLevel(pixels, filtering, uv, 0.0).rgb);
+    let color = textureSampleLevel(pixels, filtering, uv, 0.0);
+    return surface_color(color.rgb + (1.0 - color.a) * view.ground);
 }

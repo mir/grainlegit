@@ -151,12 +151,12 @@ fn grow_old(@builtin(global_invocation_id) id: vec3<u32>) {
         } else {
             let holds = holding(p, q, number, much);
             if any(holds < vec2(1.0)) {
-                // One set of threads does not close the cloth: the table shows between them.
+                // One set of threads does not close the cloth: what is below shows between them.
                 let lit = clamp((0.36 - abs(threads_.yz)) * info.yarn / info.pitch + 0.5, vec2(0.0), vec2(1.0));
                 there_ = mix(max(holds.x * lit.x, holds.y * lit.y), 1.0, holds.x * holds.y);
             }
         }
-        // The cloth shades the table to its lower right, from where it ends now.
+        // The cloth throws a shadow to its lower right, from where it ends now.
         let from_ = q - vec2(0.9, 1.1);
         let shades = solid(sunned(50.0 * field(from_).value.x, ROTS) * (1.0 + 0.5 * wet) * uneven, from_);
         let under = inside(p - 1.4 / years.scale * vec2(0.65, 0.78), vec2(-info.wide), info.size + info.wide, 0.3);

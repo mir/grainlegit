@@ -34,6 +34,8 @@ const YEARS: u32 = 13;
 const SKIN: u32 = 14;
 /// From shift.wgsl. Every step that looks up places has it there.
 const SHIFTS: u32 = 15;
+/// From lamp.wgsl: how dark the shadow of the sheet is.
+const SHADE: u32 = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -160,7 +162,7 @@ pub struct Printer {
     /// picture and of its surface.
     aged: [RefCell<Memo<(Recipe, mount::Params, Age, wgpu::Extent3d, u64), [Light; 4]>>; 2],
     /// The same for their light beside a lamp.
-    shone: [RefCell<Memo<SceneKey, [Light; 2]>>; 2],
+    shone: [RefCell<Memo<SceneKey, [Light; 3]>>; 2],
     make: Kernel,
     /// The last sheet of a photo, and that of a close-up or thumbnail beside it. It stays the same
     /// while most sliders move.
@@ -238,7 +240,7 @@ impl Kernels {
             // Only cloth has threads.
             let own = |&(binding, _): &(u32, _)| match binding {
                 LAY => matches!(kind, Kind::Threads | Kind::Faded),
-                STATE | SHIFTS => around != Around::Flat,
+                STATE | SHIFTS | SHADE => around != Around::Flat,
                 YEARS | SKIN => matches!(kind, Kind::Aged | Kind::Faded),
                 _ => true,
             };
@@ -261,6 +263,7 @@ impl Kernels {
         let lay = (LAY, sample(false));
         let state = (STATE, sample(false));
         let shifts = (SHIFTS, sample(false));
+        let shade = (SHADE, sample(false));
         let [years, skin] = [YEARS, SKIN].map(|binding| (binding, sample(false)));
         let output = (7, write(LINEAR));
         let rgb = (8, write(COLOR));
@@ -269,7 +272,7 @@ impl Kernels {
                 "direct",
                 &[
                     negative, info, curves, dyes, between, rgb, sheet, spectra, lay, state, years,
-                    skin, shifts,
+                    skin, shifts, shade,
                 ],
             ),
             expose: kernel(
@@ -305,6 +308,7 @@ impl Kernels {
                     years,
                     skin,
                     shifts,
+                    shade,
                 ],
             ),
         }
@@ -403,6 +407,7 @@ impl Later {
                 (7, sample(false)),
                 (8, write(LINEAR)),
                 (9, write(LINEAR)),
+                (11, write(COLOR)),
                 (SHIFTS, sample(false)),
             ];
             if old {
@@ -819,7 +824,7 @@ impl Printer {
         // With what is left of its surface.
         age: Option<(Age, &Light)>,
         (shifts, version): &Moved,
-    ) -> [Light; 2] {
+    ) -> [Light; 3] {
         let small = extent.width.max(extent.height) <= SMALL;
         let mut last = self.shone[usize::from(small)].borrow_mut();
         let old = age.map(|(age, _)| age);
@@ -839,8 +844,8 @@ impl Printer {
         let shine = self.later.shine(&gpu.compiler, kind);
         let numbers = part_numbers(gpu, layers.numbers());
         let [info, lamp] = [gpu.params(params), gpu.params(lamp)];
-        let plates = [gpu.linear(extent), gpu.linear(extent)];
-        let [scaled, added] = &plates;
+        let plates = [gpu.linear(extent), gpu.linear(extent), gpu.color(extent)];
+        let [scaled, added, shaded] = &plates;
         let mut entries = vec![
             entry(0, info.as_entire_binding()),
             entry(5, lamp.as_entire_binding()),
@@ -848,6 +853,7 @@ impl Printer {
             entry(7, Resource::TextureView(&state)),
             entry(8, Resource::TextureView(scaled)),
             entry(9, Resource::TextureView(added)),
+            entry(11, Resource::TextureView(shaded)),
             entry(SHIFTS, Resource::TextureView(shifts)),
         ];
         entries.extend(age.map(|(_, skin)| entry(10, Resource::TextureView(skin))));
@@ -923,7 +929,7 @@ impl Printer {
                 old = Some((*age, picture, skin));
             }
             let lamp = mounting.lamp.on(&params);
-            let [scaled, added] = self.shine(
+            let [scaled, added, shaded] = self.shine(
                 gpu,
                 encoder,
                 extent,
@@ -935,7 +941,7 @@ impl Printer {
                 old.as_ref().map(|(age, _, skin)| (*age, skin)),
                 &shifts,
             );
-            (scaled, Some(added))
+            (scaled, Some([added, shaded]))
         } else {
             (made, None)
         };
@@ -957,8 +963,11 @@ impl Printer {
         if print.stained() {
             on_sheet.push(entry(LAY, Resource::TextureView(&lay)));
         }
-        if let Some(state) = &state {
+        // How the print ends beside its sheet, for the steps that make its colours.
+        let mut shade = None;
+        if let Some([state, shaded]) = &state {
             on_sheet.push(entry(STATE, Resource::TextureView(state)));
+            shade = Some(entry(SHADE, Resource::TextureView(shaded)));
         }
         // What every step that reads the negative needs to find its place.
         let place = state
@@ -978,6 +987,7 @@ impl Printer {
             let mut entries = vec![negative, info, curves, dyes, between, rgb, spectra];
             entries.extend(on_sheet);
             entries.extend(place);
+            entries.extend(shade);
             kernels.direct.run(gpu, encoder, extent, &entries);
             return;
         }
@@ -1007,6 +1017,7 @@ impl Printer {
         let mut entries = vec![negative, light, scattered, info, dyes, between, rgb];
         entries.extend(on_sheet);
         entries.extend(place);
+        entries.extend(shade);
         kernels.look.run(gpu, encoder, extent, &entries);
     }
 }

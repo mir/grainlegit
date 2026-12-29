@@ -4,7 +4,7 @@
 use grainlegit_app::controls::{Panel, Section};
 use grainlegit_app::edit::{Edit, Tool};
 use grainlegit_app::engine::{Engine, Grain, SWATCHES, THUMBNAILS};
-use grainlegit_app::export::Job;
+use grainlegit_app::export::{Format, Job};
 use grainlegit_app::gallery::{Access, PICTURE_EDGE, Shot};
 use grainlegit_app::geometry::Geometry;
 use grainlegit_app::haptics::Haptic;
@@ -1336,7 +1336,7 @@ fn every_panel_lays_out() {
 #[test]
 fn the_menu_keeps_its_place_and_takes_changes_back() {
     let mut editor = Editor::new(pictured());
-    // Clean has no sheet to put on the table, and offers one there.
+    // Clean has no sheet, and the Table tab offers one.
     editor.press("Table");
     assert!(editor.offers("Choose a material to make a print"));
     editor.screenshot("table-empty.ppm");
@@ -1391,9 +1391,10 @@ fn the_menu_keeps_its_place_and_takes_changes_back() {
     assert_ne!(editor.ui.state.edit, look);
 }
 
-/// Exports an edit, and returns the RGB pixels that went into the JPEG, and the JPEG.
+/// Exports an edit, and returns the pixels that went into the file, as RGB on the grey of the
+/// editor, and the file.
 fn export(editor: &mut Editor, edit: &Edit, name: &str) -> (Vec<u8>, Vec<u8>) {
-    let path = std::env::temp_dir().join(format!("grainlegit-{name}-{}.jpg", std::process::id()));
+    let path = std::env::temp_dir().join(format!("grainlegit-{name}-{}.photo", std::process::id()));
     let native = edit.native();
     let export = editor.engine.export(native, &edit.geometry).unwrap();
     let mut size = [0, 0];
@@ -1417,18 +1418,27 @@ fn export(editor: &mut Editor, edit: &Edit, name: &str) -> (Vec<u8>, Vec<u8>) {
         Ok(tile)
     })
     .unwrap();
-    let mut rgb = vec![0; size[0] as usize * size[1] as usize * 3];
+    let mut rgba = vec![0; size[0] as usize * size[1] as usize * 4];
     for ([left, top, right, _], tile) in parts {
-        let bytes = (right - left) as usize * 3;
+        let bytes = (right - left) as usize * 4;
         for (row, pixels) in tile.chunks_exact(bytes).enumerate() {
-            let at = ((top as usize + row) * size[0] as usize + left as usize) * 3;
-            rgb[at..at + bytes].copy_from_slice(pixels);
+            let at = ((top as usize + row) * size[0] as usize + left as usize) * 4;
+            rgba[at..at + bytes].copy_from_slice(pixels);
         }
     }
-    let jpeg = std::fs::read(&path).unwrap();
+    let file = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     assert!(!path.with_extension("rows").exists());
-    (rgb, jpeg)
+    let start: &[u8] = match Format::of(&native) {
+        Format::Jpeg => &[0xff, 0xd8],
+        Format::Png => b"\x89PNG",
+    };
+    assert!(file.starts_with(start));
+    let shown = |p: &[u8]| {
+        let alpha = f32::from(p[3]) / 255.0;
+        [0, 1, 2].map(|i| (f32::from(p[i]) * alpha + 16.0 * (1.0 - alpha)).round() as u8)
+    };
+    (rgba.chunks_exact(4).flat_map(shown).collect(), file)
 }
 
 #[test]
@@ -1498,34 +1508,16 @@ fn a_border_and_folds_are_chosen_and_exported_as_they_look() {
     editor.settle();
     assert!(editor.screenshot("mount-again.ppm") != folded);
     assert!(editor.ready("Fold wear"));
-    editor.press("Behind");
-    assert!(
-        editor.ready("Brightness") && !editor.ready("Hue"),
-        "no colour yet"
-    );
-    for (name, share) in [
-        ("Brightness", 0.5),
-        ("Colour", 0.8),
-        ("Hue", 0.4),
-        ("Temperature", 0.3),
-    ] {
-        let before = editor.screenshot("mount-table.ppm");
-        editor.press(name);
-        editor.settle();
-        let [from, to] = [0.05, share].map(|share| editor.slider(share));
-        editor.drag(from, to);
-        editor.settle();
-        assert!(editor.screenshot(&format!("mount-table-{name}.ppm")) != before);
-    }
-    assert!(editor.ready("Hue"));
-
     // The left end of the sheet in full size.
     editor.full_size([0.0, 800.0]);
     let view = editor.settle().view;
     assert_eq!(view.scale, 1.0);
     let screen = editor.screenshot("mount-close.ppm");
     let edit = editor.ui.state.edit.clone();
-    let (rgb, _) = export(&mut editor, &edit, "mount");
+    let (rgb, file) = export(&mut editor, &edit, "mount");
+    if let Some(folder) = std::env::var_os("GRAINLEGIT_SCREENS") {
+        std::fs::write(std::path::Path::new(&folder).join("export.png"), file).unwrap();
+    }
     let [width, height] = edit.framed([3200, 2400]);
     assert_eq!(rgb.len(), width as usize * height as usize * 3);
     let [left, top] = [0, 1].map(|i| (view.center[i] - SIZE[i] as f32 / 2.0).round() as i32);
@@ -1690,7 +1682,6 @@ fn a_border_of_zero_turns_its_simulation_off() {
     let (plain, _) = export(&mut editor, &edit, "off-plain");
     // What belongs to the border changes nothing without one.
     edit.mounted.exposed = true;
-    edit.set(Tool::TableLight, 0.2);
     assert!(export(&mut editor, &edit, "off").0 == plain);
     // A fold still shows, in a picture of the same size.
     edit.mounted.folds = 1;

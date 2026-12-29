@@ -1,4 +1,4 @@
-//! What lies under, on and over a print: the table, the light on the sheet, and dust.
+//! What lies under, on and over a print: its shadow, the light on the sheet, and dust.
 //!
 //! Every layer is a function of a shader that changes how the light of the picture is scaled, and what
 //! is added to it. All of them run in one pass, `shine` in `lamp.wgsl`, whose two plates
@@ -12,6 +12,8 @@
 //! 2. If it has numbers, add `struct Name`, and a Rust struct with the same order. The shader then
 //!    finds them in `NAME`.
 //! 3. Put it at its place in [LAYERS]. What the user can change belongs in [Mount].
+//!
+//! Where no layer covers a pixel, the image is clear, so a layer beside the sheet has to raise `cover`.
 //!
 //! A layer can't move or blur the picture. What bends or stretches the print is a part of
 //! [shifts](crate::shifts), and `at.p` of a layer follows it.
@@ -41,7 +43,7 @@ fn always(_: &Scene) -> Option<Numbers> {
 
 /// All layers, from the lowest to the highest.
 pub static LAYERS: &[Layer] = &[
-    layer!("table", "table.wgsl", always, |_| 0.0),
+    layer!("shadow", "shadow.wgsl", always, |_| 0.0),
     layer!("sheet", "lit-sheet.wgsl", always, |_| 0.0),
     #[cfg(test)]
     layer!(
@@ -87,7 +89,7 @@ pub fn shaders(made: &Made) -> Vec<(&'static str, &'static str)> {
         .map(|(place, _)| format!("    stack = add_{}(at, stack);\n", part(*place).name))
         .collect();
     let text = format!(
-        "{}fn stacked(at: Spot) -> Stack {{\n    var stack = Stack(vec3(0.0), vec3(0.0));\n{calls}    return stack;\n}}\n",
+        "{}fn stacked(at: Spot) -> Stack {{\n    var stack = Stack(vec3(0.0), vec3(0.0), 0.0, 0.0);\n{calls}    return stack;\n}}\n",
         parts::bound(made, part)
     );
     // Each set of layers is compiled once.
@@ -133,7 +135,7 @@ mod tests {
         let usual = usual();
         assert_eq!(
             names(&usual),
-            ["table.wgsl", "lit-sheet.wgsl", "dust.wgsl", "layers"]
+            ["shadow.wgsl", "lit-sheet.wgsl", "dust.wgsl", "layers"]
         );
         assert_eq!(parts::bindings(&usual).count(), 0);
         let all: Made = (0..LAYERS.len())

@@ -105,6 +105,7 @@ fn add_sheet(at: Spot, below: Stack) -> Stack {
     shine *= lamp.share;
     let bare = max(at.state.y, worn.z);
     stack.scale = at.cover * (1.0 - bare) * light;
+    stack.cover = mix(stack.cover, 1.0, at.cover);
     stack.add = mix(stack.add, bare * lamp.core.rgb * light + at.strength * shine * lamp.key.rgb, at.cover);
     return stack;
 }

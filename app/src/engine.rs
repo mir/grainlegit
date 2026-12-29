@@ -321,7 +321,7 @@ impl Engine {
     }
 
     /// Renders the `inner` part (left, top, right, bottom) of an export, which counts its border,
-    /// from the pixels around it.
+    /// from the pixels around it, as RGBA.
     pub fn tile(
         &self,
         export: &Export,

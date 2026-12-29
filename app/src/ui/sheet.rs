@@ -3,6 +3,7 @@
 use super::{Action, PICTURE_ROW, Target, Ui};
 use crate::canvas::*;
 use crate::edit::{FORMATS, paper_name, stock_name};
+use crate::export::Format;
 use crate::geometry::RATIOS;
 use crate::icons::Icon;
 use crate::painter::THUMBNAIL_EDGE;
@@ -164,11 +165,11 @@ impl Ui {
                 }
             }
             Sheet::Save => {
-                let mut choices = vec![(
-                    "Save a copy",
-                    "Adds a new JPEG to Pictures/Grainlegit",
-                    Action::SaveCopy,
-                )];
+                let copy = match Format::of(&self.state.edit.native()) {
+                    Format::Jpeg => "Adds a new JPEG to Pictures/Grainlegit",
+                    Format::Png => "Adds a clear PNG to Pictures/Grainlegit",
+                };
+                let mut choices = vec![("Save a copy", copy, Action::SaveCopy)];
                 if self.deletable {
                     choices.push((
                         "Replace original",

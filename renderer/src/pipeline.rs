@@ -222,6 +222,16 @@ impl Image {
     }
 }
 
+/// A pixel whose colour was multiplied with its alpha, without that.
+fn divided([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let whole = |v: u8| match a {
+        0 => 0,
+        255 => v,
+        _ => ((u32::from(v) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8,
+    };
+    [whole(r), whole(g), whole(b), a]
+}
+
 impl Pipeline {
     pub fn new(adapter: &wgpu::Adapter, compiled: Option<&Path>) -> Result<Self, String> {
         let gpu = pollster::block_on(Gpu::new(adapter, compiled))?;
@@ -860,6 +870,8 @@ impl Pipeline {
         traced
     }
 
+    /// Reads a part of an image, as it lies on black.
+    #[cfg(test)]
     pub fn read_rgb(
         &self,
         image: &mut Image,
@@ -873,6 +885,21 @@ impl Pipeline {
         self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
         self.gpu
             .read_rgb_texture(encoder, &image.output, [left, top, width, height])
+    }
+
+    /// The same with alpha, by which the colours are not multiplied here, as files have them.
+    pub fn read_rgba(
+        &self,
+        image: &mut Image,
+        edit: &Edit,
+        frame_size: [u32; 2],
+        seed: u64,
+        area: [u32; 4],
+        lens_light: Option<&LensLight>,
+    ) -> Result<Vec<u8>, String> {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.encode(&mut encoder, image, edit, frame_size, seed, lens_light)?;
+        self.gpu.read_texture(encoder, &image.output, area, divided)
     }
 
     /// Records an edit into the corner of another texture.

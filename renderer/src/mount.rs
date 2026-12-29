@@ -17,7 +17,6 @@ use crate::paper::{PAPERS, Paper};
 use crate::parts::{Chosen, Scene};
 use crate::settings::Printing;
 use crate::shifts::{self, Lies, Shifts};
-use crate::table::Table;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +30,7 @@ pub struct Mount {
     /// Each number is another piece of the same paper or cloth, with wrinkles, threads, ripples and
     /// strokes of the brush of its own.
     pub sheet: u32,
-    /// Width of the border, in millimetres. Without one, there is no edge and no table either, and
+    /// Width of the border, in millimetres. Without one, there is no edge and no shadow either, and
     /// folds only show in the picture.
     pub border: f64,
     /// Whether the border shows how the print was made: the clear film in a filed carrier, or the
@@ -57,8 +56,6 @@ pub struct Mount {
     /// How thick a fold is, 1 for the material's own, and how worn, from fresh (0) to torn (1).
     pub thickness: f64,
     pub wear: f64,
-    /// What it lies on.
-    pub table: Table,
     /// Whether a print without a border or folds also lies beside the lamp, where dust and slight
     /// marks show on it.
     pub lit: bool,
@@ -101,7 +98,6 @@ impl Default for Mount {
             corners: 1.0,
             thickness: 1.0,
             wear: 0.35,
-            table: Table::default(),
             lit: false,
             light: 1.0,
             dust: 1.0,
@@ -119,6 +115,12 @@ impl Default for Mount {
 }
 
 impl Mount {
+    /// Millimetres of the image beside the sheet.
+    fn margin(&self) -> f64 {
+        let around = AROUND * (self.border / NARROW).min(1.0);
+        around.max(layers::margin(self))
+    }
+
     /// The seed of the sheet of a photo, and of what is on it in all places.
     pub(crate) fn sheet_seed(&self, seed: u64) -> u64 {
         seed ^ u64::from(self.sheet).wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -154,8 +156,8 @@ impl Kind {
 
 /// The thinnest fold, compared with the material's own.
 const FINEST: f64 = 0.25;
-/// Table that shows around a sheet, for its shadow and its loose threads.
-const TABLE: f64 = 7.0;
+/// Room around a sheet, for its shadow and its loose threads.
+const AROUND: f64 = 7.0;
 /// The widest border that the app offers.
 const WIDEST: f64 = 20.0;
 /// Borders narrower than this get less of it, so that a border can grow out of nothing.
@@ -252,16 +254,20 @@ impl Edit {
         mount.age > 0.0 && self.film.print.agings().contains(&mount.aging)
     }
 
-    /// Pixels that a frame of this size gets on each side for the border and what the sheet lies on.
+    /// Whether parts of the finished image can be clear: beside the sheet, or where a fold split it.
+    pub fn is_clear(&self) -> bool {
+        let folded = self.mount.folds > 0 && self.film.print.creases();
+        self.film.print.mounts() && (self.mount.border > 0.0 || folded)
+    }
+
+    /// Pixels that a frame of this size gets on each side for the border and what is around the sheet.
     pub fn inset(&self, frame: [u32; 2]) -> u32 {
         if !self.has_mount() {
             return 0;
         }
         let border = self.mount.border;
-        let table = TABLE * (border / NARROW).min(1.0);
-        let table = table.max(layers::margin(&self.mount));
         let edge = frame[0].max(frame[1]);
-        ((border + table) / darkroom::pitch_mm(edge, &self.film.print)).ceil() as u32
+        ((border + self.mount.margin()) / darkroom::pitch_mm(edge, &self.film.print)).ceil() as u32
     }
 
     /// The side and the place along it, in millimetres, of the first big tear in a square print.
@@ -275,7 +281,7 @@ impl Edit {
     /// The same as [Self::inset] for the widest border.
     pub(crate) fn room(&self, frame: [u32; 2]) -> u32 {
         let pitch = darkroom::pitch_mm(frame[0].max(frame[1]), &self.film.print);
-        ((WIDEST + TABLE) / pitch).ceil() as u32
+        ((WIDEST + AROUND) / pitch).ceil() as u32
     }
 
     /// Pixels to the side that ink runs further than when it was new, where cloth got wet.
@@ -996,8 +1002,6 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
             seen: true,
         },
     );
-    let [red, green, blue] = mount.table.reflects().map(|share| share as f32);
-    let ground = [red, green, blue, 0.0];
     let lamp = lamp::Params::new(
         &mut dust,
         size,
@@ -1009,8 +1013,8 @@ pub fn mounting(edit: &Edit, frame: [u32; 2], seed: u64, region: Region) -> Opti
             corners: mount.corners,
             light: mount.light,
         },
-        ground,
         core(kind),
+        mount.margin(),
     );
     Some(Mounting {
         region,
@@ -1312,7 +1316,7 @@ mod tests {
     fn the_corner_that_explains_a_border_has_both_marks() {
         use crate::film::{CORNER_PITCH, CORNER_SEED, MOUNT_SIZE};
         // Twenty millimetres of the picture at the least.
-        assert!(424.0 * CORNER_PITCH - WIDEST - TABLE > 20.0);
+        assert!(424.0 * CORNER_PITCH - WIDEST - AROUND > 20.0);
         for sheet in [Kind::Plastic, Kind::Cloth, Kind::Wool] {
             let marks = marks(
                 &mut Dice::new(CORNER_SEED, 0, 9),

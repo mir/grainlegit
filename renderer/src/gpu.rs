@@ -397,11 +397,23 @@ impl Gpu {
         )
     }
 
+    /// Reads pixels without their alpha.
     pub fn read_rgb_texture(
+        &self,
+        encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        area: [u32; 4],
+    ) -> Result<Vec<u8>, String> {
+        self.read_texture(encoder, texture, area, |[r, g, b, _]| [r, g, b])
+    }
+
+    /// Reads pixels as they are stored, and turns each into what `convert` says.
+    pub fn read_texture<const N: usize>(
         &self,
         mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         [left, top, width, height]: [u32; 4],
+        convert: impl Fn([u8; 4]) -> [u8; N],
     ) -> Result<Vec<u8>, String> {
         if width == 0
             || height == 0
@@ -461,10 +473,10 @@ impl Gpu {
             .get_mapped_range()
             .map_err(|error| error.to_string())?;
         let _span = span_of("read back pixels", bytes);
-        let mut pixels = Vec::with_capacity(width as usize * height as usize * 3);
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * N);
         for row in rgba.chunks_exact(stride as usize) {
             for pixel in row[..width as usize * 4].chunks_exact(4) {
-                pixels.extend_from_slice(&pixel[..3]);
+                pixels.extend_from_slice(&convert([pixel[0], pixel[1], pixel[2], pixel[3]]));
             }
         }
         Ok(pixels)

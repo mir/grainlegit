@@ -783,7 +783,6 @@ impl Ui {
             self.dp(1.0),
             [1.0, 1.0, 1.0, 0.16],
         );
-        self.lay_out_paints(canvas, track, tool, top);
         let aperture = tool == Tool::LensAperture;
         let (ticks, major) = if aperture { (12, 3) } else { (14, 7) };
         for tick in 0..=ticks {
@@ -822,32 +821,6 @@ impl Ui {
                 initial,
             }),
         );
-    }
-
-    /// For a slider of the table, the colour that it has at each place.
-    fn lay_out_paints(&self, canvas: &mut Canvas<Target>, track: Rect, tool: Tool, top: f32) {
-        const PAINTS: usize = 48;
-        let mut table = self.state.edit.table();
-        let width = track.width / PAINTS as f32;
-        for index in 0..PAINTS {
-            let value = tool.drag_value((index as f32 + 0.5) / PAINTS as f32, top);
-            match tool {
-                Tool::TableLight => table.light = value.into(),
-                Tool::TableWarmth => table.warmth = value.into(),
-                Tool::TableColour => table.colour = value.into(),
-                Tool::TableHue => table.hue = value.into(),
-                _ => return,
-            }
-            let [red, green, blue] = table.codes();
-            let height = self.dp(12.0);
-            let paint = Rect {
-                x: track.x + index as f32 * width,
-                y: track.center()[1] - height / 2.0,
-                width,
-                height,
-            };
-            canvas.fill(paint, 0.0, [red, green, blue, 1.0]);
-        }
     }
 
     /// `clip` is the glass that holds the row.

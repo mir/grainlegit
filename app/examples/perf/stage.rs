@@ -4,7 +4,7 @@ use crate::photos::Photos;
 use crate::{doing, scenarios::Scenario};
 use grainlegit_app::edit::{Edit, Tool};
 use grainlegit_app::engine::{Engine, Grain};
-use grainlegit_app::export::{Buffered, Job};
+use grainlegit_app::export::{Buffered, Format, Job};
 use grainlegit_app::geometry::{Geometry, Layout};
 use grainlegit_app::looks::LOOKS;
 use grainlegit_app::photo::{Detail, DetailKey, Photo, load_detail};
@@ -27,7 +27,7 @@ pub enum Output {
     /// RGB, and what else has to stay the same.
     Image {
         size: [u32; 2],
-        rgb: Vec<u8>,
+        rgba: Vec<u8>,
         file: Vec<u8>,
     },
 }
@@ -266,12 +266,12 @@ impl Stage {
         };
         let detail = load_detail(&saving.source, key)?;
         let inset = self.scene.edit.inset(saving.size);
-        let rgb = self
+        let rgba = self
             .engine
             .tile(&saving.export, inner.map(|v| v + inset), &detail)?;
         self.output = Output::Image {
             size: TILE,
-            rgb,
+            rgba,
             file: Vec::new(),
         };
         Ok(())
@@ -289,9 +289,13 @@ impl Stage {
         let (edit, geometry) = (self.scene.edit, Geometry::default());
         let size = edit.framed(Layout::new(source.size(), &geometry).output);
         let export = self.engine.export(edit, &geometry)?;
-        let path = std::env::temp_dir().join(format!("grainlegit-perf-{}.jpg", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "grainlegit-perf-{}.{}",
+            std::process::id(),
+            Format::of(&edit).extension()
+        ));
         let (sender, requests) = channel::<Request>();
-        let mut rgb = vec![0; size[0] as usize * size[1] as usize * 3];
+        let mut rgba = vec![0; size[0] as usize * size[1] as usize * 4];
         let engine = &self.engine;
         let saved = std::thread::scope(|scope| {
             let file = &path;
@@ -324,10 +328,10 @@ impl Stage {
                 let _span = trace::span("tile");
                 let tile = engine.tile(&export, inner, &detail);
                 if let Ok(tile) = &tile {
-                    let bytes = (inner[2] - inner[0]) as usize * 3;
+                    let bytes = (inner[2] - inner[0]) as usize * 4;
                     for (row, pixels) in tile.chunks_exact(bytes).enumerate() {
                         let at = (inner[1] as usize + row) * size[0] as usize + inner[0] as usize;
-                        rgb[at * 3..at * 3 + bytes].copy_from_slice(pixels);
+                        rgba[at * 4..at * 4 + bytes].copy_from_slice(pixels);
                     }
                 }
                 let _ = reply.send(tile);
@@ -338,16 +342,16 @@ impl Stage {
         saved?;
         let file = std::fs::read(&path).map_err(|error| format!("No saved photo: {error}"))?;
         let _ = std::fs::remove_file(&path);
-        self.output = Output::Image { size, rgb, file };
+        self.output = Output::Image { size, rgba, file };
         Ok(())
     }
 
-    /// The pixels of the last output with their size and channels, and the file it was saved to.
-    pub fn picture(&self) -> Result<([u32; 2], u32, Vec<u8>, &[u8]), String> {
+    /// The RGBA pixels of the last output with their size, and the file it was saved to.
+    pub fn picture(&self) -> Result<([u32; 2], Vec<u8>, &[u8]), String> {
         doing("reading the picture");
         match &self.output {
-            Output::Image { size, rgb, file } => Ok((*size, 3, rgb.clone(), file)),
-            Output::Screen => Ok((SCREEN, 4, self.read_screen()?, &[])),
+            Output::Image { size, rgba, file } => Ok((*size, rgba.clone(), file)),
+            Output::Screen => Ok((SCREEN, self.read_screen()?, &[])),
         }
     }
 

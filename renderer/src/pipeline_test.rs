@@ -2052,8 +2052,8 @@ fn write_render_jobs() {
                 Some(_) => job.size,
             };
             let whole = [0, 0, width, height];
-            let rgb = film
-                .read_rgb(
+            let rgba = film
+                .read_rgba(
                     &mut image,
                     &edit,
                     frame,
@@ -2062,8 +2062,62 @@ fn write_render_jobs() {
                     light.as_ref(),
                 )
                 .unwrap();
+            // An RGB file is not clear, so prints lie on an off-white there.
+            let rgb: Vec<u8> = rgba
+                .chunks_exact(4)
+                .flat_map(|p| {
+                    let alpha = f32::from(p[3]) / 255.0;
+                    let below = [233.0, 230.0, 223.0];
+                    [0, 1, 2]
+                        .map(|i| (f32::from(p[i]) * alpha + below[i] * (1.0 - alpha)).round() as u8)
+                })
+                .collect();
             std::fs::write(&job.output, rgb).unwrap();
         }
+    }
+}
+
+#[test]
+fn a_print_with_a_border_is_clear_beside_its_sheet() {
+    let film = metal();
+    let size = [508, 300];
+    for (id, border) in [
+        ("gloss", 12.0),
+        ("linen", 12.0),
+        ("wool", 1.0),
+        ("gloss", 0.0),
+    ] {
+        let mut edit = mounted(id, 0, 0.0);
+        edit.mount.border = border;
+        edit.mount.lit = true;
+        edit.mount.dust = 3.0;
+        assert_eq!(edit.is_clear(), border > 0.0);
+        let photo = flat(size, |_, _| [190; 3]);
+        let mut image = film.upload(size, [0, 0], size[0] * 4, &photo).unwrap();
+        let [width, height] = edit.framed(size);
+        let whole = [0, 0, width, height];
+        let rgba = film.read_rgba(&mut image, &edit, size, SEED, whole, None);
+        let rgba = rgba.unwrap();
+        let at = |x: u32, y: u32| &rgba[((y * width + x) * 4) as usize..][..4];
+        assert_eq!(at(width / 2, height / 2)[3], 255);
+        if border == 0.0 {
+            assert!(rgba.chunks_exact(4).all(|pixel| pixel[3] == 255), "{id}");
+            continue;
+        }
+        let rim = (0..width).flat_map(|x| [[x, 0], [x, height - 1]]);
+        let rim = rim.chain((0..height).flat_map(|y| [[0, y], [width - 1, y]]));
+        // Loose threads may reach it, but no shadow does.
+        let shadow = rim.map(|[x, y]| at(x, y)).filter(|p| p[..3] == [0; 3]);
+        assert!(shadow.map(|p| p[3]).max() <= Some(2), "{id} {border}");
+        // The lamp is on the left, so there is more shadow on the right.
+        let dark = |xs: std::ops::Range<u32>| -> u32 {
+            let beside = xs.flat_map(|x| (0..height).map(move |y| (x, y)));
+            let shadow = beside.map(|(x, y)| at(x, y)).filter(|p| p[..3] == [0; 3]);
+            shadow.map(|p| u32::from(p[3])).sum()
+        };
+        let room = (edit.inset(size) / 2).min(12);
+        let [left, right] = [dark(0..room), dark(width - room..width)];
+        assert!(right > left && right > 0, "{id} {border}: {left} {right}");
     }
 }
 
@@ -2081,6 +2135,13 @@ fn mounted(id: &str, folds: u32, wear: f64) -> Edit {
         ..Default::default()
     };
     edit
+}
+
+/// RGBA pixels on black, as RGB.
+fn on_black(rgba: &[u8]) -> Vec<u8> {
+    let pixels = rgba.chunks_exact(4);
+    let shown = pixels.map(|p| [0, 1, 2].map(|i| (u32::from(p[i]) * u32::from(p[3]) / 255) as u8));
+    shown.flatten().collect()
 }
 
 #[test]
@@ -2114,10 +2175,14 @@ fn a_tile_shows_the_same_sheet_as_the_whole_print() {
         let mut image = film.upload(size, [0, 0], size[0] * 4, &rgba).unwrap();
         let [width, height] = edit.framed(size);
         let whole = film
-            .read_rgb(&mut image, &edit, size, SEED, [0, 0, width, height], None)
+            .read_rgba(&mut image, &edit, size, SEED, [0, 0, width, height], None)
             .unwrap();
         if let Some(folder) = std::env::var_os("GRAINLEGIT_SCREENS") {
-            let ppm = [format!("P6 {width} {height} 255\n").as_bytes(), &whole].concat();
+            let ppm = [
+                format!("P6 {width} {height} 255\n").as_bytes(),
+                &on_black(&whole),
+            ]
+            .concat();
             std::fs::write(
                 std::path::Path::new(&folder).join(format!("mount-{id}.ppm")),
                 ppm,
@@ -2151,19 +2216,33 @@ fn a_tile_shows_the_same_sheet_as_the_whole_print() {
         let inset = edit.inset(size);
         let area = [pad, pad, extent[0] + inset - pad, extent[1] + inset - pad];
         let tile = film
-            .read_rgb(&mut tile, &edit, size, SEED, area, None)
+            .read_rgba(&mut tile, &edit, size, SEED, area, None)
             .unwrap();
         let start = [first[0] + inset + pad, first[1] + inset + pad];
         let expected: Vec<u8> = (start[1]..height)
             .flat_map(|y| {
-                let row = (y * width) as usize * 3;
-                &whole[row + start[0] as usize * 3..row + width as usize * 3]
+                let row = (y * width) as usize * 4;
+                &whole[row + start[0] as usize * 4..row + width as usize * 4]
             })
             .copied()
             .collect();
         // A GPU reads between pixels with few digits, which a tile may round differently.
         let allowed = u8::from(edit.moves(size) > 0);
-        assert_close(&tile, &expected, allowed, area[2], 3, id);
+        assert_close(&on_black(&tile), &on_black(&expected), 2, area[2], 3, id);
+        // At the rim, colours are divided by alpha and multiplied again, which rounds them twice.
+        // Where the sheet is whole, they are exact.
+        let whole = |pixels: &[u8]| -> Vec<u8> {
+            let pairs = pixels.chunks_exact(4).zip(expected.chunks_exact(4));
+            let whole = pairs.map(|(p, e)| {
+                if e[3] == 255 {
+                    [p[0], p[1], p[2]]
+                } else {
+                    [0; 3]
+                }
+            });
+            whole.flatten().collect()
+        };
+        assert_close(&whole(&tile), &whole(&expected), allowed, area[2], 3, id);
     }
 }
 

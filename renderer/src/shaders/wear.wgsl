@@ -609,7 +609,7 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
     let edge = edge_at(p);
     let d = edge.d;
     if d < -8.0 {
-        // Only the table, out of reach of the shadow and the threads.
+        // Nothing, out of reach of the shadow and the threads.
         textureStore(worn, id.xy, vec4(0.0, 0.0, 0.0, 1.0));
         textureStore(state, id.xy, vec4(0.0, 0.0, 0.0, 1.0));
         return;
@@ -737,7 +737,7 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if cloth && any(threads < vec2(1.0)) {
-        // One set of threads does not close the cloth: the table shows between them.
+        // One set of threads does not close the cloth: what is below shows between them.
         let lit = clamp((0.36 - abs(middle)) * info.yarn / px + 0.5, vec2(0.0), vec2(1.0));
         let alone = max(threads.x * lit.x, threads.y * lit.y);
         cover = min(cover, mix(alone, 1.0, threads.x * threads.y));
@@ -746,7 +746,7 @@ fn wear(@builtin(global_invocation_id) id: vec3<u32>) {
     var shadow = 0.0;
     if LIMP && cloth && d < 5.5 && info.wide > 0.0 {
         let over = loose_yarn(p, edge);
-        // They lie on the cloth and on the table, and shade both.
+        // They lie on the cloth and beside it, and shade both.
         var below = 0.0;
         if over.cover < 1.0 { below = loose_yarn(p - vec2(0.28, 0.34), edge).cover * (1.0 - over.cover); }
         sheet.z -= 0.22 * below * cover;

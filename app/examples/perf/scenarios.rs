@@ -146,17 +146,6 @@ pub const ALL: &[Scenario] = &[
         ..USUAL
     },
     Scenario {
-        name: "table-slider",
-        live: true,
-        about: "a live frame on glossy paper while the colour of the table changes",
-        step: |stage, step| {
-            mount(stage, "gloss", 0);
-            stage.scene.edit.mount.table.colour = spread(step);
-            stage.frame(Grain::Live)
-        },
-        ..USUAL
-    },
-    Scenario {
         name: "dust-slider",
         live: true,
         about: "a live frame on glossy paper while its dust grows",

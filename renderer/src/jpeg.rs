@@ -42,7 +42,7 @@ impl ImageBuffer for Rows<'_> {
             if let Err(error) = (self.wait)(y.into()) {
                 self.failed.set(Some(error));
             } else {
-                let offset = u64::from(y) * u64::from(self.width) * 3;
+                let offset = u64::from(y) * u64::from(self.width) * 4;
                 let positioned = if self.next_row.get() == y {
                     Ok(())
                 } else {
@@ -58,7 +58,7 @@ impl ImageBuffer for Rows<'_> {
         if self.failed.get().is_some() {
             row.fill(0);
         }
-        for pixel in row.chunks_exact(3) {
+        for pixel in row.chunks_exact(4) {
             let (y, cb, cr) = rgb_to_ycbcr(pixel[0], pixel[1], pixel[2]);
             channels[0].push(y);
             channels[1].push(cb);
@@ -85,7 +85,7 @@ impl Write for ExportWriter<'_> {
     }
 }
 
-/// Encodes the RGB rows in the file `raw`, which may still grow; see [Wait]. `xmp` is stored as the photo's metadata.
+/// Encodes the RGBA rows in the file `raw`, which may still grow; see [Wait]. Alpha gets lost. `xmp` is stored as the photo's metadata.
 pub fn encode(
     raw: &Path,
     path: &Path,
@@ -116,7 +116,7 @@ pub fn encode(
     let result = encoder.encode_image(Rows {
         file: RefCell::new(BufReader::new(file)),
         next_row: Cell::new(0),
-        row: RefCell::new(vec![0; usize::from(width) * 3]),
+        row: RefCell::new(vec![0; usize::from(width) * 4]),
         wait,
         failed: &failed,
         width,

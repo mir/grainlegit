@@ -1,3 +1,5 @@
+const GROUND = 16.0 / 255.0;
+
 struct Warp {
     rows: array<vec4<f32>, 3>,
 }
@@ -21,7 +23,10 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>) {
     if abs(mapped.z) >= 1e-6 {
         let position = mapped.xy / mapped.z;
         if all(position >= vec2(0.0)) && all(position < size) {
-            rgb = textureSampleLevel(source, linear, position / size, 0.0).rgb;
+            // Photos with clear parts come with colours that are multiplied with alpha. Film is not
+            // clear, so these parts get the grey of the editor, as in present.rs.
+            let color = textureSampleLevel(source, linear, position / size, 0.0);
+            rgb = color.rgb + (1.0 - color.a) * GROUND;
         }
     }
     textureStore(output, id.xy, vec4(rgb, 1.0));

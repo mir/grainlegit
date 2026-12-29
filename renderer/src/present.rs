@@ -7,6 +7,9 @@ use crate::memo::Memo;
 use crate::pipeline::{Image, Pipeline};
 use bytemuck::{Pod, Zeroable};
 
+/// The #101010 of the editor, where the photo does not fill the viewport, or is clear.
+const GROUND: f64 = 16.0 / 255.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ViewUniform {
@@ -17,6 +20,8 @@ struct ViewUniform {
     texture_span: [f32; 2],
     scale: f32,
     srgb_surface: u32,
+    ground: f32,
+    unused: [f32; 3],
     preview_to_source: [[f32; 4]; 3],
 }
 
@@ -217,6 +222,8 @@ impl Presenter {
                 texture_span: [shown.width as f32 * step[0], shown.height as f32 * step[1]],
                 scale: view.scale,
                 srgb_surface: u32::from(self.srgb),
+                ground: GROUND as f32,
+                unused: [0.0; 3],
                 preview_to_source: [[a, b, c, 0.0], [d, e, f, 0.0], [g, h, i, 0.0]],
             };
             gpu.queue
@@ -252,8 +259,7 @@ impl Presenter {
         bindings: Option<&wgpu::BindGroup>,
         marks: Option<&crate::trace::Marks>,
     ) {
-        // Match the #101010 editor background where the photo does not fill the viewport.
-        let grey: f64 = 16.0 / 255.0;
+        let grey = GROUND;
         let grey = if self.srgb {
             ((grey + 0.055) / 1.055).powf(2.4)
         } else {
