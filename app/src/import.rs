@@ -60,11 +60,17 @@ const TRIES: usize = 5;
 pub enum Status {
     #[default]
     Looking,
+    /// The same, but this app has never met a camera, so somebody has to start pairing there.
+    New,
     Connecting,
     /// It is asked for its own Wi-Fi, over Bluetooth.
     Waking,
+    /// Android and the camera show a code, for Bluetooth.
+    Comparing,
     /// The phone joins that Wi-Fi.
     Joining,
+    /// The same, but Android asks first.
+    Approving,
     /// The camera shows this code too, if it is the right one.
     Pairing(String),
     /// It is paired with something else.
@@ -105,10 +111,13 @@ pub enum Heard {
 /// What only the system can do.
 pub trait Phone: Send + 'static {
     fn find(&self, patience: Duration) -> Option<Found>;
+    /// Greets a camera nearby in the background, so that [Phone::reach] takes less. Asks nobody for
+    /// anything, and leaves the phone on its Wi-Fi. Doing it again changes nothing.
+    fn prepare(&mut self);
     /// Goes to the camera's own Wi-Fi, and returns where the camera is there. None if there is no
     /// camera nearby either. `closed` tells whether nobody waits for it any more.
     fn reach(&mut self, closed: &dyn Fn() -> bool) -> Result<Option<SocketAddr>, String>;
-    /// Leaves the camera's own Wi-Fi.
+    /// Leaves the camera's own Wi-Fi, and what [Phone::prepare] started.
     fn release(&mut self);
     /// The pixels of a JPEG as RGBA, and its size.
     fn decode(&self, jpeg: &[u8]) -> Result<(Vec<u8>, [u32; 2]), String>;
@@ -178,9 +187,30 @@ fn returns(folder: &Path) -> bool {
         .any(|ours| network(ours) == network(&place))
 }
 
+/// Files that are there once this app has met a camera.
+const MET: [&str; 3] = [PLACE, "camera-paired", "camera-joined"];
+
+pub fn met(folder: &Path) -> bool {
+    MET.iter().any(|name| folder.join(name).exists())
+}
+
+/// Has the id that cameras know this phone by.
+pub const IDENTITY: &str = "camera-identity";
+
+/// Makes ids out of one, which do not give it away at a glance.
+pub fn ids(from: u64) -> [[u8; 8]; 3] {
+    // This is SplitMix64.
+    [1, 2, 3].map(|index: u64| {
+        let mut id = from.wrapping_add(index.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        id = (id ^ id >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        id = (id ^ id >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (id ^ id >> 31).to_be_bytes()
+    })
+}
+
 /// The id that cameras know this phone by. Made once.
 fn identity(folder: &Path) -> std::io::Result<Identity> {
-    let path = folder.join("camera-identity");
+    let path = folder.join(IDENTITY);
     let id = match std::fs::read(&path).map(<[u8; 16]>::try_from) {
         Ok(Ok(id)) => id,
         _ => {
@@ -374,6 +404,13 @@ impl<P: Phone> Link<P> {
         self.phone.tell(Heard::Status(status));
     }
 
+    fn looking(&self) -> Status {
+        match met(&self.folder) {
+            true => Status::Looking,
+            false => Status::New,
+        }
+    }
+
     /// The code, while the camera restarts after pairing.
     fn settling(&self) -> Option<&str> {
         let (at, code) = self.paired.as_ref()?;
@@ -459,11 +496,11 @@ impl<P: Phone> Link<P> {
     fn search(&mut self) {
         let mut patience = FIRST;
         let mut alone = Instant::now();
-        self.status_or_code(Status::Looking);
+        self.status_or_code(self.looking());
         while self.busy() {
             let Some(found) = self.phone.find(patience) else {
                 if self.refused < REFUSALS && self.unjoined < JOINS {
-                    self.status_or_code(Status::Looking);
+                    self.status_or_code(self.looking());
                 }
                 if !self.hear(Duration::ZERO) {
                     return;
@@ -475,6 +512,8 @@ impl<P: Phone> Link<P> {
                     self.away = true;
                     self.reach();
                     self.away = false;
+                } else if !self.needed() && !returns {
+                    self.phone.prepare();
                 }
                 continue;
             };
@@ -492,6 +531,7 @@ impl<P: Phone> Link<P> {
                 }
                 continue;
             }
+            self.phone.release();
             let result = self.connect(found, false);
             alone = Instant::now();
             let Err(error) = result else {
@@ -548,10 +588,13 @@ impl<P: Phone> Link<P> {
         self.turned.clear();
         self.look(&mut camera)?;
         self.paired = None;
-        self.status(Status::Ready(model));
-        if !own {
+        if own {
+            // It does not go back to the other network by itself.
+            let _ = std::fs::remove_file(self.folder.join(PLACE));
+        } else {
             remember(&self.folder, found.address);
         }
+        self.status(Status::Ready(model));
         self.serve(&mut camera)
     }
 
@@ -858,6 +901,7 @@ mod tests {
         /// Whether it has only its own Wi-Fi, and how often that fails.
         away: Option<usize>,
         joins: Arc<Mutex<usize>>,
+        greetings: Arc<Mutex<usize>>,
     }
 
     impl Phone for Mac {
@@ -866,6 +910,10 @@ mod tests {
                 address: self.address,
                 paired: self.camera.lock().unwrap().paired.is_some(),
             })
+        }
+
+        fn prepare(&mut self) {
+            *self.greetings.lock().unwrap() += 1;
         }
 
         fn reach(&mut self, _: &dyn Fn() -> bool) -> Result<Option<SocketAddr>, String> {
@@ -908,6 +956,7 @@ mod tests {
         orders: Sender<Order>,
         heard: Receiver<Heard>,
         joins: Arc<Mutex<usize>>,
+        greetings: Arc<Mutex<usize>>,
         folder: PathBuf,
     }
 
@@ -931,9 +980,11 @@ mod tests {
                 tell,
                 away,
                 joins: Arc::default(),
+                greetings: Arc::default(),
             };
             Self {
                 joins: Arc::clone(&mac.joins),
+                greetings: Arc::clone(&mac.greetings),
                 folder: folder.clone(),
                 fake,
                 library,
@@ -986,7 +1037,7 @@ mod tests {
         std::thread::sleep(quiet);
         let news = test.heard.try_iter();
         for heard in news {
-            assert!(matches!(heard, Heard::Status(Status::Looking)));
+            assert!(matches!(heard, Heard::Status(Status::New)));
         }
 
         // Its own Wi-Fi would take the phone off the present one.
@@ -994,6 +1045,29 @@ mod tests {
         test.orders.send(Order::Ahead).unwrap();
         std::thread::sleep(quiet);
         assert_eq!(*test.joins.lock().unwrap(), 0);
+        assert!(*test.greetings.lock().unwrap() > 0);
+    }
+
+    #[test]
+    fn a_camera_that_used_its_own_wifi_is_not_awaited_elsewhere() {
+        let state = State {
+            files: files(),
+            paired: Some(PHONE),
+            ..State::default()
+        };
+        let test = Test::with("moved", state, Some(0));
+        let place = test.folder.join(PLACE);
+        std::fs::write(&place, "203.0.113.7").unwrap();
+        test.orders.send(Order::Open).unwrap();
+        test.until(|heard| matches!(heard, Heard::Status(Status::Ready(_))).then_some(()));
+        assert!(!place.exists());
+    }
+
+    #[test]
+    fn ids_stay_the_same_and_differ() {
+        let [first, second, third] = ids(42);
+        assert_eq!(ids(42), [first, second, third]);
+        assert!(first != second && second != third && ids(43)[0] != first);
     }
 
     #[test]

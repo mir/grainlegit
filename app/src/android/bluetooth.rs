@@ -10,8 +10,11 @@ use jni::sys::jint;
 use jni::{JNIEnv, NativeMethod};
 use std::cell::{Cell, RefCell};
 use std::io::Read as _;
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, String>;
@@ -22,6 +25,9 @@ const CHARACTERISTIC: &str = "android/bluetooth/BluetoothGattCharacteristic";
 const NEWS: &str = "00002902-0000-1000-8000-00805f9b34fb";
 
 const TRIES: usize = 3;
+
+const UNKNOWN: &str = "The camera does not know this phone. Start pairing in its network menu: \
+                       Connect to smart device, Pairing (Bluetooth)";
 
 const SEEN: i32 = 0;
 const CONNECTED: i32 = 1;
@@ -489,12 +495,52 @@ fn random() -> Result<[u8; 8]> {
     Ok(bytes)
 }
 
+/// Gives this phone the same ids after the app is installed again, so that a camera still knows it.
+/// Ids from before stay.
+pub fn keep_ids(android: &Android, folder: &Path) -> Result<()> {
+    let (wide, short) = (folder.join(crate::import::IDENTITY), folder.join(IDENTITY));
+    if wide.exists() && short.exists() {
+        return Ok(());
+    }
+    // Android makes this one for each phone and each key that signs apps.
+    let id = android.call("read the id of the phone", |env, activity| {
+        let resolver = object(
+            env,
+            activity,
+            "getContentResolver",
+            "android/content/ContentResolver",
+        )?;
+        let name = env.new_string("android_id")?;
+        let signature = "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;";
+        let arguments = [(&resolver).into(), (&name).into()];
+        let class = "android/provider/Settings$Secure";
+        let id = env.call_static_method(class, "getString", signature, &arguments)?;
+        let id: JString = id.l()?.into();
+        match id.is_null() {
+            true => Ok(String::new()),
+            false => Ok(env.get_string(&id)?.into()),
+        }
+    })?;
+    let id = u64::from_str_radix(&id, 16).map_err(|error| error.to_string())?;
+    let [first, second, third] = crate::import::ids(id);
+    let save = |path: &Path, id: &[u8]| match path.exists() {
+        true => Ok(()),
+        false => std::fs::write(path, id).map_err(|error| error.to_string()),
+    };
+    save(&wide, &[first, second].concat())?;
+    let mut third = third;
+    third[0] = KIND;
+    save(&short, &third)
+}
+
+const IDENTITY: &str = "camera-bluetooth";
+
 /// What the ids of phones start with.
 const KIND: u8 = 1;
 
 /// The id that cameras know this phone by. Made once.
-fn identity(folder: &std::path::Path) -> Result<[u8; 8]> {
-    let path = folder.join("camera-bluetooth");
+fn identity(folder: &Path) -> Result<[u8; 8]> {
+    let path = folder.join(IDENTITY);
     if let Ok(Ok(id)) = std::fs::read(&path).map(<[u8; 8]>::try_from)
         && id[0] == KIND
     {
@@ -511,42 +557,88 @@ enum Asked {
     Nobody,
     /// The camera knows the app, but is not paired with the phone. It has this name.
     Unpaired(String),
-    Ready(Wifi),
+    Ready(Ready),
 }
 
-/// Asks a camera nearby for its Wi-Fi, and to start it, after pairing with it if needed. None
-/// if there is no camera. Calls `found` once there is one.
-/// Once `stop`, it leaves the camera as it is, and returns None.
+/// A camera that waits for one more word to start its Wi-Fi. Dropping this ends the connection.
+pub struct Ready {
+    radio: Radio,
+    wifi: Wifi,
+    doubt: Option<Doubt>,
+}
+
+/// The phone is paired with this camera, but not by this app. It may be that the camera has
+/// forgotten what the phone still remembers. Then it does not start its Wi-Fi.
+pub struct Doubt {
+    camera: String,
+    address: String,
+}
+
+impl Doubt {
+    /// The Wi-Fi did start.
+    pub fn settle(self, folder: &Path) {
+        if let Err(error) = std::fs::write(folder.join(PAIRED), self.address) {
+            log(&format!("Could not remember the pairing: {error}"));
+        }
+    }
+
+    /// What to do if it did not.
+    pub fn advice(&self) -> String {
+        format!(
+            "In Android's Bluetooth settings, forget {}, then start pairing on the camera",
+            self.camera
+        )
+    }
+}
+
+impl Ready {
+    /// Has the camera start its Wi-Fi, which it does once Bluetooth is free.
+    pub fn start(self, folder: &Path) -> Result<(Wifi, Option<Doubt>)> {
+        self.radio.write(is::CONNECT, &START_WIFI)?;
+        log("Bluetooth: asked for Wi-Fi");
+        drop(self.radio);
+        let lines = format!("{}\n{}", self.wifi.name, self.wifi.password);
+        if let Err(error) = std::fs::write(folder.join(TOLD), lines) {
+            log(&format!("Could not remember the Wi-Fi: {error}"));
+        }
+        std::thread::sleep(START);
+        Ok((self.wifi, self.doubt))
+    }
+}
+
+/// How it goes, for whoever waits.
+pub enum Step {
+    Found,
+    /// Somebody has to compare a code.
+    Pairing,
+}
+
+/// Greets a camera nearby, after pairing with it if needed and if `pair`. None if there is no
+/// camera, and once `stop`.
 ///
 /// Cameras tend to hang up on the first connection, so this tries again.
-pub fn wake(
+pub fn greet(
     android: &Android,
-    folder: &std::path::Path,
+    folder: &Path,
     patience: Duration,
-    found: &dyn Fn(),
+    pair: bool,
+    tell: &dyn Fn(Step),
     stop: &dyn Fn() -> bool,
-) -> Result<Option<Wifi>> {
+) -> Result<Option<Ready>> {
     let mut failed = 0;
     loop {
-        match ask(android, folder, patience, found, stop) {
+        match ask(android, folder, patience, tell, stop) {
+            _ if stop() => return Ok(None),
             Ok(Asked::Nobody) => return Ok(None),
-            Ok(Asked::Ready(wifi)) => {
-                let lines = format!("{}\n{}", wifi.name, wifi.password);
-                if let Err(error) = std::fs::write(folder.join(TOLD), lines) {
-                    log(&format!("Could not remember the Wi-Fi: {error}"));
-                }
-                // The camera starts it only once Bluetooth is free, which takes a while.
-                std::thread::sleep(START);
-                return Ok(Some(wifi));
-            }
-            Ok(Asked::Unpaired(_)) if stop() => return Ok(None),
+            Ok(Asked::Ready(ready)) => return Ok(Some(ready)),
+            Ok(Asked::Unpaired(_)) if !pair => return Ok(None),
             Ok(Asked::Unpaired(name)) => {
+                tell(Step::Pairing);
                 let address = bond(android, &name)?;
                 std::fs::write(folder.join(PAIRED), address).map_err(|error| error.to_string())?;
                 // The camera leaves its menu first.
                 std::thread::sleep(Duration::from_secs(3));
             }
-            Err(_) if stop() => return Ok(None),
             Err(error) => {
                 failed += 1;
                 if failed >= TRIES {
@@ -559,15 +651,99 @@ pub fn wake(
     }
 }
 
+/// A greeting in the background, before anybody asks for the camera.
+pub struct Ahead {
+    since: Instant,
+    stop: Arc<AtomicBool>,
+    found: Arc<AtomicBool>,
+    thread: JoinHandle<Result<Option<Ready>>>,
+}
+
+/// How long to look for a camera ahead.
+const AHEAD: Duration = Duration::from_secs(20);
+
+impl Ahead {
+    /// None if this app never paired the phone with a camera.
+    pub fn start(android: &Android, folder: &Path) -> Option<Self> {
+        if !folder.join(PAIRED).exists() {
+            return None;
+        }
+        let (stop, found) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let (android, folder) = (android.clone(), folder.to_owned());
+        let (stopped, seen) = (Arc::clone(&stop), Arc::clone(&found));
+        let run = move || {
+            let tell = |_| seen.store(true, Ordering::Relaxed);
+            let stop = || stopped.load(Ordering::Relaxed);
+            greet(&android, &folder, AHEAD, false, &tell, &stop)
+        };
+        let thread = std::thread::Builder::new().name("camera ahead".into());
+        let thread = thread.spawn(run).ok()?;
+        Some(Self {
+            since: Instant::now(),
+            stop,
+            found,
+            thread,
+        })
+    }
+
+    /// Ends this without waiting. Returns it if it takes a moment.
+    pub fn cancel(self) -> Option<Self> {
+        self.stop.store(true, Ordering::Relaxed);
+        // This drops the camera if there is one. Otherwise the thread does.
+        (!self.thread.is_finished()).then_some(self)
+    }
+
+    /// Whether this was cancelled, and has ended since.
+    pub fn cancelled(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) && self.thread.is_finished()
+    }
+
+    /// Whether this looked for as long without finding a camera.
+    pub fn in_vain(&self, patience: Duration) -> bool {
+        !self.found.load(Ordering::Relaxed) && self.since.elapsed() >= patience
+    }
+
+    /// The camera, if this finds one in this time since it started. Only one thread at a time can
+    /// use Bluetooth, so this waits for the end of the other.
+    pub fn finish(
+        self,
+        patience: Duration,
+        tell: &dyn Fn(Step),
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Ready> {
+        let mut told = false;
+        while !self.thread.is_finished() {
+            let found = self.found.load(Ordering::Relaxed);
+            if found && !told {
+                tell(Step::Found);
+                told = true;
+            }
+            if stop() || !found && self.since.elapsed() > patience {
+                self.stop.store(true, Ordering::Relaxed);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        match self.thread.join() {
+            Ok(Ok(ready)) => ready,
+            Ok(Err(error)) => {
+                log(&format!("Bluetooth: ahead, {error}"));
+                None
+            }
+            Err(_) => None,
+        }
+    }
+}
+
 /// The Wi-Fi that a camera last told. Nobody but the app can read it.
 const TOLD: &str = "camera-wifi";
-/// How long a camera takes to start its Wi-Fi. Android looks for it at once, and then rarely.
-const START: Duration = Duration::from_millis(2500);
+/// How long a camera takes to start its Wi-Fi, mostly less. Android looks for it at once in a fifth
+/// of a second. If it is not there yet, Android looks everywhere, which takes 5 seconds.
+const START: Duration = Duration::from_millis(1800);
 /// How long that Wi-Fi may still be on.
 const FRESH: Duration = Duration::from_secs(600);
 
 /// The Wi-Fi that a camera was asked to start a moment ago.
-pub fn told(folder: &std::path::Path) -> Option<Wifi> {
+pub fn told(folder: &Path) -> Option<Wifi> {
     let path = folder.join(TOLD);
     let changed = |path| std::fs::metadata(path).ok()?.modified().ok();
     let at: std::time::SystemTime = changed(path.clone())?;
@@ -587,13 +763,13 @@ pub fn told(folder: &std::path::Path) -> Option<Wifi> {
 }
 
 /// Remembers the address of the camera that this app paired the phone with.
-const PAIRED: &str = "camera-paired";
+pub const PAIRED: &str = "camera-paired";
 
 fn ask(
     android: &Android,
-    folder: &std::path::Path,
+    folder: &Path,
     patience: Duration,
-    found: &dyn Fn(),
+    tell: &dyn Fn(Step),
     stop: &dyn Fn() -> bool,
 ) -> Result<Asked> {
     let start = Instant::now();
@@ -607,7 +783,7 @@ fn ask(
     let Some(device) = radio.find(patience, stop)? else {
         return Ok(Asked::Nobody);
     };
-    found();
+    tell(Step::Found);
     radio.connect(&device)?;
     step("connected");
     for (to, confirmed) in [
@@ -622,8 +798,16 @@ fn ask(
     step("listening");
     let failed = |error: grainlegit_camera::Error| error.to_string();
     let greeting = Greeting::new(identity(folder)?, random()?);
-    radio.write(is::GREETING, &greeting.first())?;
-    let answer = radio.wait(NEWS_OF, Some(is::GREETING), 10)?.data;
+    // The camera hangs up here if it does not know the app, unless somebody started pairing there.
+    let unknown = |error: String| match radio.up.get() {
+        true => error,
+        false => UNKNOWN.into(),
+    };
+    radio
+        .write(is::GREETING, &greeting.first())
+        .map_err(unknown)?;
+    let answer = radio.wait(NEWS_OF, Some(is::GREETING), 10);
+    let answer = answer.map_err(unknown)?.data;
     let (second, greeted) = greeting.second(&answer).map_err(failed)?;
     radio.write(is::GREETING, &second)?;
     let answer = radio.wait(NEWS_OF, Some(is::GREETING), 10)?.data;
@@ -643,21 +827,15 @@ fn ask(
         radio.write(is::CONTROL, &[first, second & 0xF0])?;
     }
     let ours = std::fs::read_to_string(folder.join(PAIRED)).ok();
-    match bonded(android, camera)? {
-        Some(address) if ours == Some(address.clone()) => {}
-        // The camera has forgotten what the phone still remembers.
-        Some(_) => {
-            return Err(format!(
-                "In Android's Bluetooth settings, forget {camera} first"
-            ));
-        }
+    let doubt = match bonded(android, camera)? {
+        Some(address) if ours == Some(address.clone()) => None,
+        Some(address) => Some(Doubt {
+            camera: camera.into(),
+            address,
+        }),
         None => return Ok(Asked::Unpaired(camera.into())),
-    }
+    };
     let wifi = session.wifi(&radio.read(is::WIFI)?).map_err(failed)?;
-    if stop() {
-        return Ok(Asked::Nobody);
-    }
-    radio.write(is::CONNECT, &START_WIFI)?;
-    step("asked for Wi-Fi");
-    Ok(Asked::Ready(wifi))
+    step("ready");
+    Ok(Asked::Ready(Ready { radio, wifi, doubt }))
 }

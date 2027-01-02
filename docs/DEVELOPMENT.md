@@ -34,13 +34,13 @@ The menu is composed in `app/src/controls.rs`, and nowhere else. A `Panel` is a 
 
 `app/src/import.rs` has the thread that talks to a camera. It takes `Order`s, answers with `Heard`, and connects again by itself. What is on the screen goes first, then downloads, and then the details of further photos. A camera's network profile pairs with one device, so a phone and a Mac each need their own.
 
-It looks for a camera on all present networks first, also on the phone's hotspot. Opening the gallery already connects there (`Order::Ahead`), but asks for nothing and never leaves the Wi-Fi. If somebody waits for the camera and it is not there, `Phone::reach` has it start its own Wi-Fi and joins that, while it keeps looking on the present one:
+It looks for a camera on all present networks first, also on the phone's hotspot. Opening the gallery already connects there (`Order::Ahead`), but asks for nothing and never leaves the Wi-Fi. Without a camera there, `Phone::prepare` greets it over Bluetooth in the background, up to the last word before it starts its Wi-Fi. A tap then only has to send that. If somebody waits for the camera and it is not there, `Phone::reach` has it start its own Wi-Fi and joins that, while it keeps looking on the present one:
 
-- `app/src/android/bluetooth.rs` greets the camera, pairs the phone with it if needed, reads the name and password of its Wi-Fi, and asks it to start. The camera starts only after Bluetooth is disconnected, and then is silent over Bluetooth. Pairing has two halves. The camera accepts the app over Bluetooth LE, but starts its Wi-Fi only once classic Bluetooth is paired too.
-- `app/src/android/wifi.rs` asks Android for that network. Android asks the user the first time. The channels to look at first save a scan of several seconds.
-- On its own Wi-Fi the camera takes every phone by the same id (`PHONE`). On other networks it knows the app by an id of its own.
+- `app/src/android/bluetooth.rs` greets the camera, pairs the phone with it if needed, reads the name and password of its Wi-Fi, and asks it to start. The camera starts only after Bluetooth is disconnected, and then is silent over Bluetooth. Pairing has two halves. The camera accepts the app over Bluetooth LE, but starts its Wi-Fi only once classic Bluetooth is paired too. That pairing belongs to the phone. If another app made it, this one tries to use it, and advises to forget it only if no Wi-Fi comes.
+- `app/src/android/wifi.rs` asks Android for that network. Android asks the user the first time. The channels to look at first save a scan of several seconds. If the camera's Wi-Fi is not up by then, Android scans everything, which takes 5 seconds and cannot be cut short, so `START` is rather too long than too short.
+- On its own Wi-Fi the camera takes every phone by the same id (`PHONE`). On other networks it knows the app by an id of its own. Both ids come from Android's id for the phone and the signing key, so they survive a new installation.
 
-Of the 8 seconds that this takes, about 5 are the camera starting its Wi-Fi and giving out an address.
+From the tap, this takes about 5 seconds if the camera was greeted ahead, and 7 otherwise. Close to 2 are the camera starting its Wi-Fi, and another 2 are a fixed delay before it gives out an address.
 
 `app/src/android/app.rs` opens and saves photos, and gives slow work to other threads. They answer with `News`. Only `app/src/android/` needs a phone. Everything else also runs in the tests on macOS.
 

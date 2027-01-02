@@ -8,8 +8,11 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// Nikon's cameras drop a connection that sends anything right after it is made.
+/// Some of Nikon's cameras are said to drop a connection that sends anything right after it is made.
+/// A ZR does not, so this is only for another try.
 const SETTLE: Duration = Duration::from_millis(350);
+/// A connection that fails later than this fails for another reason.
+const AT_ONCE: Duration = Duration::from_secs(1);
 const CONNECT: Duration = Duration::from_secs(5);
 const ANSWER: Duration = Duration::from_secs(20);
 /// Somebody may have to press a button on the camera first.
@@ -63,12 +66,12 @@ pub struct Camera {
     pub id: [u8; 16],
 }
 
-fn connect(address: SocketAddr) -> Result<TcpStream> {
+fn connect(address: SocketAddr, settle: Duration) -> Result<TcpStream> {
     let stream = TcpStream::connect_timeout(&address, CONNECT)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(ANSWER))?;
     stream.set_write_timeout(Some(ANSWER))?;
-    std::thread::sleep(SETTLE);
+    std::thread::sleep(settle);
     Ok(stream)
 }
 
@@ -89,7 +92,17 @@ fn listen(mut stream: TcpStream, tell: &Sender<u16>) -> Result<()> {
 impl Camera {
     /// Connects and opens a session.
     pub fn connect(address: SocketAddr, identity: &Identity) -> Result<Self> {
-        let mut commands = connect(address)?;
+        let start = Instant::now();
+        match Self::greet(address, identity, Duration::ZERO) {
+            Err(Error::Lost(_)) if start.elapsed() < AT_ONCE => {
+                Self::greet(address, identity, SETTLE)
+            }
+            result => result,
+        }
+    }
+
+    fn greet(address: SocketAddr, identity: &Identity, settle: Duration) -> Result<Self> {
+        let mut commands = connect(address, settle)?;
         let mut hello = identity.id.to_vec();
         let name = identity.name.encode_utf16().chain([0]);
         hello.extend(name.flat_map(u16::to_le_bytes));
@@ -105,7 +118,7 @@ impl Camera {
         let connection = answer.u32()?;
         let id = answer.take(16)?.try_into().expect("sixteen bytes");
 
-        let mut events = connect(address)?;
+        let mut events = connect(address, settle)?;
         send(&mut events, packet::INIT_EVENT, &connection.to_le_bytes())?;
         if receive(&mut events)?.0 != packet::INIT_EVENT_ACK {
             return Err(Error::Nonsense("no answer for events"));

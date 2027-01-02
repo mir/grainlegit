@@ -709,23 +709,28 @@ impl Gallery {
             "3. Create profile, with this phone's Wi-Fi",
         ];
         match self.camera.as_ref().unwrap_or(&Status::Looking) {
-            Status::Looking => {
+            Status::Looking => (
+                "Looking for your camera…".into(),
+                vec!["Turn it on, and keep it nearby."],
+            ),
+            Status::New => {
                 let lines = vec![
-                    "Turn it on, and keep it nearby.",
-                    "The first time, start pairing in its network menu:",
+                    "In its network menu, choose:",
                     "1. Connect to smart device",
                     "2. Pairing (Bluetooth)",
                     "3. Start pairing",
                 ];
-                ("Looking for your camera…".into(), lines)
+                ("Step 1 of 3: pair your camera".into(), lines)
             }
-            Status::Waking => (
-                "Asking your camera for its Wi-Fi…".into(),
-                vec!["If a code appears, compare it with the camera."],
+            Status::Waking => ("Asking your camera for its Wi-Fi…".into(), Vec::new()),
+            Status::Comparing => (
+                "Step 2 of 3: compare the code".into(),
+                vec!["If the phone and the camera show the same, confirm it on both."],
             ),
-            Status::Joining => (
-                "Joining the camera's Wi-Fi…".into(),
-                vec!["If Android asks, tap Connect."],
+            Status::Joining => ("Joining the camera's Wi-Fi…".into(), Vec::new()),
+            Status::Approving => (
+                "Step 3 of 3: join the camera's Wi-Fi".into(),
+                vec!["When Android asks, tap Connect. It asks only once."],
             ),
             Status::Connecting => ("Connecting to your camera…".into(), Vec::new()),
             Status::Pairing(code) => (
