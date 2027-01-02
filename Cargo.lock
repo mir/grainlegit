@@ -318,6 +318,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "grainlegit-camera"
+version = "0.1.0"
+
+[[package]]
 name = "grainlegit-renderer"
 version = "0.1.0"
 dependencies = [

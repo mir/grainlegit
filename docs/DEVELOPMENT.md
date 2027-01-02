@@ -6,12 +6,13 @@ The [original plan](../PLAN.md) records the goals and performance targets from w
 
 ## Repository layout
 
-One Cargo workspace with two crates:
+One Cargo workspace with three crates:
 
 | Path | Purpose |
 | --- | --- |
 | `app/` | The editor: interface, gallery, export and Android packaging. |
 | `renderer/` | Develops photos on the GPU: film settings, `wgpu` pipelines and WGSL shaders. Knows nothing of the app. |
+| `camera/` | Gets photos from a Nikon camera over its Wi-Fi. Knows nothing of Android, and the app does not use it yet. `scripts/camera` tries it from a Mac. |
 | `profiles/` | Emulsion parameters read by the renderer, with [calibration sources and method](../profiles/grain-calibration.md) |
 | `scripts/` | Setup, build, install and release, and tools for the film model and measurements. |
 
