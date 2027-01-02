@@ -23,6 +23,8 @@ pub enum Icon {
     Looks,
     Print,
     Table,
+    Camera,
+    Download,
 }
 
 /// Points along a cubic curve, without the first one.
@@ -73,6 +75,18 @@ impl Icon {
                 circle(17.5, 18.5, 2.5),
                 line(&[15.3, 6.8, 8.7, 10.7]),
                 line(&[8.7, 13.3, 15.3, 17.2]),
+            ],
+            Icon::Camera => vec![
+                line(&[
+                    3., 7.5, 7.5, 7.5, 9., 4.5, 15., 4.5, 16.5, 7.5, 21., 7.5, 21., 19.5, 3., 19.5,
+                    3., 7.5,
+                ]),
+                circle(12., 13., 3.8),
+            ],
+            Icon::Download => vec![
+                line(&[12., 3.5, 12., 15.]),
+                line(&[7., 10.5, 12., 15.5, 17., 10.5]),
+                line(&[4., 16., 4., 20., 20., 20., 20., 16.]),
             ],
             Icon::Down => vec![line(&[5., 9., 12., 16., 19., 9.])],
             Icon::Back => vec![line(&[15., 5., 8., 12., 15., 19.])],

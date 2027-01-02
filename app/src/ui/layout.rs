@@ -63,10 +63,13 @@ impl Ui {
         let mut page = None;
         let mut close_up = None;
         if self.browsing() {
-            self.gallery.lay_out(&mut canvas, self.size, self.insets);
+            let (size, insets) = (self.size, self.insets);
+            self.shown().lay_out(&mut canvas, size, insets);
             page = Some(std::mem::take(&mut canvas.items));
-            if self.gallery.picking() {
+            if self.shown().picking() {
                 self.lay_out_picking(&mut canvas);
+            } else {
+                self.lay_out_camera_button(&mut canvas);
             }
         } else {
             if self.screen == Screen::Opening {
@@ -343,14 +346,38 @@ impl Ui {
         canvas.target(circle.inset(-self.dp(4.0), -self.dp(4.0)), Target::Compare);
     }
 
-    /// The top and bottom of the gallery while picking photos.
+    fn lay_out_camera_button(&self, canvas: &mut Canvas<Target>) {
+        let title = "Camera";
+        let height = self.dp(48.0);
+        let width = canvas.text_width(title, BODY, true) + self.dp(66.0);
+        let right = self.size[0] - self.dp(16.0);
+        let bottom = self.size[1] - self.insets[1] - self.dp(14.0);
+        let pill = Rect::new(right - width, bottom - height, width, height);
+        self.glass(canvas, pill, height, TINT);
+        let middle = pill.center()[1];
+        canvas.icon(Icon::Camera, [pill.x + self.dp(28.0), middle], 22.0, INK);
+        canvas.text(title, [pill.x + self.dp(46.0), middle], BODY, true, INK);
+        canvas.target(pill, Target::Act(Action::Camera));
+    }
+
+    /// The top and bottom of the gallery while picking photos, or of the photos on a camera.
     fn lay_out_picking(&self, canvas: &mut Canvas<Target>) {
-        let (count, all) = self.gallery.picked_count();
+        let from_camera = self.on_camera();
+        let gallery = if from_camera {
+            &self.camera
+        } else {
+            &self.gallery
+        };
+        let (count, all) = gallery.picked_count();
         let middle = self.insets[0] + self.dp(28.0);
         let button = self.dp(40.0);
         let center = [self.dp(36.0), middle];
         self.glass(canvas, Rect::around(center, button, button), button, TINT);
-        self.icon_button(canvas, Icon::Close, center, Some(Action::StopPicking));
+        let (icon, action) = match from_camera {
+            true => (Icon::Back, Action::Close),
+            false => (Icon::Close, Action::StopPicking),
+        };
+        self.icon_button(canvas, icon, center, Some(action));
 
         let everything = count < all || all == 0;
         let title = ["Deselect all", "Select all"][usize::from(everything)];
@@ -373,9 +400,11 @@ impl Ui {
         );
         self.glass(canvas, label, button, TINT);
         let title = match count {
+            0 if from_camera => gallery.camera().unwrap_or("Camera").to_owned(),
             0 => "Select photos".into(),
             _ => format!("{count} selected"),
         };
+        let title = canvas.fitted(&title, TITLE, true, label.width - self.dp(16.0));
         canvas.centered(&title, label.center(), TITLE, true, INK);
 
         let bottom = self.size[1] - self.insets[1] - self.dp(12.0);
@@ -384,12 +413,16 @@ impl Ui {
         let bar = Rect::new(left, bottom - size[1], size[0], size[1]);
         self.glass(canvas, bar, bar.height, TINT);
         let inner = bar.inset(self.dp(5.0), self.dp(5.0));
-        let width = inner.width / 2.0;
-        let actions = [
-            ("Share", Icon::Share, Action::SharePicked),
-            ("Delete", Icon::Delete, Action::DeletePicked),
-        ];
-        for (index, (title, icon, action)) in actions.into_iter().enumerate() {
+        let actions: &[_] = if from_camera {
+            &[("Download", Icon::Download, Action::DownloadPicked)]
+        } else {
+            &[
+                ("Share", Icon::Share, Action::SharePicked),
+                ("Delete", Icon::Delete, Action::DeletePicked),
+            ]
+        };
+        let width = inner.width / actions.len() as f32;
+        for (index, &(title, icon, action)) in actions.iter().enumerate() {
             let place = Rect::new(inner.x + index as f32 * width, inner.y, width, inner.height);
             let [x, y] = place.center();
             let color = if count > 0 { INK } else { DISABLED };
@@ -420,13 +453,30 @@ impl Ui {
                 Some(("Share", Action::Share(*id))),
             ),
             Notice::Failed(error) => (error.clone(), None),
+            Notice::Downloading(done, all, share) => (
+                match all {
+                    1 => format!("Downloading… {:.0}%", share * 100.0),
+                    _ => format!("Downloading {} of {all}… {:.0}%", done + 1, share * 100.0),
+                },
+                Some(("Cancel", Action::CancelDownload)),
+            ),
+            Notice::Downloaded(ids) => match ids[..] {
+                [id] => (
+                    "Downloaded to your gallery".into(),
+                    Some(("Edit", Action::Open(id))),
+                ),
+                _ => (
+                    format!("{} photos downloaded", ids.len()),
+                    Some(("Show", Action::Close)),
+                ),
+            },
         };
         let height = self.dp(48.0);
         let top = self.insets[0] + self.dp(60.0);
         let bar = Rect::new(self.dp(16.0), top, self.size[0] - self.dp(32.0), height);
         self.glass(canvas, bar, height, TINT);
         let middle = bar.center()[1];
-        if let Notice::Saving(share) = notice {
+        if let Notice::Saving(share) | Notice::Downloading(_, _, share) = notice {
             let done = Rect {
                 width: bar.width * share,
                 ..bar
@@ -438,7 +488,7 @@ impl Ui {
         let start = [bar.x + self.dp(18.0), middle];
         canvas.text(&text, start, BODY, false, INK);
         let mut right = bar.right();
-        if !matches!(notice, Notice::Saving(_)) {
+        if !matches!(notice, Notice::Saving(_) | Notice::Downloading(..)) {
             right -= self.dp(24.0);
             self.icon_button(canvas, Icon::Close, [right, middle], Some(Action::Dismiss));
             right -= self.dp(20.0);
@@ -452,7 +502,7 @@ impl Ui {
         let message = match (&self.message, self.screen) {
             (Some(message), _) => message,
             (None, Screen::Opening) => "Opening photo…",
-            (None, Screen::Gallery | Screen::Editor(_)) => return,
+            (None, Screen::Gallery | Screen::Camera | Screen::Editor(_)) => return,
         };
         let width = canvas.text_width(message, BODY, false) + self.dp(32.0);
         let pill = Rect::around(self.area().center(), width, self.dp(36.0));

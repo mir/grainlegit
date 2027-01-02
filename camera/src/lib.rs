@@ -3,13 +3,16 @@
 //! The camera speaks PTP/IP (CIPA DC-005), with pairing of Nikon's own. What is known about that
 //! comes from libgphoto2's issue 1314 and from the notes of OpenZCine and Z50II-Connect.
 
+pub mod bluetooth;
 mod client;
 mod data;
 pub mod fake;
+mod find;
 mod packet;
 
 pub use client::{ANY, Camera, Identity, JPEG, PHONE, Pairing};
 pub use data::{DeviceInfo, Kind, ObjectInfo, safe_name};
+pub use find::{Found, addresses, find};
 
 use std::fmt;
 use std::io;

@@ -27,6 +27,33 @@ pub fn load(
     Ok(photo)
 }
 
+/// The pixels of a small picture as RGBA, and its size.
+pub fn picture(bytes: &[u8]) -> Result<(Vec<u8>, [u32; 2]), String> {
+    let mut decoder = std::ptr::null_mut();
+    check("open", unsafe {
+        AImageDecoder_createFromBuffer(bytes.as_ptr().cast(), bytes.len(), &mut decoder)
+    })?;
+    let decoder = Decoder { decoder };
+    let size = decoder.size();
+    if size[0].max(size[1]) > 4096 {
+        return Err("The camera sent a picture that is too large".into());
+    }
+    let stride = size[0] as usize * 4;
+    let mut rgba = vec![0; stride * size[1] as usize];
+    let raw = decoder.decoder;
+    unsafe {
+        check(
+            "convert",
+            AImageDecoder_setAndroidBitmapFormat(raw, RGBA_8888),
+        )?;
+        check(
+            "decode",
+            AImageDecoder_decodeImage(raw, rgba.as_mut_ptr().cast(), stride, rgba.len()),
+        )?;
+    }
+    Ok((rgba, size))
+}
+
 /// Names a file, and changes when its content does.
 pub fn identity(path: &Path) -> String {
     let changed = std::fs::metadata(path).ok().and_then(|file| {
@@ -40,6 +67,11 @@ pub fn identity(path: &Path) -> String {
 #[link(name = "jnigraphics")]
 unsafe extern "C" {
     fn AImageDecoder_createFromFd(fd: c_int, decoder: *mut *mut c_void) -> c_int;
+    fn AImageDecoder_createFromBuffer(
+        buffer: *const c_void,
+        length: usize,
+        decoder: *mut *mut c_void,
+    ) -> c_int;
     fn AImageDecoder_delete(decoder: *mut c_void);
     fn AImageDecoder_getHeaderInfo(decoder: *const c_void) -> *const c_void;
     fn AImageDecoderHeaderInfo_getWidth(info: *const c_void) -> i32;

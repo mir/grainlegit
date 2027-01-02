@@ -144,6 +144,17 @@ pub fn lens(bytes: &[u8]) -> Vec<(u16, Vec<u8>)> {
     read().unwrap_or_default()
 }
 
+/// How a JPEG is turned, from its first bytes, if its EXIF data comes first as cameras have it.
+pub fn orientation(head: &[u8]) -> Option<i32> {
+    const ORIENTATION: u16 = 0x0112;
+    let segment = head.strip_prefix(b"\xFF\xD8\xFF\xE1")?;
+    let tiff = Tiff::new(segment.get(2..)?.strip_prefix(b"Exif\0\0")?)?;
+    let mut entries = tiff.entries(tiff.long(4)? as usize)?;
+    let entry = entries.find(|entry| tiff.short(*entry) == Some(ORIENTATION))?;
+    let value = tiff.short(entry + 8)?;
+    (1..=8).contains(&value).then_some(value.into())
+}
+
 /// Where a JPEG has its EXIF data.
 pub fn exif(jpeg: &[u8]) -> Option<std::ops::Range<usize>> {
     const NAME: &[u8] = b"Exif\0\0";
@@ -225,6 +236,18 @@ pub fn with_lens(jpeg: &[u8], lens: &[(u16, Vec<u8>)]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_bytes_tell_how_a_photo_is_turned() {
+        // As a Nikon ZR writes it.
+        let mut head = b"\xFF\xD8\xFF\xE1\xFF\xFEExif\0\0II*\0\x08\0\0\0\x02\0".to_vec();
+        head.extend(b"\x0F\x01\x02\0\x12\0\0\0\xAC\0\0\0");
+        head.extend(b"\x12\x01\x03\0\x01\0\0\0\x08\0\0\0");
+        assert_eq!(orientation(&head), Some(8));
+        for length in 0..head.len() - 2 {
+            assert_eq!(orientation(&head[..length]), None);
+        }
+    }
 
     #[test]
     fn a_lens_joins_the_other_details() {

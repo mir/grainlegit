@@ -18,9 +18,13 @@ use std::sync::Arc;
 
 const IMAGES: &str = "content://media/external/images/media";
 const DAY: i64 = 86_400_000;
+const BLUETOOTH: [&str; 2] = [
+    "android.permission.BLUETOOTH_SCAN",
+    "android.permission.BLUETOOTH_CONNECT",
+];
 
 type Result<T> = std::result::Result<T, String>;
-type Java<T> = jni::errors::Result<T>;
+pub type Java<T> = jni::errors::Result<T>;
 
 pub fn uri(id: i64) -> String {
     format!("{IMAGES}/{id}")
@@ -64,7 +68,13 @@ unsafe extern "C" {
     fn AndroidBitmap_unlockPixels(env: *mut jni::sys::JNIEnv, bitmap: jni::sys::jobject) -> c_int;
 }
 
-fn object<'a>(env: &mut JNIEnv<'a>, on: &JObject, name: &str, class: &str) -> Java<JObject<'a>> {
+/// Calls a method without arguments that returns an object of this class.
+pub fn object<'a>(
+    env: &mut JNIEnv<'a>,
+    on: &JObject,
+    name: &str,
+    class: &str,
+) -> Java<JObject<'a>> {
     env.call_method(on, name, format!("()L{class};"), &[])?.l()
 }
 
@@ -229,7 +239,7 @@ impl Android {
     }
 
     /// Calls Java with the activity. `what` it was for goes into the error.
-    fn call<T>(
+    pub fn call<T>(
         &self,
         what: &str,
         call: impl FnOnce(&mut JNIEnv, &JObject) -> Java<T>,
@@ -299,17 +309,40 @@ impl Android {
         })
     }
 
-    /// Opens the system's question. The app resumes after the answer.
+    /// Whether the app may use Bluetooth.
+    pub fn may_use_bluetooth(&self) -> bool {
+        let may = self.call("check the Bluetooth permission", |env, activity| {
+            for name in BLUETOOTH {
+                let name = env.new_string(name)?;
+                let signature = "(Ljava/lang/String;)I";
+                let arguments = [(&name).into()];
+                let status =
+                    env.call_method(activity, "checkSelfPermission", signature, &arguments)?;
+                if status.i()? != 0 {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        });
+        may.unwrap_or(false)
+    }
+
+    pub fn ask_for_bluetooth(&self) -> Result<()> {
+        self.ask_for(&BLUETOOTH)
+    }
+
     pub fn ask_for_access(&self) -> Result<()> {
-        self.call("ask for photo access", |env, activity| {
-            let names = strings(
-                env,
-                &[
-                    "android.permission.READ_MEDIA_IMAGES",
-                    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
-                    "android.permission.ACCESS_MEDIA_LOCATION",
-                ],
-            )?;
+        self.ask_for(&[
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+            "android.permission.ACCESS_MEDIA_LOCATION",
+        ])
+    }
+
+    /// Opens the system's question. The app resumes after the answer.
+    fn ask_for(&self, permissions: &[&str]) -> Result<()> {
+        self.call("ask for a permission", |env, activity| {
+            let names = strings(env, permissions)?;
             let signature = "([Ljava/lang/String;I)V";
             let arguments = [(&names).into(), 1.into()];
             env.call_method(activity, "requestPermissions", signature, &arguments)?;
@@ -602,11 +635,16 @@ impl Android {
     pub fn add(&self, file: &Path, format: Format) -> Result<i64> {
         let time = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
         let name = format!("Grainlegit_{}.{}", time.as_millis(), format.extension());
+        self.add_as(file, &name, format, "Pictures/Grainlegit")
+    }
+
+    /// Adds a file to a folder of the library. Android changes a name that is there already.
+    pub fn add_as(&self, file: &Path, name: &str, format: Format, folder: &str) -> Result<i64> {
         let uri = self.call("create the exported photo", |env, activity| {
             let texts = [
-                ("_display_name", name.as_str()),
+                ("_display_name", name),
                 ("mime_type", format.mime()),
-                ("relative_path", "Pictures/Grainlegit"),
+                ("relative_path", folder),
             ];
             // Others see it only once it is complete.
             let values = values(env, &texts, Some(1))?;

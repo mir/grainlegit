@@ -4,10 +4,12 @@
 //! with [News].
 
 mod app;
+mod bluetooth;
 mod decoder;
 mod frames;
 mod gpu;
 mod media;
+mod wifi;
 
 use crate::gallery::Access;
 use crate::saved::Saved;
@@ -178,6 +180,7 @@ fn android_main(app: AndroidApp) {
                 MainEvent::Pause => {
                     resumed = false;
                     leaving = true;
+                    state.paused();
                 }
                 MainEvent::Destroy => {
                     leaving = true;

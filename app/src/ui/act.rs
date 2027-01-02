@@ -1,7 +1,7 @@
 //! What the controls do.
 
 use super::sheet::{LOOK_WIDTH, PICTURE_GAP};
-use super::{Action, PICTURE_ROW, Request, Ui};
+use super::{Action, Notice, PICTURE_ROW, Request, Ui};
 use crate::controls::{Panel, Section};
 use crate::edit::Tool;
 use crate::geometry::Geometry;
@@ -123,10 +123,22 @@ impl Ui {
                 }
             }
             Action::ResetCurve => state.reset_curve(),
-            Action::Open(id) => self.requests.push(Request::Open(id)),
-            Action::Pick(id) => self.gallery.pick(id),
-            Action::PickDay(day) => self.gallery.pick_day(day),
-            Action::PickAll(all) => self.gallery.pick_all(all),
+            Action::Open(id) => {
+                if matches!(self.notice, Some(Notice::Downloaded(_))) {
+                    self.notice = None;
+                }
+                self.requests.push(Request::Open(id));
+            }
+            Action::Pick(id) => self.shown().pick(id),
+            Action::PickDay(day) => self.shown().pick_day(day),
+            Action::PickAll(all) => self.shown().pick_all(all),
+            Action::Camera => self.browse_camera(),
+            Action::DownloadPicked => {
+                let picked = self.camera.picked();
+                self.camera.pick_all(false);
+                self.requests.push(Request::Download(picked));
+            }
+            Action::CancelDownload => self.requests.push(Request::CancelDownload),
             Action::StopPicking => self.gallery.stop_picking(),
             Action::SharePicked => {
                 let picked = self.gallery.picked();
@@ -137,7 +149,12 @@ impl Ui {
                 self.requests.push(Request::Delete(picked));
             }
             Action::Allow => self.requests.push(Request::Allow),
-            Action::Close => self.browse(),
+            Action::Close => {
+                if matches!(self.notice, Some(Notice::Downloaded(_))) {
+                    self.notice = None;
+                }
+                self.browse();
+            }
             Action::SaveCopy | Action::Replace => {
                 state.sheet = None;
                 self.requests.push(match action {
@@ -169,7 +186,7 @@ impl Ui {
             self.act(Action::CloseSheet);
         } else if self.state.mode.is_some() {
             self.act(Action::Cancel);
-        } else if !self.browsing() {
+        } else if !self.browsing() || self.on_camera() {
             self.browse();
         } else if self.gallery.picking() {
             self.gallery.stop_picking();

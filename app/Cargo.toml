@@ -20,6 +20,7 @@ required-features = ["tune"]
 [dependencies]
 ab_glyph = "0.2.33"
 bytemuck.workspace = true
+grainlegit-camera = { path = "../camera" }
 grainlegit-renderer = { path = "../renderer" }
 pollster.workspace = true
 serde_json.workspace = true
