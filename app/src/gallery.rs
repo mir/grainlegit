@@ -1,8 +1,9 @@
-//! The home screen: the phone's photos by day.
+//! Photos by day: those of the phone, which are the home screen, or those of a camera.
 
 use crate::canvas::*;
 use crate::haptics::Haptic;
 use crate::icons::Icon;
+use crate::import::Status;
 use crate::motion::Scroll;
 use crate::scene::{Paint, Rect};
 use crate::ui::{Action, Target};
@@ -61,6 +62,8 @@ enum Row {
     Top,
     Access,
     Text(&'static str),
+    /// How it goes with the camera.
+    Status,
     /// The day and its photos.
     Day(i64, Range<usize>),
     Shots(Range<usize>),
@@ -68,10 +71,12 @@ enum Row {
 
 #[derive(Default)]
 pub struct Gallery {
+    /// The camera whose photos these are, if they are not the phone's. They are only for picking.
+    camera: Option<Status>,
     access: Access,
     /// The latest first. None until they are read.
     photos: Option<Vec<Shot>>,
-    /// These get a dot.
+    /// These get a dot, or those of a camera that are on the phone already a mark.
     edited: Vec<i64>,
     today: i64,
     pub scroll: Scroll,
@@ -189,6 +194,37 @@ pub fn square(rgba: &[u8], [width, height]: [u32; 2]) -> Vec<u8> {
 }
 
 impl Gallery {
+    /// For the photos of a camera.
+    pub fn of_camera() -> Self {
+        Self {
+            camera: Some(Status::default()),
+            picked: Some(HashSet::new()),
+            ..Self::default()
+        }
+    }
+
+    pub fn set_status(&mut self, status: Status) {
+        self.camera = Some(status);
+    }
+
+    /// The name of the camera, once it is connected.
+    pub fn camera(&self) -> Option<&str> {
+        match &self.camera {
+            Some(Status::Ready(name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn today(&self) -> i64 {
+        self.today
+    }
+
+    /// Another gallery uses the layers now, so all pictures have to load again.
+    pub fn forget_all(&mut self) {
+        self.slots.clear();
+        self.wanted.clear();
+    }
+
     pub fn set_photos(&mut self, access: Access, photos: Vec<Shot>, today: i64) {
         if self.access != access {
             // Without access there were no places either.
@@ -376,7 +412,8 @@ impl Gallery {
 
     /// Room under the photos, in dp. The buttons for picked photos need more.
     fn footroom(&self) -> f32 {
-        if self.picking() { 96.0 } else { 12.0 }
+        // The button for the camera needs some too.
+        if self.picking() { 96.0 } else { 76.0 }
     }
 
     /// Scrolls to where a finger holds the bar.
@@ -472,10 +509,17 @@ impl Gallery {
 
     fn rows(&self) -> (Vec<Row>, Vec<i64>) {
         let mut rows = vec![Row::Top];
+        if !matches!(self.camera, None | Some(Status::Ready(_))) {
+            rows.push(Row::Status);
+        }
         let Some(photos) = &self.photos else {
             return (rows, Vec::new());
         };
-        if self.access != Access::Full {
+        if self.camera.is_some() {
+            if photos.is_empty() && self.camera().is_some() {
+                rows.push(Row::Text("No JPEG photos on the camera."));
+            }
+        } else if self.access != Access::Full {
             rows.push(Row::Access);
         } else if photos.is_empty() {
             rows.push(Row::Text("No photos on this phone yet."));
@@ -512,6 +556,7 @@ impl Gallery {
             Row::Top => insets[0] + canvas.dp(4.0) + headroom,
             Row::Access => canvas.dp(112.0),
             Row::Text(_) => canvas.dp(48.0),
+            Row::Status => canvas.dp(36.0 + 22.0 * self.explained().1.len() as f32 + 24.0),
             Row::Day(..) => canvas.dp(32.0),
             Row::Shots(_) => cell + gap,
         };
@@ -547,13 +592,14 @@ impl Gallery {
                     canvas.text(text, at, BODY, false, MUTED);
                 }
                 Row::Day(day, range) => {
-                    if settled && !self.places.contains_key(&day) {
+                    if settled && self.camera.is_none() && !self.places.contains_key(&day) {
                         self.places.insert(day, None);
                         self.unplaced.push((day, ids[range.clone()].to_vec()));
                     }
                     let place = Rect::new(0.0, y, width, row_height);
                     self.lay_out_day(canvas, place, day, &ids[range]);
                 }
+                Row::Status => self.lay_out_status(canvas, Rect::new(0.0, y, width, row_height)),
                 Row::Access => self.lay_out_access(canvas, Rect::new(0.0, y, width, row_height)),
                 Row::Shots(range) => {
                     for (column, index) in range.enumerate() {
@@ -565,6 +611,14 @@ impl Gallery {
                             canvas.paint(place, 0.0, ACCENT, Paint::Picture(layer));
                         }
                         self.cells.push((place, index));
+                        if self.camera.is_some() && self.edited.contains(id) {
+                            let inset = canvas.dp(15.0);
+                            let center = [place.right() - inset, place.bottom() - inset];
+                            let size = canvas.dp(20.0);
+                            let mark = Rect::around(center, size, size);
+                            canvas.fill(mark, size, [0.0, 0.0, 0.0, 0.5]);
+                            canvas.icon(Icon::Download, center, 13.0, INK);
+                        }
                         if let Some(picked) = &self.picked {
                             let picked = picked.contains(id);
                             if picked {
@@ -643,6 +697,67 @@ impl Gallery {
             let pill = Rect::around([right - width / 2.0, middle], width, canvas.dp(32.0));
             canvas.fill(pill, pill.height, [0.17, 0.17, 0.17, 1.0]);
             canvas.centered(&label, pill.center(), TITLE, true, INK);
+        }
+    }
+
+    /// What to say while the camera is not connected: a title, and lines below it.
+    fn explained(&self) -> (String, Vec<&str>) {
+        const PROFILE: [&str; 4] = [
+            "In the camera's network menu:",
+            "1. Connect to smart device",
+            "2. Wi-Fi connection (STA mode)",
+            "3. Create profile, with this phone's Wi-Fi",
+        ];
+        match self.camera.as_ref().unwrap_or(&Status::Looking) {
+            Status::Looking => {
+                let lines = vec![
+                    "Turn it on, and keep it nearby.",
+                    "The first time, start pairing in its network menu:",
+                    "1. Connect to smart device",
+                    "2. Pairing (Bluetooth)",
+                    "3. Start pairing",
+                ];
+                ("Looking for your camera…".into(), lines)
+            }
+            Status::Waking => (
+                "Asking your camera for its Wi-Fi…".into(),
+                vec!["If a code appears, compare it with the camera."],
+            ),
+            Status::Joining => (
+                "Joining the camera's Wi-Fi…".into(),
+                vec!["If Android asks, tap Connect."],
+            ),
+            Status::Connecting => ("Connecting to your camera…".into(), Vec::new()),
+            Status::Pairing(code) => (
+                format!("Does the camera show {code}?"),
+                vec![
+                    "Then confirm on the camera.",
+                    "If it shows another code, cancel there.",
+                ],
+            ),
+            Status::Taken => {
+                let mut lines = vec!["Each of its profiles is for one device."];
+                lines.extend(PROFILE);
+                ("The camera is paired with another device".into(), lines)
+            }
+            Status::Failed(error) => ("Trying again…".into(), vec![error]),
+            Status::Ready(name) => (name.clone(), Vec::new()),
+        }
+    }
+
+    fn lay_out_status(&self, canvas: &mut Canvas<Target>, row: Rect) {
+        let well = row.inset(canvas.dp(16.0), canvas.dp(6.0));
+        canvas.fill(well, canvas.dp(18.0), WELL);
+        let x = well.x + canvas.dp(16.0);
+        let room = well.width - canvas.dp(32.0);
+        let (title, lines) = self.explained();
+        let mut middle = well.y + canvas.dp(24.0);
+        let title = canvas.fitted(&title, TITLE, true, room);
+        canvas.text(&title, [x, middle], TITLE, true, INK);
+        for line in lines {
+            middle += canvas.dp(22.0);
+            let line = canvas.fitted(line, BODY, false, room);
+            canvas.text(&line, [x, middle], BODY, false, MUTED);
         }
     }
 

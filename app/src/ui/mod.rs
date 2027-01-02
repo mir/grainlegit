@@ -74,6 +74,10 @@ pub enum Action {
     SharePicked,
     DeletePicked,
     Allow,
+    /// Shows the photos on the camera.
+    Camera,
+    DownloadPicked,
+    CancelDownload,
     Close,
     SaveCopy,
     Replace,
@@ -89,6 +93,11 @@ pub enum Request {
     /// Measure this pixel of the frame for white balance.
     Sample(Geometry, [u32; 2]),
     Allow,
+    /// Connect to the camera.
+    OpenCamera,
+    CloseCamera,
+    Download(Vec<i64>),
+    CancelDownload,
     Open(i64),
     Save,
     /// Save over the open photo.
@@ -109,6 +118,9 @@ pub enum Notice {
     Saved(i64),
     Replaced(i64),
     Failed(String),
+    /// How many photos came from the camera, of how many, and the share of all bytes.
+    Downloading(usize, usize, f32),
+    Downloaded(Vec<i64>),
 }
 
 /// A photo beside the open one.
@@ -208,6 +220,8 @@ struct Finger {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Screen {
     Gallery,
+    /// The photos on a camera.
+    Camera,
     /// A photo that still loads, or failed to.
     Opening,
     /// A photo of this size.
@@ -230,6 +244,8 @@ pub struct Ui {
     message: Option<String>,
     requests: Vec<Request>,
     pub gallery: Gallery,
+    /// The photos on the camera.
+    pub camera: Gallery,
     /// Whether the open photo can be deleted.
     deletable: bool,
     notice: Option<Notice>,
@@ -289,6 +305,7 @@ impl Ui {
             message: None,
             requests: Vec::new(),
             gallery: Gallery::default(),
+            camera: Gallery::of_camera(),
             deletable: false,
             notice: None,
             beside: [None; 2],
@@ -319,25 +336,56 @@ impl Ui {
 
     pub fn browse(&mut self) {
         self.release();
+        self.leave_camera();
         self.screen = Screen::Gallery;
         self.message = None;
     }
 
+    fn browse_camera(&mut self) {
+        self.release();
+        self.screen = Screen::Camera;
+        self.gallery.forget_all();
+        self.camera.pick_all(false);
+        self.requests.push(Request::OpenCamera);
+    }
+
+    fn leave_camera(&mut self) {
+        if self.on_camera() {
+            self.camera.forget_all();
+            self.requests.push(Request::CloseCamera);
+        }
+    }
+
+    /// Whether photos fill the screen, of the phone or of a camera.
     pub fn browsing(&self) -> bool {
-        self.screen == Screen::Gallery
+        matches!(self.screen, Screen::Gallery | Screen::Camera)
+    }
+
+    pub fn on_camera(&self) -> bool {
+        self.screen == Screen::Camera
+    }
+
+    /// The photos that are on the screen while [Self::browsing].
+    fn shown(&mut self) -> &mut Gallery {
+        if self.on_camera() {
+            &mut self.camera
+        } else {
+            &mut self.gallery
+        }
     }
 
     /// Size of the open photo.
     fn photo(&self) -> Option<[u32; 2]> {
         match self.screen {
             Screen::Editor(size) => Some(size),
-            Screen::Gallery | Screen::Opening => None,
+            Screen::Gallery | Screen::Camera | Screen::Opening => None,
         }
     }
 
     /// Leaves the gallery for a photo with this edit, which [Self::open] then shows.
     pub fn edit(&mut self, edit: Edit, deletable: bool) {
         self.release();
+        self.leave_camera();
         self.tapped = None;
         self.screen = Screen::Opening;
         self.deletable = deletable;
@@ -380,7 +428,7 @@ impl Ui {
     /// What a finger scrolls up and down.
     fn scroller(&mut self) -> &mut Scroll {
         if self.browsing() {
-            &mut self.gallery.scroll
+            &mut self.shown().scroll
         } else {
             &mut self.list
         }

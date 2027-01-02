@@ -145,8 +145,8 @@ impl Ui {
             Gesture::List => self.scroller().hold(),
             _ => {}
         }
-        self.gallery.end_sweep();
-        self.gallery.end_jump();
+        self.shown().end_sweep();
+        self.shown().end_jump();
         self.sheet.target = 0.0;
         self.crop_hold.target = 0.0;
         if self.landing.is_none() {
@@ -213,7 +213,7 @@ impl Ui {
                 list,
             },
             Target::Bar => {
-                self.gallery.jump(at[1]);
+                self.shown().jump(at[1]);
                 Gesture::Bar
             }
             _ if !self.ready() && !matches!(first, Target::Photo) => Gesture::None,
@@ -420,8 +420,11 @@ impl Ui {
                 self.scrolled(start, seconds);
             }
             Gesture::Row(_) | Gesture::List | Gesture::Sheet => self.scrolled(step, seconds),
-            Gesture::Sweep => self.haptics.extend(self.gallery.sweep(finger.at)),
-            Gesture::Bar => self.gallery.jump(finger.at[1]),
+            Gesture::Sweep => {
+                let haptic = self.shown().sweep(finger.at);
+                self.haptics.extend(haptic);
+            }
+            Gesture::Bar => self.shown().jump(finger.at[1]),
             Gesture::Ruler { .. } if far && !sideways => self.gesture = Gesture::None,
             Gesture::Ruler { ruler, .. } if far => {
                 self.gesture = Gesture::Slide(ruler);
@@ -564,8 +567,8 @@ impl Ui {
             }
             Gesture::Crop(_) => self.crop_hold.target = 0.0,
             Gesture::Compare => self.comparing = false,
-            Gesture::Sweep => self.gallery.end_sweep(),
-            Gesture::Bar => self.gallery.end_jump(),
+            Gesture::Sweep => self.shown().end_sweep(),
+            Gesture::Bar => self.shown().end_jump(),
             Gesture::Swipe { velocity } => {
                 let velocity = if self.now - finger.time > PAUSE {
                     0.0
@@ -678,12 +681,13 @@ impl Ui {
         let held = self.gesture == Gesture::List;
         self.list.step(seconds, pixel, held);
         if self.browsing() {
-            self.haptics.extend(self.gallery.step(seconds, pixel, held));
+            let haptic = self.shown().step(seconds, pixel, held);
+            self.haptics.extend(haptic);
         }
         if self.waits_for_long_press()
             && let Some(finger) = self.fingers.first().copied()
             && self.now - finger.time >= LONG_PRESS
-            && self.gallery.start_sweep(finger.at)
+            && self.shown().start_sweep(finger.at)
         {
             self.gesture = Gesture::Sweep;
             self.haptics.push(Haptic::Hold);
@@ -730,7 +734,13 @@ impl Ui {
             .iter()
             .any(|spring| spring.moving())
             || self.tapped.is_some()
-            || self.browsing() && self.gallery.animating()
+            || self.browsing()
+                && if self.on_camera() {
+                    &self.camera
+                } else {
+                    &self.gallery
+                }
+                .animating()
             || self.waits_for_long_press()
     }
 }

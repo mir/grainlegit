@@ -5,18 +5,22 @@ use super::decoder;
 use super::gpu::{Message, PageJob, reader};
 use super::media::{self, Android};
 use super::{Job, log, worker};
+use super::{bluetooth, wifi};
 use crate::edit::{Edit, Tool};
 use crate::export::{Buffered, Format, Job as ExportJob};
 use crate::gallery::{Access, Shot, Wanted};
 use crate::geometry::Layout;
+use crate::import::{self, Heard, Order, Status};
 use crate::painter::PAGES;
 use crate::photo::{self, Photo, Reader, Source};
 use crate::saved::Saved;
 use crate::ui::{Notice, Page, Request, Ui};
+use grainlegit_camera::Found;
 use grainlegit_renderer::{Sample, jpeg::CANCELLED};
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -24,6 +28,8 @@ use std::time::{Duration, Instant};
 
 /// How often to look for new photos.
 pub const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// How long a camera has to answer on the present Wi-Fi before the phone stops joining another.
+const SURE: Duration = Duration::from_secs(1);
 /// How long an edit rests before it is saved.
 pub const SAVE_DELAY: Duration = Duration::from_millis(300);
 
@@ -45,6 +51,111 @@ pub enum News {
     Page(u64),
     /// Saved edits whose photos do not open any more.
     Lost(Vec<i64>),
+    Camera(Heard),
+}
+
+/// What the import from a camera needs of Android.
+struct Phone {
+    android: Android,
+    folder: PathBuf,
+    /// Whether somebody was asked for Bluetooth already.
+    asked: bool,
+    /// Whether the phone tried the Wi-Fi that the camera last told, without asking it again.
+    tried: bool,
+    /// The camera's own Wi-Fi.
+    own: Option<wifi::Joined>,
+    tell: Arc<dyn Fn(News) + Send + Sync>,
+}
+
+impl import::Phone for Phone {
+    fn find(&self, patience: Duration) -> Option<Found> {
+        let start = Instant::now();
+        grainlegit_camera::find(patience).unwrap_or_else(|error| {
+            log(&format!("Cannot look for a camera: {error}"));
+            // Such as without any network.
+            std::thread::sleep(patience.saturating_sub(start.elapsed()));
+            None
+        })
+    }
+
+    fn reach(&mut self, closed: &dyn Fn() -> bool) -> Result<Option<SocketAddr>, String> {
+        if !self.android.may_use_bluetooth() {
+            if !std::mem::replace(&mut self.asked, true) {
+                import::Phone::tell(self, Heard::NeedsBluetooth);
+            }
+            return Ok(None);
+        }
+        if !bluetooth::enabled(&self.android) {
+            return Ok(None);
+        }
+        // The camera can turn up on the present Wi-Fi at any time, which is faster than its own.
+        let here = Mutex::new(None::<Instant>);
+        let done = AtomicBool::new(false);
+        let since = || here.lock().ok().and_then(|here| *here);
+        let told = bluetooth::told(&self.folder).filter(|_| !self.tried);
+        let patience = Duration::from_secs(if told.is_some() { 2 } else { 8 });
+        let (phone, tried) = (&*self, self.tried);
+        let (tried, joined) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let found = import::Phone::find(phone, Duration::from_millis(500));
+                    if let Ok(mut here) = here.lock() {
+                        *here = found.and(here.or_else(|| Some(Instant::now())));
+                    }
+                    if found.is_some() {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            });
+            let result = (|| {
+                let status = |status| import::Phone::tell(phone, Heard::Status(status));
+                let found = || status(Status::Waking);
+                let stop = || since().is_some();
+                let woken = bluetooth::wake(&phone.android, &phone.folder, patience, &found, &stop);
+                let (tried, wifi) = match woken {
+                    Ok(Some(wifi)) => (false, wifi),
+                    Ok(None) if stop() => return (tried, Ok(None)),
+                    // A camera is silent over Bluetooth while its Wi-Fi is on.
+                    Ok(None) => match told {
+                        Some(wifi) => (true, wifi),
+                        None => return (tried, Ok(None)),
+                    },
+                    Err(error) => return (tried, Err(error)),
+                };
+                status(Status::Joining);
+                // For a moment the camera's own network can look like the present one.
+                let elsewhere = || since().is_some_and(|since| since.elapsed() > SURE);
+                let joined = wifi::join(&phone.android, &wifi, closed, &elsewhere);
+                (tried, joined)
+            })();
+            done.store(true, Ordering::Relaxed);
+            result
+        });
+        self.tried = tried;
+        self.own = joined?;
+        Ok(self.own.as_ref().and_then(|own| own.camera))
+    }
+
+    fn release(&mut self) {
+        self.own = None;
+    }
+
+    fn decode(&self, jpeg: &[u8]) -> Result<(Vec<u8>, [u32; 2]), String> {
+        decoder::picture(jpeg)
+    }
+
+    fn keep(&self, file: &Path, name: &str) -> Result<i64, String> {
+        let folder = "Pictures/Grainlegit Camera";
+        self.android.add_as(file, name, Format::Jpeg, folder)
+    }
+
+    fn tell(&self, heard: Heard) {
+        (self.tell)(News::Camera(heard));
+    }
+
+    fn log(&self, message: &str) {
+        log(message);
+    }
 }
 
 /// The pictures that the gallery waits for.
@@ -149,6 +260,7 @@ pub struct App {
     ahead: Sender<Job>,
     library: Sender<Job>,
     places: Sender<Job>,
+    camera: Sender<Order>,
     /// The state of the library at the last look, and when that was.
     generation: Arc<AtomicI64>,
     pub looked: Instant,
@@ -167,6 +279,17 @@ impl App {
     ) -> Self {
         let mut app = Self {
             pictures: Pictures::load(&android, &tell),
+            camera: import::start(
+                Phone {
+                    android: android.clone(),
+                    tell: tell.clone(),
+                    folder: folder.clone(),
+                    asked: false,
+                    tried: false,
+                    own: None,
+                },
+                folder.clone(),
+            ),
             android,
             ui: Ui::default(),
             saved,
@@ -200,6 +323,10 @@ impl App {
     /// Orders what the gallery lacks: pictures, and the names of places.
     pub fn fill_gallery(&mut self) {
         self.pictures.add(self.ui.gallery.take_wanted());
+        let wanted = self.ui.camera.take_wanted();
+        if !wanted.is_empty() {
+            self.order(Order::Pictures(wanted));
+        }
         for (day, ids) in self.ui.gallery.take_unplaced() {
             let (android, tell) = (self.android.clone(), self.tell.clone());
             let _ = self.places.send(Box::new(move || {
@@ -218,6 +345,10 @@ impl App {
                 tell(News::Place(day, name));
             }));
         }
+    }
+
+    fn order(&self, order: Order) {
+        let _ = self.camera.send(order);
     }
 
     /// Finds the saved edits whose photos are gone, though the app may see every photo.
@@ -534,6 +665,7 @@ impl App {
                     let _ = self.renderer.send(Message::Picture(picture.layer, rgba));
                 }
             }
+            News::Camera(heard) => self.hear_camera(heard),
             News::Progress(share) => self.ui.set_notice(Some(Notice::Saving(share))),
             News::Exported(replaced, result) => {
                 self.export = None;
@@ -548,6 +680,45 @@ impl App {
                         log(&error);
                         Some(Notice::Failed(error))
                     }
+                });
+                self.refresh();
+            }
+        }
+    }
+
+    fn hear_camera(&mut self, heard: Heard) {
+        match heard {
+            Heard::Status(status) => {
+                log(&format!("Camera: {status:?}"));
+                self.ui.camera.set_status(status);
+            }
+            Heard::Shots(shots, downloaded) => {
+                let today = self.ui.gallery.today();
+                self.ui.camera.set_photos(Access::Full, shots, today);
+                self.ui.camera.set_edited(downloaded);
+            }
+            Heard::Picture(picture, rgba) => {
+                if self.ui.camera.loaded(picture) {
+                    let _ = self.renderer.send(Message::Picture(picture.layer, rgba));
+                }
+            }
+            // An export shows how it goes in the same place.
+            Heard::Progress(..) if self.export.is_some() => {}
+            Heard::Progress(done, all, share) => {
+                let notice = Notice::Downloading(done, all, share);
+                self.ui.set_notice(Some(notice));
+            }
+            Heard::NeedsBluetooth => {
+                if let Err(error) = self.android.ask_for_bluetooth() {
+                    log(&error);
+                }
+            }
+            Heard::Done(ids, error) => {
+                log(&format!("{} photos downloaded, {error:?}", ids.len()));
+                self.ui.set_notice(match error {
+                    Some(error) => Some(Notice::Failed(error)),
+                    None if ids.is_empty() => None,
+                    None => Some(Notice::Downloaded(ids)),
                 });
                 self.refresh();
             }
@@ -599,9 +770,19 @@ impl App {
         }
     }
 
+    /// The app is not on the screen any more, so others may use the camera once it has no work.
+    pub fn paused(&self) {
+        self.order(Order::Pause);
+    }
+
     /// The app came back, perhaps from a question of the system.
     pub fn resumed(&mut self) {
         self.refresh();
+        if self.ui.on_camera() {
+            self.order(Order::Open);
+        } else if self.ui.browsing() {
+            self.order(Order::Ahead);
+        }
         if let Some(id) = self.replacing.take()
             && self.open_id() == Some(id)
             && self.android.writable(id)
@@ -625,6 +806,10 @@ impl App {
                 }
             }
             Request::Allow => self.android.ask_for_access()?,
+            Request::OpenCamera => self.order(Order::Open),
+            Request::CloseCamera => self.order(Order::Close),
+            Request::Download(ids) => self.order(Order::Download(ids)),
+            Request::CancelDownload => self.order(Order::Cancel),
             Request::Open(id) => {
                 self.album = self.ui.gallery.ids();
                 self.heading = 1;

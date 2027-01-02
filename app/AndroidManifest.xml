@@ -1,17 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.grainlegit.test" android:versionCode="43" android:versionName="0.43">
+    package="dev.grainlegit.test" android:versionCode="44" android:versionName="0.44">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00403000" android:required="true" />
+    <!-- For a camera on the same Wi-Fi. Android has no permission for only that. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To join the camera's own Wi-Fi. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- The camera tells over Bluetooth what its Wi-Fi is. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
 
     <!-- Native code gets Back as a key, so the newer callbacks for it are off.
-         There is no Java or Kotlin: NativeActivity comes with Android and loads the library. -->
+         NativeActivity comes with Android and loads the library. The only Java is the class that
+         Android reports Bluetooth to. -->
     <application android:label="Grainlegit Test" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
         android:extractNativeLibs="false"
-        android:hasCode="false"
+        android:hasCode="true"
         android:enableOnBackInvokedCallback="false"
         android:theme="@style/AppTheme">
         <activity android:name="android.app.NativeActivity" android:exported="true"

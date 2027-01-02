@@ -8,6 +8,7 @@ use grainlegit_app::export::{Format, Job};
 use grainlegit_app::gallery::{Access, PICTURE_EDGE, Shot};
 use grainlegit_app::geometry::Geometry;
 use grainlegit_app::haptics::Haptic;
+use grainlegit_app::import::Status;
 use grainlegit_app::looks::LOOKS;
 use grainlegit_app::photo::{self, Memory, Photo, Source};
 use grainlegit_app::scene::{Paint, Rect, Scene};
@@ -2083,4 +2084,82 @@ fn hdr_highlights_look_the_same_everywhere() {
         low.abs_diff(dark) <= 2 && high.abs_diff(bright) <= 2,
         "{low} and {high}"
     );
+}
+
+#[test]
+fn photos_of_a_camera_are_picked_and_downloaded() {
+    let mut editor = Editor::new(chart(SIZE));
+    let shots = |count| {
+        (0..count).map(|id| Shot {
+            id,
+            day: 20_000 - id / 7,
+        })
+    };
+    let gallery = &mut editor.ui.gallery;
+    gallery.set_photos(Access::Full, shots(50).collect(), 20_000);
+    editor.ui.browse();
+    editor.settle();
+    editor.load_pictures();
+    editor.screenshot("camera-button.ppm");
+    let button = editor.find("Camera").unwrap();
+    editor.tap(button);
+    assert_eq!(editor.ui.take_requests(), [Request::OpenCamera]);
+    editor.settle();
+    assert!(editor.find("Looking for your camera…").is_some());
+    editor.screenshot("camera-looking.ppm");
+    for (status, title) in [
+        (Status::Pairing("1652".into()), "Does the camera show 1652?"),
+        (Status::Taken, "The camera is paired with another device"),
+        (Status::Failed("It broke".into()), "Trying again…"),
+    ] {
+        editor.ui.camera.set_status(status);
+        editor.settle();
+        assert!(editor.find(title).is_some(), "{title}");
+    }
+
+    let camera = &mut editor.ui.camera;
+    camera.set_status(Status::Ready("NIKON ZR".into()));
+    camera.set_photos(Access::Full, shots(30).collect(), 20_000);
+    camera.set_edited(vec![1]);
+    editor.settle();
+    let wanted = editor.ui.camera.take_wanted();
+    assert!(wanted.len() >= 20, "{} pictures", wanted.len());
+    for picture in wanted {
+        assert!(editor.ui.camera.loaded(picture));
+        let rgba =
+            [90, 60, picture.id as u8 * 8, 255].repeat((PICTURE_EDGE * PICTURE_EDGE) as usize);
+        editor.engine.set_picture(picture.layer, &rgba);
+    }
+    assert!(editor.find("NIKON ZR").is_some());
+    let [_, today] = editor.find("Today").unwrap();
+    let cell = SIZE[0] as f32 / 4.0;
+    for column in [0.5, 1.5] {
+        editor.tap([column * cell, today + 60.0 * DENSITY]);
+    }
+    editor.settle();
+    assert!(editor.find("2 selected").is_some());
+    editor.screenshot("camera-picked.ppm");
+    let button = editor.find("Download").unwrap();
+    editor.tap(button);
+    assert_eq!(editor.ui.take_requests(), [Request::Download(vec![0, 1])]);
+
+    editor.ui.set_notice(Some(Notice::Downloading(1, 2, 0.6)));
+    editor.settle();
+    assert!(editor.find("Downloading 2 of 2… 60%").is_some());
+    editor.screenshot("camera-downloading.ppm");
+    let button = editor.find("Cancel").unwrap();
+    editor.tap(button);
+    assert_eq!(editor.ui.take_requests(), [Request::CancelDownload]);
+
+    // One photo opens in the editor, which leaves the camera, and so does Back.
+    editor.ui.set_notice(Some(Notice::Downloaded(vec![77])));
+    editor.settle();
+    let button = editor.find("Edit").unwrap();
+    editor.tap(button);
+    assert_eq!(editor.ui.take_requests(), [Request::Open(77)]);
+    assert!(editor.ui.back());
+    assert_eq!(editor.ui.take_requests(), [Request::CloseCamera]);
+    assert!(!editor.ui.on_camera() && !editor.ui.back());
+    // The phone's pictures load again, as the camera's were in their place.
+    assert!(editor.load_pictures() > 0);
 }

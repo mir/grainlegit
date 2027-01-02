@@ -1,0 +1,20 @@
+#!/bin/sh
+# Talks to a Nikon camera from this Mac, to try what the app will do. It only reads photos.
+#
+#   camera test       pair if needed, then measure lists, thumbnails, downloads and reconnects
+#   camera pair       pair again, such as after deleting the profile on the camera
+#   camera list       the latest files
+#   camera get NAME   download one to local/camera/photos
+#   camera practice   the test with a fake camera
+#
+# With PHONE=1 it connects like a phone, which the camera's menu for smart devices wants. That menu
+# ends its Wi-Fi after refusing anything else.
+#
+# Waits for the camera: on its own Wi-Fi, once the Mac joins that, or on the network that the Mac is
+# on already. CAMERA is another address.
+# Reports go to local/camera.
+set -eu
+cd "$(dirname "$0")/.."
+# There may be no internet already.
+cargo build --quiet --locked --offline --release --package grainlegit-camera --example camera
+exec target/release/examples/camera "$@"

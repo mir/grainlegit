@@ -21,7 +21,7 @@
 
 Most film apps tint a photo and lay noise over it. Grainlegit sends yours through a lens, onto a negative, under an enlarger, and onto a sheet of paper or cloth. Then it puts the print on a table, beside a lamp, where it can wrinkle, tear and get old. **The grain isn't added to the picture. The picture is made of it.**
 
-It all runs on your phone and follows your finger. The app has no internet permission, no account and no ads.
+It all runs on your phone and follows your finger. There is no account and there are no ads. The app has the internet and Bluetooth permissions only to reach your Nikon camera, and never sends your photos anywhere.
 
 <p align="center">
   <img src="docs/readme/screen-looks.webp" width="24%" alt="The Looks tab: a strength slider above a row of previews, with Golden selected">
@@ -138,9 +138,16 @@ The app has been tested only on the Xiaomi 17 Ultra (Snapdragon 8 Elite Gen 5). 
 
 The strength of the grain, the curves of the papers and the chemistry of platinum follow published measurements where there are any. The rest is estimated or tuned by eye, including the lamp, the dust, the wear and the aging, how far wrinkles bend the picture, and much of the cloth. [How Grainlegit works](docs/HOW-IT-WORKS.md) explains each step and says [what is real and what isn't](docs/HOW-IT-WORKS.md#what-is-real-and-what-isnt).
 
+## Photos from a Nikon camera
+
+Tap **Camera** in the gallery to see the photos on your camera, pick some and download them to `Pictures/Grainlegit Camera`. This is tested with a Nikon ZR, and gets JPEG files only.
+
+- **On the same Wi-Fi:** in the camera's network menu, choose **Connect to smart device**, then **Wi-Fi connection (STA mode)**, and create a profile for your Wi-Fi. Compare the code once. From then on the camera is there about a second after you open the app. A profile is for one app on one phone.
+- **Anywhere else:** choose **Connect to smart device**, **Pairing (Bluetooth)** and **Start pairing**, and compare the code once. If the phone was paired with the camera before, such as by SnapBridge, first forget the camera in Android's Bluetooth settings. From then on the app has the camera start its own Wi-Fi, which takes about 8 seconds. The phone leaves its other Wi-Fi meanwhile.
+
 ## For developers
 
-The app is all Rust, and the interface and the film run as WGSL shaders on one `wgpu` device. There is no Java, Kotlin, Gradle or UI framework.
+The app is all Rust, and the interface and the film run as WGSL shaders on one `wgpu` device. There is no Kotlin, Gradle or UI framework, and the only Java is one small class that passes on what Android reports about Bluetooth.
 
 | Path | What is there |
 | --- | --- |

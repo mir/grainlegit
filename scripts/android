@@ -80,8 +80,13 @@ cp "$repo/target/aarch64-linux-android/release/libgrainlegit_app.so" "$out/lib/a
 "$tools/aapt2" compile --dir "$repo/app/res" -o "$out/resources.zip"
 sed "s/Grainlegit Test/$name/" "$repo/app/AndroidManifest.xml" > "$out/AndroidManifest.xml"
 "$tools/aapt2" link --manifest "$out/AndroidManifest.xml" --rename-manifest-package "$id" "$out/resources.zip" -I "$sdk/platforms/android-36/android.jar" -o "$out/unaligned.apk"
+# The one class that Android reports Bluetooth to.
+rm -rf "$out/classes"
+mkdir -p "$out/classes"
+javac -nowarn --release 11 -classpath "$sdk/platforms/android-36/android.jar" -d "$out/classes" "$repo"/app/java/dev/grainlegit/*.java
+"$tools/d8" --release --min-api 36 --lib "$sdk/platforms/android-36/android.jar" --output "$out" "$out"/classes/dev/grainlegit/*.class
 # Android loads the library straight from the APK, so it is not compressed.
-(cd "$out" && zip -q -0 -r unaligned.apk lib)
+(cd "$out" && zip -q -0 -r unaligned.apk lib classes.dex)
 "$tools/zipalign" -P 16 -f 4 "$out/unaligned.apk" "$apk"
 "$tools/apksigner" sign "${signature[@]}" "$apk"
 "$tools/zipalign" -c -P 16 4 "$apk"

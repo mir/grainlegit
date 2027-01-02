@@ -6,12 +6,13 @@ The [original plan](../PLAN.md) records the goals and performance targets from w
 
 ## Repository layout
 
-One Cargo workspace with two crates:
+One Cargo workspace with three crates:
 
 | Path | Purpose |
 | --- | --- |
 | `app/` | The editor: interface, gallery, export and Android packaging. |
 | `renderer/` | Develops photos on the GPU: film settings, `wgpu` pipelines and WGSL shaders. Knows nothing of the app. |
+| `camera/` | Finds a Nikon camera on the Wi-Fi and gets photos from it, and has what to say to it over Bluetooth. Knows nothing of Android. `scripts/camera` tries it from a Mac. |
 | `profiles/` | Emulsion parameters read by the renderer, with [calibration sources and method](../profiles/grain-calibration.md) |
 | `scripts/` | Setup, build, install and release, and tools for the film model and measurements. |
 
@@ -31,13 +32,23 @@ Compiled shaders stay in `compiled-shaders` in the app's files. Without that fil
 
 The menu is composed in `app/src/controls.rs`, and nowhere else. A `Panel` is a tab, and a `Section` is a row of controls in it under a heading. `Section::controls` lists them for an edit, and the layout only draws that list. What the film or the paper does not have is not in the list. What waits for another control, such as the wear of a fold that is not there, is in the list but not `ready`, so that it keeps its place. `Section::reset` takes a section back to the look (`Edit::untouched`), and its heading has a dot when that would change something. A setting without a slider needs a line there. Every slider needs a place in one section, which a test checks.
 
+`app/src/import.rs` has the thread that talks to a camera. It takes `Order`s, answers with `Heard`, and connects again by itself. What is on the screen goes first, then downloads, and then the details of further photos. A camera's network profile pairs with one device, so a phone and a Mac each need their own.
+
+It looks for a camera on all present networks first, also on the phone's hotspot. Opening the gallery already connects there (`Order::Ahead`), but asks for nothing and never leaves the Wi-Fi. If somebody waits for the camera and it is not there, `Phone::reach` has it start its own Wi-Fi and joins that, while it keeps looking on the present one:
+
+- `app/src/android/bluetooth.rs` greets the camera, pairs the phone with it if needed, reads the name and password of its Wi-Fi, and asks it to start. The camera starts only after Bluetooth is disconnected, and then is silent over Bluetooth. Pairing has two halves. The camera accepts the app over Bluetooth LE, but starts its Wi-Fi only once classic Bluetooth is paired too.
+- `app/src/android/wifi.rs` asks Android for that network. Android asks the user the first time. The channels to look at first save a scan of several seconds.
+- On its own Wi-Fi the camera takes every phone by the same id (`PHONE`). On other networks it knows the app by an id of its own.
+
+Of the 8 seconds that this takes, about 5 are the camera starting its Wi-Fi and giving out an address.
+
 `app/src/android/app.rs` opens and saves photos, and gives slow work to other threads. They answer with `News`. Only `app/src/android/` needs a phone. Everything else also runs in the tests on macOS.
 
 ## Build and run on Android
 
-The app is all Rust, without Java, Kotlin, Gradle or a UI framework. Its `Ui` turns touches into a `Scene`, which is plain data, and its `Engine` develops the photo and draws the scene with the same `wgpu` device. Android features such as the photo library come through JNI.
+The app is Rust, without Kotlin, Gradle or a UI framework. Android reports Bluetooth only to a subclass, which native code cannot make, so `app/java/` has one Java class that passes these reports on to Rust. Its `Ui` turns touches into a `Scene`, which is plain data, and its `Engine` develops the photo and draws the scene with the same `wgpu` device. Android features such as the photo library come through JNI.
 
-Install a JDK (17 or 21) for the SDK's tools, `rustup`, and Android SDK Command-line Tools (latest). Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` on macOS or `~/Android/Sdk` on Linux.
+Install a JDK (17 or 21) for that class and the SDK's tools, `rustup`, and Android SDK Command-line Tools (latest). Set `ANDROID_HOME` if your SDK is outside `~/Library/Android/sdk` on macOS or `~/Android/Sdk` on Linux.
 
 ```sh
 scripts/android setup                 # API 36 SDK, pinned NDK, build tools, adb, and Rust Android target
