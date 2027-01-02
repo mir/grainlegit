@@ -143,7 +143,7 @@ The strength of the grain, the curves of the papers and the chemistry of platinu
 Tap **Camera** in the gallery to see the photos on your camera, pick some and download them to `Pictures/Grainlegit Camera`. This is tested with a Nikon ZR, and gets JPEG files only.
 
 - **On the same Wi-Fi:** in the camera's network menu, choose **Connect to smart device**, then **Wi-Fi connection (STA mode)**, and create a profile for your Wi-Fi. Compare the code once. From then on the camera is there about a second after you open the app. A profile is for one app on one phone.
-- **Anywhere else:** choose **Connect to smart device**, **Pairing (Bluetooth)** and **Start pairing**, and compare the code once. If the phone was paired with the camera before, such as by SnapBridge, first forget the camera in Android's Bluetooth settings. From then on the app has the camera start its own Wi-Fi, which takes about 8 seconds. The phone leaves its other Wi-Fi meanwhile.
+- **Anywhere else:** choose **Connect to smart device**, **Pairing (Bluetooth)** and **Start pairing**, and compare the code once. From then on the app has the camera start its own Wi-Fi, which takes about 5 seconds. If that fails on a phone that was paired with the camera before, such as by SnapBridge, forget the camera in Android's Bluetooth settings and pair again. The phone leaves its other Wi-Fi meanwhile.
 
 ## For developers
 

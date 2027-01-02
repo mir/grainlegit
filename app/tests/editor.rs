@@ -2108,6 +2108,9 @@ fn photos_of_a_camera_are_picked_and_downloaded() {
     assert!(editor.find("Looking for your camera…").is_some());
     editor.screenshot("camera-looking.ppm");
     for (status, title) in [
+        (Status::New, "Step 1 of 3: pair your camera"),
+        (Status::Comparing, "Step 2 of 3: compare the code"),
+        (Status::Approving, "Step 3 of 3: join the camera's Wi-Fi"),
         (Status::Pairing("1652".into()), "Does the camera show 1652?"),
         (Status::Taken, "The camera is paired with another device"),
         (Status::Failed("It broke".into()), "Trying again…"),

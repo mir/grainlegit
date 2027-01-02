@@ -19,6 +19,9 @@ const CHANNELS: [i32; 3] = [2437, 2412, 2462];
 /// The camera takes a while to start its network, Android to notice it, and somebody to agree.
 const PATIENCE: Duration = Duration::from_secs(90);
 
+/// How long Android takes to look everywhere twice, which it does after its first short look.
+const LOOK: Duration = Duration::from_secs(12);
+
 fn manager<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> Java<JObject<'a>> {
     let service = env.new_string("connectivity")?;
     let signature = "(Ljava/lang/String;)Ljava/lang/Object;";
@@ -93,17 +96,9 @@ fn networks(android: &Android) -> Result<Vec<(i64, GlobalRef)>> {
     })
 }
 
-/// Asks Android for the camera's network, and waits for it. `stop` tells whether to give up, and
-/// `elsewhere` whether the camera is on the present network after all. Then this returns None.
-pub fn join(
-    android: &Android,
-    wifi: &Wifi,
-    stop: &dyn Fn() -> bool,
-    elsewhere: &dyn Fn() -> bool,
-) -> Result<Option<Joined>> {
-    let start = Instant::now();
-    let before: HashSet<i64> = networks(android)?.into_iter().map(|(id, _)| id).collect();
-    let callback = android.call("join the camera's Wi-Fi", |env, activity| {
+/// Asks Android for the network. What it returns ends that.
+fn request(android: &Android, wifi: &Wifi) -> Result<GlobalRef> {
+    android.call("join the camera's Wi-Fi", |env, activity| {
         let builder = "android/net/wifi/WifiNetworkSpecifier$Builder";
         let specifier = env.new_object(builder, "()V", &[])?;
         for (set, value) in [
@@ -150,7 +145,22 @@ pub fn join(
         let arguments = [(&request).into(), (&callback).into(), patience.into()];
         env.call_method(&manager, "requestNetwork", signature, &arguments)?;
         env.new_global_ref(callback)
-    })?;
+    })
+}
+
+/// Asks Android for the camera's network, and waits for it. `stop` tells whether to give up, and
+/// `elsewhere` whether the camera is on the present network after all. Then this returns None.
+/// `known` is whether the phone joined this network before, so that Android does not ask anybody.
+pub fn join(
+    android: &Android,
+    wifi: &Wifi,
+    known: bool,
+    stop: &dyn Fn() -> bool,
+    elsewhere: &dyn Fn() -> bool,
+) -> Result<Option<Joined>> {
+    let start = Instant::now();
+    let before: HashSet<i64> = networks(android)?.into_iter().map(|(id, _)| id).collect();
+    let callback = request(android, wifi)?;
     // From here on, leaving undoes the request.
     let mut joined = Joined {
         android: android.clone(),
@@ -163,6 +173,11 @@ pub fn join(
         let Some((_, network)) = new.into_iter().find(|(id, _)| !before.contains(id)) else {
             if stays && elsewhere() {
                 return Ok(None);
+            }
+            // It leaves the present Wi-Fi as soon as it finds the camera's. Asking again would only
+            // throw away what it finds.
+            if known && stays && !before.is_empty() && start.elapsed() > LOOK {
+                return Err("The camera's Wi-Fi is not there".into());
             }
             std::thread::sleep(Duration::from_millis(200));
             continue;

@@ -1,6 +1,7 @@
 //! What the app does besides drawing: opens and saves photos, and has threads work for the
 //! interface.
 
+use super::bluetooth::Step;
 use super::decoder;
 use super::gpu::{Message, PageJob, reader};
 use super::media::{self, Android};
@@ -64,8 +65,16 @@ struct Phone {
     tried: bool,
     /// The camera's own Wi-Fi.
     own: Option<wifi::Joined>,
+    /// A camera that is greeted already, or soon.
+    ahead: Option<bluetooth::Ahead>,
     tell: Arc<dyn Fn(News) + Send + Sync>,
 }
+
+/// Has the name of the camera's Wi-Fi that the phone last joined.
+const JOINED: &str = "camera-joined";
+/// How long to wait for the Wi-Fi of a camera that may have forgotten the phone. Somebody may have
+/// to agree first.
+const DOUBT: Duration = Duration::from_secs(25);
 
 impl import::Phone for Phone {
     fn find(&self, patience: Duration) -> Option<Found> {
@@ -94,6 +103,7 @@ impl import::Phone for Phone {
         let since = || here.lock().ok().and_then(|here| *here);
         let told = bluetooth::told(&self.folder).filter(|_| !self.tried);
         let patience = Duration::from_secs(if told.is_some() { 2 } else { 8 });
+        let ahead = self.ahead.take();
         let (phone, tried) = (&*self, self.tried);
         let (tried, joined) = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -109,23 +119,70 @@ impl import::Phone for Phone {
             });
             let result = (|| {
                 let status = |status| import::Phone::tell(phone, Heard::Status(status));
-                let found = || status(Status::Waking);
+                let met = import::met(&phone.folder);
+                let step = |step| match step {
+                    // Until somebody starts pairing on it, a new camera only hangs up.
+                    Step::Found if !met => {}
+                    Step::Found => status(Status::Waking),
+                    Step::Pairing => status(Status::Comparing),
+                };
                 let stop = || since().is_some();
-                let woken = bluetooth::wake(&phone.android, &phone.folder, patience, &found, &stop);
-                let (tried, wifi) = match woken {
-                    Ok(Some(wifi)) => (false, wifi),
-                    Ok(None) if stop() => return (tried, Ok(None)),
+                let (android, folder) = (&phone.android, &phone.folder);
+                // It looks no longer than this, and there is no need to do that twice.
+                let vain = ahead.as_ref().is_some_and(|ahead| ahead.in_vain(patience));
+                let ready = ahead.and_then(|ahead| ahead.finish(patience, &step, &stop));
+                // The camera may have hung up meanwhile.
+                let mut woken = ready.and_then(|ready| {
+                    let started = ready.start(folder);
+                    started
+                        .map_err(|error| log(&format!("Bluetooth: {error}")))
+                        .ok()
+                });
+                if woken.is_none() && !stop() && !(vain && told.is_some()) {
+                    let ready = bluetooth::greet(android, folder, patience, true, &step, &stop);
+                    match ready.and_then(|ready| ready.map(|it| it.start(folder)).transpose()) {
+                        Ok(started) => woken = started,
+                        // This goes on by itself once somebody starts pairing.
+                        Err(error) if !import::met(folder) => {
+                            log(&format!("Bluetooth: {error}"));
+                            return (tried, Ok(None));
+                        }
+                        Err(error) => return (tried, Err(error)),
+                    }
+                }
+                let (tried, wifi, doubt) = match woken {
+                    Some((wifi, doubt)) => (false, wifi, doubt),
+                    None if stop() => return (tried, Ok(None)),
                     // A camera is silent over Bluetooth while its Wi-Fi is on.
-                    Ok(None) => match told {
-                        Some(wifi) => (true, wifi),
+                    None => match told {
+                        Some(wifi) => (true, wifi, None),
                         None => return (tried, Ok(None)),
                     },
-                    Err(error) => return (tried, Err(error)),
                 };
-                status(Status::Joining);
+                let path = folder.join(JOINED);
+                let known = std::fs::read_to_string(&path).is_ok_and(|name| name == wifi.name);
+                status(if known {
+                    Status::Joining
+                } else {
+                    Status::Approving
+                });
                 // For a moment the camera's own network can look like the present one.
                 let elsewhere = || since().is_some_and(|since| since.elapsed() > SURE);
-                let joined = wifi::join(&phone.android, &wifi, closed, &elsewhere);
+                let asked = Instant::now();
+                let closed = || closed() || doubt.is_some() && asked.elapsed() > DOUBT;
+                let mut joined = wifi::join(android, &wifi, known, &closed, &elsewhere);
+                match (&joined, doubt) {
+                    (Ok(Some(_)), doubt) => {
+                        if !known {
+                            let _ = std::fs::write(path, &wifi.name);
+                        }
+                        if let Some(doubt) = doubt {
+                            doubt.settle(folder);
+                        }
+                    }
+                    (Err(_), Some(doubt)) => joined = Err(doubt.advice()),
+                    _ => {}
+                }
                 (tried, joined)
             })();
             done.store(true, Ordering::Relaxed);
@@ -136,8 +193,23 @@ impl import::Phone for Phone {
         Ok(self.own.as_ref().and_then(|own| own.camera))
     }
 
+    fn prepare(&mut self) {
+        if self.ahead.as_ref().is_some_and(bluetooth::Ahead::cancelled) {
+            self.ahead = None;
+        }
+        if self.ahead.is_none()
+            && self.android.may_use_bluetooth()
+            && bluetooth::enabled(&self.android)
+        {
+            self.ahead = bluetooth::Ahead::start(&self.android, &self.folder);
+        }
+    }
+
     fn release(&mut self) {
         self.own = None;
+        if let Some(ahead) = self.ahead.take() {
+            self.ahead = ahead.cancel();
+        }
     }
 
     fn decode(&self, jpeg: &[u8]) -> Result<(Vec<u8>, [u32; 2]), String> {
@@ -277,6 +349,9 @@ impl App {
         renderer: Sender<Message>,
         decoder: Sender<Job>,
     ) -> Self {
+        if let Err(error) = bluetooth::keep_ids(&android, &folder) {
+            log(&format!("No lasting ids for cameras: {error}"));
+        }
         let mut app = Self {
             pictures: Pictures::load(&android, &tell),
             camera: import::start(
@@ -287,6 +362,7 @@ impl App {
                     asked: false,
                     tried: false,
                     own: None,
+                    ahead: None,
                 },
                 folder.clone(),
             ),
